@@ -378,7 +378,7 @@ function FinanceWorkbenchPage() {
       <div className="border-b border-border bg-background">
         <div className="mx-auto w-full max-w-[1440px] overflow-x-auto px-4 md:px-8">
           <nav className="flex min-w-max gap-1" aria-label="Finance sections">
-            {canMatch && <NavTab label="Amazon settlements" active={section === "amazon-settlements"} onClick={() => setSection("amazon-settlements")} />}
+            {canMatch && <NavTab label="Marketplace settlements" active={section === "amazon-settlements"} onClick={() => setSection("amazon-settlements")} />}
             <NavTab
               label="Workbench"
               active={section === "workbench"}
@@ -865,7 +865,9 @@ function AmazonOrderSettlementPanel() {
   const fmt = (p: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(p / 100);
   const input = "block w-full rounded border px-3 py-2";
   const button = "rounded bg-primary px-3 py-2 text-primary-foreground disabled:opacity-50";
-  return <div className="mx-auto my-6 max-w-4xl space-y-4 rounded border bg-card p-6 text-sm">
+  return <>
+  <DemoSettlementPanel />
+  <div className="mx-auto my-6 max-w-4xl space-y-4 rounded border bg-card p-6 text-sm">
     <h2 className="text-lg font-semibold">Match a delivered Amazon order</h2>
     <p>Review the Amazon V2 settlement report, then verify the deposit on your bank statement. This does not post an invoice or export to Tally.</p>
     <fieldset disabled={preview.isPending || match.isPending} className="grid gap-3 sm:grid-cols-2">
@@ -890,6 +892,55 @@ function AmazonOrderSettlementPanel() {
           <button className={button} disabled={!verified || !amount || !reference.trim() || !creditedOn} onClick={() => match.mutate()}>Confirm match &amp; close order</button>
           {match.isError && <p role="alert">{match.error.message}</p>}
         </fieldset>}
+    </section>}
+  </div>
+  </>;
+}
+
+/** DEMO marketplace orders: delivered orders are matched to a simulated settlement and closed. */
+function DemoSettlementPanel() {
+  const qc = useQueryClient();
+  const orders = useQuery({ queryKey: ["goods-sos", "demo-settlements"], queryFn: () => api.goodsSalesOrders.list() });
+  const [selected, setSelected] = useState<string | null>(null);
+  const preview = useQuery({ queryKey: ["demo-settlement", selected], enabled: !!selected, retry: false,
+    queryFn: () => api.goodsSalesOrders.demoSettlementPreview(selected!) });
+  const close = useMutation({
+    mutationFn: (id: string) => api.goodsSalesOrders.closeDemoSettlement(id),
+    onSuccess: () => {
+      for (const queryKey of [["goods-sos"], ["wh_sales_orders"], ["demo-settlement"]]) qc.invalidateQueries({ queryKey });
+    },
+  });
+  const rows = (orders.data ?? []).filter((o: any) => o.demo && o.channel && ["delivered", "closed"].includes(o.workflow_status));
+  if (!orders.isLoading && !rows.length) return null;
+  const fmt = (p: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(p / 100);
+  const data = preview.data;
+  return <div className="mx-auto my-6 max-w-4xl space-y-4 rounded border bg-card p-6 text-sm">
+    <h2 className="text-lg font-semibold">DEMO marketplace orders awaiting settlement</h2>
+    <p className="rounded border border-sem-attention/30 bg-sem-attention/10 p-2 text-xs">
+      Simulated settlements for DEMO orders only. No marketplace report is read, and no invoice, receipt, bank entry or Tally posting is created.
+    </p>
+    {orders.isError && <p role="alert">{orders.error.message}</p>}
+    <table className="w-full text-left">
+      <thead><tr className="border-b text-xs text-muted-foreground"><th className="py-2">Sales order</th><th>Channel</th><th className="text-right">Order total</th><th>Status</th><th /></tr></thead>
+      <tbody>{rows.map((o: any) => <tr key={o.id} className="border-b border-border/60">
+        <td className="py-2">{o.so_number} <span className="ml-1 rounded border border-sem-attention/40 bg-sem-attention/10 px-1.5 py-0.5 text-[10px] font-semibold text-sem-attention">DEMO</span></td>
+        <td>{o.channel}</td>
+        <td className="text-right">{fmtMoney(o.grand_total)}</td>
+        <td>{o.workflow_status === "closed" ? `Closed · ${o.marketplace_settlement?.settlement_id ?? "matched"}` : "Delivered · awaiting match"}</td>
+        <td className="text-right"><button className="text-primary underline" onClick={() => { close.reset(); setSelected(o.id); }}>
+          {o.workflow_status === "closed" ? "View settlement" : "Match settlement"}</button></td>
+      </tr>)}</tbody>
+    </table>
+    {selected && preview.isLoading && <p>Loading the simulated settlement…</p>}
+    {preview.isError && <p role="alert">{preview.error.message}</p>}
+    {data && <section className="grid gap-2 border-t pt-4">
+      <strong>{data.soNumber} · {data.channel} order {data.externalOrderId} · Settlement {data.settlementId}</strong>
+      <p>Order total: {fmt(data.grossPaise)} · {data.feeDescription}: −{fmt(data.feePaise)} · Net payout: <strong>{fmt(data.netPaise)}</strong></p>
+      <p>Bank reference (simulated UTR): {data.bankReference}</p>
+      {data.closed || close.isSuccess ? <p role="status">Closed · Settlement {data.settlementId} matched (simulated).</p> :
+        <button className="justify-self-start rounded bg-primary px-3 py-2 text-primary-foreground disabled:opacity-50" disabled={close.isPending}
+          onClick={() => close.mutate(data.salesOrderId)}>{close.isPending ? "Closing…" : "Match settlement & close order (simulated)"}</button>}
+      {close.isError && <p role="alert">{close.error.message}</p>}
     </section>}
   </div>;
 }

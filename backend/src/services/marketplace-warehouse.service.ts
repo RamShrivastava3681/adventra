@@ -10,8 +10,18 @@ import { availableStockByProduct, marketplaceHoldsPk } from "./stock-availabilit
 
 export class WarehouseConflict extends Error {}
 
+/** Channels a labelled demo order may use. Real orders stay Amazon-only. */
+export const DEMO_CHANNELS = ["Amazon", "Flipkart", "Myntra", "AJIO", "Shopify"] as const;
+export const DEMO_CHANNEL_CODES: Record<string, string> = { Amazon: "AMZ", Flipkart: "FK", Myntra: "MYN", AJIO: "AJIO", Shopify: "SHOP" };
+
+/** A seeded demo order: there is no marketplace source record, so every marketplace check is simulated. */
+export function isDemoOrder(so: Pick<GoodsSalesOrder, "demo" | "channel"> | null | undefined): boolean {
+  return so?.demo === true && (DEMO_CHANNELS as readonly string[]).includes(so.channel ?? "");
+}
+
 async function readOrder(id: string): Promise<GoodsSalesOrder> {
   const so = await db.getItem(`GOODS_SO#${id}`, undefined, true) as GoodsSalesOrder | null;
+  if (so && isDemoOrder(so) && so.externalOrderId) return so;
   if (!so || so.channel !== "Amazon" || !so.externalOrderId) {
     throw new WarehouseConflict("An imported Amazon sales order is required");
   }
@@ -87,18 +97,21 @@ export async function approveMarketplaceOrder(id: string, locationId: string, ac
       return { productId: line.productId, sku: line.sku, marketplaceSku: amazonSellerSku(line),
         quantity: line.orderedQty };
     });
+    const demo = isDemoOrder(so);
     const [location, source] = await Promise.all([
-      Locations.get(locationId), AmazonOrder.findByAmazonOrderId(so.clientId, so.externalOrderId!),
+      Locations.get(locationId), demo ? null : AmazonOrder.findByAmazonOrderId(so.clientId, so.externalOrderId!),
     ]);
     if (!location || location.clientId !== so.clientId || location.status !== "active" || location.locationType === "transit") {
       throw new WarehouseConflict("Select an active stock location belonging to this order's account");
     }
-    if (!source || source.amazonOrderStatus !== "Pending" || !["SellerFlex", "EasyShip", "SelfShip", "FBM"].includes(source.fulfilmentType)) {
-      throw new WarehouseConflict("Only open, seller-fulfilled Amazon orders can reserve local warehouse stock");
+    if (!demo) {
+      if (!source || source.amazonOrderStatus !== "Pending" || !["SellerFlex", "EasyShip", "SelfShip", "FBM"].includes(source.fulfilmentType)) {
+        throw new WarehouseConflict("Only open, seller-fulfilled Amazon orders can reserve local warehouse stock");
+      }
+      // A header-only import is not proof of a complete order. Compare the actual
+      // item records (by seller SKU, including repeat lines) before reserving.
+      await assertAmazonItemsMatch(so, lines);
     }
-    // A header-only import is not proof of a complete order. Compare the actual
-    // item records (by seller SKU, including repeat lines) before reserving.
-    await assertAmazonItemsMatch(so, lines);
     const pk = marketplaceHoldsPk(so.clientId, locationId);
     const version = await db.getItem(pk, "VERSION", true);
     const { available } = await availableStockByProduct(so.clientId, locationId, so.id);
@@ -164,6 +177,7 @@ async function readPickContext(id: string) {
 function pickListView(so: GoodsSalesOrder, hold: WarehouseHold, warehouse: string) {
   return {
     orderId: so.id, orderNumber: so.soNumber, externalOrderId: hold.externalOrderId, warehouse,
+    channel: so.channel ?? null, demo: isDemoOrder(so),
     reservedAt: hold.reservedAt, packedAt: hold.packedAt ?? null, packedBy: hold.packedBy ?? null,
     lines: hold.lines.map((line, index) => ({ lineNo: index + 1, name: so.lines[index].name,
       sku: line.sku, marketplaceSku: line.marketplaceSku, quantity: line.quantity,
@@ -206,16 +220,21 @@ export async function confirmMarketplaceWork(id: string, command: PickPackAction
       throw new WarehouseConflict("Unknown pick/pack action");
     }
     // The source order may receive a cancellation/shipment before SO sync catches up.
-    const source = await AmazonOrder.findByAmazonOrderId(so.clientId, hold.externalOrderId);
-    if (!source || source.amazonOrderStatus !== "Pending" || !["SellerFlex", "EasyShip", "SelfShip", "FBM"].includes(source.fulfilmentType)) {
-      throw new WarehouseConflict("Amazon no longer shows an open seller-fulfilled order. Refresh before continuing.");
+    // A demo order has no source record; its hold and SO are still version-checked.
+    const checks: Parameters<typeof db.transactReplacements>[1] = [];
+    if (!isDemoOrder(so)) {
+      const source = await AmazonOrder.findByAmazonOrderId(so.clientId, hold.externalOrderId);
+      if (!source || source.amazonOrderStatus !== "Pending" || !["SellerFlex", "EasyShip", "SelfShip", "FBM"].includes(source.fulfilmentType)) {
+        throw new WarehouseConflict("Amazon no longer shows an open seller-fulfilled order. Refresh before continuing.");
+      }
+      if (command.action === "pack") await assertAmazonItemsMatch(so, hold.lines);
+      checks.push({ pk: source.pk, sk: source.sk, expected: { clientId: so.clientId, amazonOrderStatus: "Pending",
+        fulfilmentType: source.fulfilmentType, updatedAt: source.updatedAt } });
     }
-    if (command.action === "pack") await assertAmazonItemsMatch(so, hold.lines);
     const committed = await db.transactReplacements([
       { item: nextHold, expected: { state: "held", updatedAt: hold.updatedAt } },
       { item: nextOrder, expected: expectedOrder(so) },
-    ], [{ pk: source.pk, sk: source.sk, expected: { clientId: so.clientId, amazonOrderStatus: "Pending",
-      fulfilmentType: source.fulfilmentType, updatedAt: source.updatedAt } }]);
+    ], checks);
     if (committed) return { list: pickListView(nextOrder, nextHold, warehouse), changed: true };
   }
   throw new WarehouseConflict("Pick list or Amazon order changed. Refresh and retry.");
@@ -274,11 +293,12 @@ export async function requestMarketplaceDispatch(id: string, command: DispatchRe
     }
     // Five writes including the confirmation job, plus one source condition.
     if (hold.lines.length > 94) throw new WarehouseConflict("This order exceeds the atomic dispatch limit (94 lines). No stock was deducted.");
-    const source = await AmazonOrder.findByAmazonOrderId(so.clientId, hold.externalOrderId);
-    if (!source || source.amazonOrderStatus !== "Pending" || !["SellerFlex", "EasyShip", "SelfShip", "FBM"].includes(source.fulfilmentType)) {
+    const demo = isDemoOrder(so);
+    const source = demo ? null : await AmazonOrder.findByAmazonOrderId(so.clientId, hold.externalOrderId);
+    if (!demo && (!source || source.amazonOrderStatus !== "Pending" || !["SellerFlex", "EasyShip", "SelfShip", "FBM"].includes(source.fulfilmentType))) {
       throw new WarehouseConflict("Amazon is not showing an open, seller-fulfilled order; stock was not deducted");
     }
-    const orderItems = await assertAmazonItemsMatch(so, hold.lines);
+    const orderItems = demo ? [] : await assertAmazonItemsMatch(so, hold.lines);
     const version = await db.getItem(hold.pk, "VERSION", true);
     if (!version?.revision) throw new WarehouseConflict("Warehouse reservation version is missing");
     const { available } = await availableStockByProduct(so.clientId, hold.locationId, id);
@@ -288,37 +308,43 @@ export async function requestMarketplaceDispatch(id: string, command: DispatchRe
       if ((available.get(pid) ?? 0) < qty) throw new WarehouseConflict("Warehouse stock no longer covers this parcel. Reconcile the shortage before dispatch.");
     }
     const now = nextTimestamp(hold.updatedAt > so.updatedAt ? hold.updatedAt : so.updatedAt);
-    const dispatchId = `amz-${so.id}`;
+    // Demo notes of other channels use the mkt- prefix, which the B2B dispatch routes also refuse to mutate.
+    const channel = demo ? so.channel! : "Amazon";
+    const dispatchId = channel === "Amazon" ? `amz-${so.id}` : `mkt-${so.id}`;
     const note = { ...buildDispatch({ clientId: so.clientId, goodsSalesOrderId: id,
-      dispatchNumber: `DSP-AMZ-${hold.externalOrderId}`, soNumber: so.soNumber, customerName: so.customerName,
+      dispatchNumber: `DSP-${DEMO_CHANNEL_CODES[channel]}-${hold.externalOrderId}`, soNumber: so.soNumber, customerName: so.customerName,
       deliveryAddress: so.deliveryAddress, warehouse, sourceLocationId: hold.locationId,
-      channel: "Amazon", dispatchType: "marketplace_sale", transporterName: courier, trackingNumber: awb,
+      ...(demo ? { deliveryCity: so.city, deliveryState: so.state } : {}),
+      channel, dispatchType: "marketplace_sale", transporterName: courier, trackingNumber: awb,
       status: "confirmed", stockDebited: true, debitedAt: now, debitedBy: actor, actualDispatchedAt: now,
-      dispatchedById: actor, dispatchedBy: actor, shippingStatus: "packed", shippingNotes: "Awaiting Amazon shipment confirmation",
+      dispatchedById: actor, dispatchedBy: actor, shippingStatus: "packed",
+      shippingNotes: demo ? `DEMO order: awaiting simulated ${channel} shipment confirmation` : "Awaiting Amazon shipment confirmation",
       lines: so.lines.map((line) => ({ ...line, packedQty: line.orderedQty, dispatchedQty: line.orderedQty,
         deliveredQty: 0, returnedQty: 0, lineValue: line.lineTotal })),
-    }, dispatchId, now), marketplaceConfirmationStatus: "pending" as const, externalOrderId: hold.externalOrderId };
+    }, dispatchId, now), marketplaceConfirmationStatus: "pending" as const, externalOrderId: hold.externalOrderId,
+      ...(demo ? { demo: true } : {}) };
     const movements = hold.lines.map((line, index) => ({ ...buildMovement({
       clientId: so.clientId, productId: line.productId, sku: line.sku, itemName: so.lines[index].name,
       unit: so.lines[index].unit, quantity: line.quantity, direction: "out", status: "confirmed", warehouse,
-      sourceLocationId: hold.locationId, channel: "Amazon", dispatchType: "marketplace_sale", reason: "Dispatch",
+      sourceLocationId: hold.locationId, channel, dispatchType: "marketplace_sale", reason: "Dispatch",
       goodsDispatchId: dispatchId, salesOrderId: id, linkedDocumentType: "Dispatch", linkedDocumentNumber: note.dispatchNumber,
       createdById: actor, confirmedById: actor, confirmedAt: now,
     }, `${dispatchId}-line-${index + 1}`, now), externalOrderId: hold.externalOrderId, marketplaceSku: line.marketplaceSku }));
     const dispatch = { id: dispatchId, number: note.dispatchNumber, courier, awb, requestedAt: now, requestedBy: actor };
     const carrierCode = command.carrierCode ? shippingField(command.carrierCode, "carrier code", 100) : "";
-    const job = buildShipmentJob(so.clientId, so.id, source, dispatch, orderItems, command.independentShipping === true, carrierCode);
+    // A demo order never gets an SP-API shipment job, so no queue drain can ever send it.
+    const job = source ? buildShipmentJob(so.clientId, so.id, source, dispatch, orderItems, command.independentShipping === true, carrierCode) : null;
     const next: GoodsSalesOrder = { ...so, updatedAt: now, marketplaceDispatch: dispatch, marketplaceHold: "consumed",
       stockStatus: null, workflowStatus: "dispatch_requested", currentOwnerRole: "operations",
-      nextRequiredAction: "Await marketplace shipment confirmation", lines: so.lines.map((line) => ({ ...line, dispatchedQty: line.orderedQty })) };
+      nextRequiredAction: demo ? `Send the simulated ${channel} shipment confirmation` : "Await marketplace shipment confirmation", lines: so.lines.map((line) => ({ ...line, dispatchedQty: line.orderedQty })) };
     const committed = await db.transactReplacements([
       { item: { ...version, revision: randomUUID() }, expected: { revision: version.revision } },
       { item: next, expected: expectedOrder(so) },
       { item: { ...hold, state: "consumed", dispatchId, consumedBy: actor, consumedAt: now, updatedAt: now,
         lines: hold.lines.map((line, index) => ({ ...line, movementId: movements[index].id })) }, expected: { state: "held", updatedAt: hold.updatedAt } },
-      { item: note, expected: null }, { item: job, expected: null }, ...movements.map((item) => ({ item, expected: null })),
-    ], [{ pk: source.pk, sk: source.sk, expected: { amazonOrderStatus: "Pending", updatedAt: source.updatedAt,
-      clientId: so.clientId, fulfilmentType: source.fulfilmentType } }]);
+      { item: note, expected: null }, ...(job ? [{ item: job, expected: null }] : []), ...movements.map((item) => ({ item, expected: null })),
+    ], source ? [{ pk: source.pk, sk: source.sk, expected: { amazonOrderStatus: "Pending", updatedAt: source.updatedAt,
+      clientId: so.clientId, fulfilmentType: source.fulfilmentType } }] : []);
     if (committed) return { dispatch, changed: true };
   }
   throw new WarehouseConflict("Order or warehouse changed during dispatch. Refresh and retry.");

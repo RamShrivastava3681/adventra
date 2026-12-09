@@ -43,6 +43,9 @@ export interface MarketplacePickList {
   orderNumber: string;
   externalOrderId: string;
   warehouse: string;
+  /** Marketplace of the order; DEMO orders can be any of Amazon, Flipkart, Myntra, AJIO, Shopify. */
+  channel?: string | null;
+  demo?: boolean;
   reservedAt: string;
   packedAt: string | null;
   packedBy: string | null;
@@ -596,6 +599,8 @@ const api = {
       api.post<{ id: string; number: string; courier: string; awb: string }>(
         `/goods-sales-orders/${encodeURIComponent(id)}/marketplace-dispatch`, data),
     amazonConfirmation: (id: string) => api.get<{
+      /** DEMO orders: every marketplace step is simulated; nothing is sent to the marketplace. */
+      simulated?: boolean; channel?: string | null;
       enabled: boolean; hasSnapshot: boolean; state: string | null; courier: string; awb: string; carrierCode: string;
       error: string | null; requestId: string | null; attempts: number;
       deliveryEnabled: boolean;
@@ -605,6 +610,33 @@ const api = {
       api.post<{ state: string; error: string | null }>(`/goods-sales-orders/${encodeURIComponent(id)}/amazon-confirmation`, input),
     checkAmazonDelivery: (id: string) => api.post<{ outcome: string; message: string }>(
       `/goods-sales-orders/${encodeURIComponent(id)}/amazon-delivery-check`, {}),
+    // DEMO orders only: simulated marketplace settlement (finance).
+    demoSettlementPreview: (id: string) => api.get<{
+      salesOrderId: string; soNumber: string; channel: string; externalOrderId: string; closed: boolean;
+      grossPaise: number; feePaise: number; netPaise: number; feePct: number; feeDescription: string;
+      settlementId: string; bankReference: string;
+    }>(`/goods-sales-orders/${encodeURIComponent(id)}/demo-settlement`).then(camelizeResponse),
+    closeDemoSettlement: (id: string) => api.post<{ settlementId: string; bankReference: string; payoutPaise: number }>(
+      `/goods-sales-orders/${encodeURIComponent(id)}/demo-settlement`, {}).then(camelizeResponse),
+    // Documents attached to a marketplace order: demo tax invoice and the packing list from the SO lines.
+    downloadDocument: async (id: string, kind: "marketplace-invoice" | "packing-list", fallbackName: string) => {
+      const res = await fetch(`${API_URL}/goods-sales-orders/${encodeURIComponent(id)}/${kind}`, { credentials: "include" });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error((err as any).error || `Could not download the ${kind === "packing-list" ? "packing list" : "invoice"}`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const disp = res.headers.get("content-disposition") || "";
+      const m = disp.match(/filename="?([^"]+)"?/);
+      a.download = m?.[1] ?? `${fallbackName}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    },
     checkStock: (id: string, locationId?: string) =>
       api.get<{ sufficient: boolean; shortLines: SalesOrderStockLine[]; lineChecks: SalesOrderStockLine[] }>(
         `/goods-sales-orders/${id}/stock-check${locationId ? `?locationId=${encodeURIComponent(locationId)}` : ""}`,

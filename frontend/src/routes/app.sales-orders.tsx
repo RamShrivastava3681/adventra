@@ -142,6 +142,9 @@ type SO = {
   buyer_order_no: string | null;
   /** Marketplace the order came from (Amazon, Flipkart, Myntra); null for orders entered here. */
   channel?: string | null;
+  /** Labelled DEMO marketplace order (seeded for walkthroughs; marketplace steps simulated). */
+  demo?: boolean;
+  external_order_id?: string | null;
   workflow_status?: string | null;
   marketplace_settlement?: { settlement_id: string } | null;
   current_owner_role?: string | null;
@@ -332,6 +335,17 @@ const SO_STATUS_LABELS: Record<string, string> = {
   fully_dispatched: "Fully dispatched",
   cancelled: "Cancelled",
 };
+
+function DemoBadge() {
+  return (
+    <span
+      title="Demo order: marketplace steps are simulated"
+      className="ml-1 rounded border border-sem-attention/40 bg-sem-attention/10 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-sem-attention"
+    >
+      DEMO
+    </span>
+  );
+}
 
 function marketplaceStatusLabel(so: SO) {
   if (!so.channel || !so.workflow_status) return undefined;
@@ -705,6 +719,7 @@ export function SalesOrdersPage(
                                   {s.channel}
                                 </span>
                               )}
+                              {s.demo && <DemoBadge />}
                               <div className="text-[10px] text-muted-foreground">
                                 {fmtDate(s.order_date)}
                               </div>
@@ -1017,6 +1032,20 @@ function SOModal({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [f.customer_id, soTermsQ.isLoading]);
+
+  const [docBusy, setDocBusy] = useState<string | null>(null);
+  const downloadMarketplaceDoc = async (kind: "marketplace-invoice" | "packing-list") => {
+    if (!so) return;
+    setDocBusy(kind);
+    try {
+      await api.goodsSalesOrders.downloadDocument(so.id, kind, `${kind}-${so.so_number}`);
+      toast.success(kind === "packing-list" ? "Packing list downloaded" : "Invoice downloaded");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not download PDF");
+    } finally {
+      setDocBusy(null);
+    }
+  };
 
   const downloadPdf = async () => {
     if (!so) return;
@@ -1619,6 +1648,30 @@ function SOModal({
             PDF
           </button>
         )}
+        {isEdit && so?.channel && so.demo && (
+          <button
+            type="button"
+            onClick={() => downloadMarketplaceDoc("marketplace-invoice")}
+            disabled={docBusy !== null}
+            title="Download the DEMO marketplace tax invoice"
+            className="inline-flex items-center gap-1.5 rounded-md border border-border px-4 py-2 text-sm hover:border-primary hover:text-primary disabled:opacity-60"
+          >
+            {docBusy === "marketplace-invoice" ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileDown className="h-4 w-4" />}
+            Invoice PDF
+          </button>
+        )}
+        {isEdit && so?.channel && (
+          <button
+            type="button"
+            onClick={() => downloadMarketplaceDoc("packing-list")}
+            disabled={docBusy !== null}
+            title="Download the packing list for this marketplace order"
+            className="inline-flex items-center gap-1.5 rounded-md border border-border px-4 py-2 text-sm hover:border-primary hover:text-primary disabled:opacity-60"
+          >
+            {docBusy === "packing-list" ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileDown className="h-4 w-4" />}
+            Packing list PDF
+          </button>
+        )}
         <button
           type="button"
           onClick={onClose}
@@ -1643,12 +1696,18 @@ function SOModal({
 
   return (
     <DialogWithStickyFooter
-      title={isEdit ? `Sales order ${so.so_number}` : "New Sales Order"}
+      title={isEdit ? `Sales order ${so.so_number}${so.demo ? " · DEMO" : ""}` : "New Sales Order"}
       subtitle={isEdit ? undefined : "Create a confirmed customer order. Stock is reserved after approval and reduced only when physical dispatch is confirmed."}
       onClose={onClose}
       wide
       footer={footer}
     >
+      {isEdit && so?.demo && (
+        <div className="mb-2 flex items-center gap-2 rounded-lg border border-sem-attention/30 bg-sem-attention/10 px-3.5 py-2 text-xs text-sem-attention">
+          <DemoBadge />
+          <span>DEMO {so.channel} order {so.external_order_id ?? ""}: warehouse steps use real stock; marketplace confirmation, delivery and settlement are simulated.</span>
+        </div>
+      )}
       {isEdit && so && (
         <DocumentStatusStripCompact
           docType="Sales order"

@@ -207,15 +207,19 @@ export interface GoodsSalesOrder {
   channel?: string | null;
   /** The marketplace's own order id (Amazon Order ID etc.), unique per channel. */
   externalOrderId?: string | null;
+  /** Labelled demo order (seeded for walkthroughs): every marketplace step is simulated. Never set by a sync. */
+  demo?: boolean;
   /** An Amazon stock hold tracked in the location's primary-key reservation ledger. */
   marketplaceHold?: "held" | "released" | "consumed" | null;
   marketplaceDispatch?: {
     id: string; number: string; courier: string; awb: string; requestedAt: string; requestedBy: string;
   };
-  shipmentConfirmation?: { state: "sending" | "accepted" | "failed" | "unknown"; error: string | null; requestId: string | null };
+  shipmentConfirmation?: { state: "sending" | "accepted" | "failed" | "unknown"; error: string | null; requestId: string | null; simulated?: boolean };
   marketplaceDelivery?: { observedAt: string; orderId: string; marketplaceId: string; packageReferenceId: string; trackingNumber: string };
   marketplaceSettlement?: { settlementId: string; reportId: string; evidenceId: string; currency: "INR";
-    orderNetPaise: number; payoutPaise: number; bankReference: string; creditedOn: string; matchedAt: string; matchedBy: string };
+    orderNetPaise: number; payoutPaise: number; bankReference: string; creditedOn: string; matchedAt: string; matchedBy: string;
+    /** Demo orders only: a simulated payout, never read from a marketplace report. */
+    simulated?: boolean; feePaise?: number };
   lines: GoodsSalesOrderLine[];
   totalQty: number;
   subtotal: number;
@@ -432,8 +436,20 @@ export async function get(id: string) {
 export async function create(
   data: Partial<GoodsSalesOrder> & { clientId: string },
 ) {
-  const id = uuid();
-  const now = db.nowISO();
+  const item = buildSalesOrder({
+    ...data,
+    soNumber: data.soNumber || (await nextSoNumber(data.clientId, data.orderDate || null)),
+  }, uuid(), db.nowISO());
+  await db.putItem(item);
+  return item;
+}
+
+/** Pure record builder behind create(); used directly where the id must be deterministic (seeds). */
+export function buildSalesOrder(
+  data: Partial<GoodsSalesOrder> & { clientId: string; soNumber: string },
+  id: string,
+  now: string,
+): GoodsSalesOrder {
   const lines = computeLineTotals((data.lines ?? []) as GoodsSalesOrderLine[]);
   const totals = computeTotals(lines, data.freight ?? 0);
   const status =
@@ -448,7 +464,7 @@ export async function create(
     entityType: "GoodsSalesOrder",
     id,
     clientId: data.clientId,
-    soNumber: data.soNumber || (await nextSoNumber(data.clientId, data.orderDate || null)),
+    soNumber: data.soNumber,
     orderDate: data.orderDate || db.todayDate(),
     customerId: data.customerId || null,
     customerName: data.customerName || null,
@@ -513,6 +529,7 @@ export async function create(
     manualStatus: (MANUAL_STATUSES.includes(status) ? status : "confirmed") as GoodsSalesOrder["manualStatus"],
     channel: data.channel || null,
     externalOrderId: data.externalOrderId || null,
+    ...(data.demo === true ? { demo: true } : {}),
     reviewedBy: data.reviewedBy || null,
     reviewedAt: data.reviewedAt || null,
     salesReviewedBy: data.salesReviewedBy || null,
@@ -523,7 +540,6 @@ export async function create(
     createdAt: now,
     updatedAt: now,
   };
-  await db.putItem(item);
   return item;
 }
 
