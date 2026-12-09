@@ -13,6 +13,7 @@
     "dynamodb:enable-ttl": "node enable-ttl.mjs",
     "amazon:retain-orders": "tsx scripts/retain-amazon-orders.ts",
     "myntra:mockify": "tsx scripts/myntra-mockify.ts",
+    "marketplace:demo-seed": "tsx scripts/seed-marketplace-demo.ts",
     "start": "node dist/server.js"
   },
   "dependencies": {

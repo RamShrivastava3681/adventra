@@ -76,7 +76,6 @@ import {
   SelectValue,
   Input,
   Label,
-  FormLabel,
   Badge,
   KpiCard,
   StatusBadge,
@@ -370,7 +369,7 @@ export function AmazonSkuMappingsPage() {
 
               <form onSubmit={saveMapping} className="mt-4 space-y-4">
                 <div className="grid grid-cols-2 gap-4">
-                  <FormLabel htmlFor="channel-sku">Amazon SKU / ASIN</FormLabel>
+                  <Label htmlFor="channel-sku">Amazon SKU / ASIN</Label>
                   <Input
                     id="channel-sku"
                     type="text"
@@ -381,7 +380,7 @@ export function AmazonSkuMappingsPage() {
                     }
                     disabled={formMode === "edit"}
                   />
-                  <FormLabel htmlFor="listing-id">Amazon Listing ID (ASIN)</FormLabel>
+                  <Label htmlFor="listing-id">Amazon Listing ID (ASIN)</Label>
                   <Input
                     id="listing-id"
                     type="text"
@@ -391,7 +390,7 @@ export function AmazonSkuMappingsPage() {
                       setFormValues({ ...formValues, listingId: e.target.value })
                     }
                   />
-                  <FormLabel htmlFor="whizunik-sku">WhizUnik Master SKU</FormLabel>
+                  <Label htmlFor="whizunik-sku">WhizUnik Master SKU</Label>
                   <Input
                     id="whizunik-sku"
                     type="text"
@@ -401,7 +400,7 @@ export function AmazonSkuMappingsPage() {
                       setFormValues({ ...formValues, whizunikSku: e.target.value })
                     }
                   />
-                  <FormLabel htmlFor="product-name">Product Name</FormLabel>
+                  <Label htmlFor="product-name">Product Name</Label>
                   <Input
                     id="product-name"
                     type="text"
@@ -411,7 +410,7 @@ export function AmazonSkuMappingsPage() {
                       setFormValues({ ...formValues, productName: e.target.value })
                     }
                   />
-                  <FormLabel htmlFor="variant">Variant</FormLabel>
+                  <Label htmlFor="variant">Variant</Label>
                   <Input
                     id="variant"
                     type="text"
@@ -421,7 +420,7 @@ export function AmazonSkuMappingsPage() {
                       setFormValues({ ...formValues, variant: e.target.value })
                     }
                   />
-                  <FormLabel htmlFor="warehouse">Warehouse</FormLabel>
+                  <Label htmlFor="warehouse">Warehouse</Label>
                   <Input
                     id="warehouse"
                     type="text"
@@ -430,7 +429,7 @@ export function AmazonSkuMappingsPage() {
                       setFormValues({ ...formValues, warehouse: e.target.value })
                     }
                   />
-                  <FormLabel htmlFor="mrp">MRP</FormLabel>
+                  <Label htmlFor="mrp">MRP</Label>
                   <Input
                     id="mrp"
                     type="number"
@@ -439,7 +438,7 @@ export function AmazonSkuMappingsPage() {
                       setFormValues({ ...formValues, mrp: Number(e.target.value) || 0 })
                     }
                   />
-                  <FormLabel htmlFor="selling-price">Selling Price</FormLabel>
+                  <Label htmlFor="selling-price">Selling Price</Label>
                   <Input
                     id="selling-price"
                     type="number"
@@ -448,7 +447,7 @@ export function AmazonSkuMappingsPage() {
                       setFormValues({ ...formValues, sellingPrice: Number(e.target.value) || 0 })
                     }
                   />
-                  <FormLabel htmlFor="hsn">HSN Code</FormLabel>
+                  <Label htmlFor="hsn">HSN Code</Label>
                   <Input
                     id="hsn"
                     type="text"
@@ -457,7 +456,7 @@ export function AmazonSkuMappingsPage() {
                       setFormValues({ ...formValues, hsn: e.target.value })
                     }
                   />
-                  <FormLabel htmlFor="gst-rate">GST Rate %</FormLabel>
+                  <Label htmlFor="gst-rate">GST Rate %</Label>
                   <Input
                     id="gst-rate"
                     type="number"
@@ -469,7 +468,7 @@ export function AmazonSkuMappingsPage() {
                 </div>
 
                 <div>
-                  <FormLabel htmlFor="status">Status</FormLabel>
+                  <Label htmlFor="status">Status</Label>
                   <Select
                     value={formValues.status}
                     onValueChange={(value) =>
@@ -487,7 +486,7 @@ export function AmazonSkuMappingsPage() {
                     </SelectContent>
                   </Select>
 
-                  <FormLabel htmlFor="safety-stock">Safety Stock</FormLabel>
+                  <Label htmlFor="safety-stock">Safety Stock</Label>
                   <Input
                     id="safety-stock"
                     type="number"

@@ -150,7 +150,8 @@ import {
 import { fyTag, nextInSeries } from "../lib/doc-series.js";
 import * as Combined from "../models/models-combined.js";
 import * as StockLocation from "../models/stock-location.js";
-import { approveMarketplaceOrder, confirmMarketplaceWork, marketplacePickList, requestMarketplaceDispatch, WarehouseConflict } from "../services/marketplace-warehouse.service.js";
+import { approveMarketplaceOrder, confirmMarketplaceWork, isDemoOrder, marketplacePickList, requestMarketplaceDispatch, WarehouseConflict } from "../services/marketplace-warehouse.service.js";
+import { closeDemoSettlement, demoConfirmationStatus, DemoFlowConflict, previewDemoSettlement, simulateDemoDelivery, simulateDemoShipmentConfirmation } from "../services/marketplace-demo.service.js";
 import { checkAmazonDelivery, ConfirmationConflict, processShipmentConfirmation, shipmentConfirmationStatus } from "../services/amazon-shipment-confirmation.service.js";
 import {
   stockBalanceByProduct,
@@ -6823,6 +6824,7 @@ router.put("/goods-sales-orders/:id", authMiddleware, async (req, res) => {
     const current = await GoodsSO.get(req.params.id);
     if (!current) return res.status(404).json({ error: "Sales order not found" });
     if (current.channel === "Amazon") return res.status(409).json({ error: "Imported Amazon orders are managed by marketplace sync and warehouse actions" });
+    if (current.demo === true) return res.status(409).json({ error: "DEMO marketplace orders are managed by warehouse actions; remove them with the demo seed script" });
     // Workflow states are changed only through the dedicated review endpoints.
     // This prevents a generic edit request from skipping Sales, Warehouse, or
     // Checker approval. Cancellation remains an explicit normal edit action.
@@ -6932,6 +6934,7 @@ router.delete("/goods-sales-orders/:id", authMiddleware, async (req, res) => {
   try {
     const current = await GoodsSO.get(req.params.id);
     if (current?.channel === "Amazon") return res.status(409).json({ error: "Imported Amazon orders cannot be deleted manually" });
+    if (current?.demo === true) return res.status(409).json({ error: "Remove DEMO marketplace orders with the demo seed script so their stock records go too" });
     await GoodsSO.remove(req.params.id);
     res.json({ success: true });
   } catch (err: any) {
@@ -6950,6 +6953,48 @@ router.get("/goods-sales-orders/:id/pdf", authMiddleware, async (req, res) => {
     const filename = `${(number || "sales-order").replace(/[^A-Za-z0-9-_]/g, "_")}.pdf`;
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.send(pdf);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/** GET /goods-sales-orders/:id/marketplace-invoice — tax invoice PDF for a DEMO marketplace order. */
+router.get("/goods-sales-orders/:id/marketplace-invoice", authMiddleware, async (req, res) => {
+  try {
+    const so = await GoodsSO.get(req.params.id);
+    if (!so || (so.clientId !== req.user!.userId && !isStaffAccount(req.user?.roles))) {
+      return res.status(404).json({ error: "Sales order not found" });
+    }
+    // A live marketplace order is invoiced by the marketplace; only simulated orders get one here.
+    if (!isDemoOrder(so)) return res.status(409).json({ error: "Invoices for live marketplace orders are issued by the marketplace" });
+    const { seller } = await resolveTallySellerParts(so.clientId);
+    const { salesOrderToMarketplaceInvoiceData, demoInvoiceNumber } = await import("../lib/marketplace-documents.js");
+    const { buildInvoicePdf } = await import("../lib/document-pdf.js");
+    const pdf = await buildInvoicePdf(salesOrderToMarketplaceInvoiceData(so, seller));
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="Invoice_${demoInvoiceNumber(so).replace(/[^A-Za-z0-9-_]/g, "_")}.pdf"`);
+    res.send(pdf);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/** GET /goods-sales-orders/:id/packing-list — packing list PDF from a marketplace SO's lines (before or after dispatch). */
+router.get("/goods-sales-orders/:id/packing-list", authMiddleware, async (req, res) => {
+  try {
+    const so = await GoodsSO.get(req.params.id);
+    if (!so || (so.clientId !== req.user!.userId && !isStaffAccount(req.user?.roles))) {
+      return res.status(404).json({ error: "Sales order not found" });
+    }
+    if (!so.channel) return res.status(409).json({ error: "Packing lists here are for marketplace orders; use the dispatch note's packing slip" });
+    const { seller } = await resolveTallySellerParts(so.clientId);
+    const location = so.dispatchLocation ? await StockLocation.get(so.dispatchLocation).catch(() => null) : null;
+    const { salesOrderToPackingListData } = await import("../lib/marketplace-documents.js");
+    const { buildPackingSlipPdf } = await import("../lib/document-pdf.js");
+    const pdf = await buildPackingSlipPdf(salesOrderToPackingListData(so, seller, location?.name ?? null));
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="PackingList_${so.soNumber.replace(/[^A-Za-z0-9-_]/g, "_")}.pdf"`);
     res.send(pdf);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -7160,23 +7205,39 @@ router.post("/goods-sales-orders/:id/marketplace-dispatch", authMiddleware,
 router.route("/goods-sales-orders/:id/amazon-confirmation")
   .get(authMiddleware, scopedPickPackOrder, async (req, res) => {
     try {
+      if (isDemoOrder(res.locals.pickPackOrder)) return res.json(await demoConfirmationStatus(req.params.id));
       res.json(await shipmentConfirmationStatus(res.locals.pickPackOrder.clientId, req.params.id));
-    } catch (err: any) { res.status(500).json({ error: err.message }); }
+    } catch (err: any) { res.status(err instanceof DemoFlowConflict ? 409 : 500).json({ error: err.message }); }
   })
   .post(authMiddleware, requireRole("operations", "factor_admin", "super_admin"), scopedPickPackOrder, async (req, res) => {
     try {
+      // DEMO orders: simulated acknowledgement only; nothing is sent to any marketplace.
+      if (isDemoOrder(res.locals.pickPackOrder)) return res.json(await simulateDemoShipmentConfirmation(req.params.id, req.user!.userId));
       const { courier, awb, carrierCode, independentShipping } = req.body ?? {};
       res.json(await processShipmentConfirmation(res.locals.pickPackOrder.clientId, req.params.id,
         req.user!.userId, { courier, awb, carrierCode, independentShipping: independentShipping === true }));
-    } catch (err: any) { res.status(err instanceof ConfirmationConflict ? 409 : 500).json({ error: err.message }); }
+    } catch (err: any) { res.status(err instanceof ConfirmationConflict || err instanceof DemoFlowConflict ? 409 : 500).json({ error: err.message }); }
   });
 
 router.post("/goods-sales-orders/:id/amazon-delivery-check", authMiddleware,
   requireRole("operations", "factor_admin", "super_admin"), scopedPickPackOrder, async (req, res) => {
     try {
+      // DEMO orders record a simulated delivery; for real orders only an Amazon package read can advance the SO.
+      if (isDemoOrder(res.locals.pickPackOrder)) return res.json(await simulateDemoDelivery(req.params.id, req.user!.userId));
       // Accept no user-supplied delivery status. Only an Amazon package read can advance the SO.
       res.json(await checkAmazonDelivery(res.locals.pickPackOrder.clientId, req.params.id, req.user!.userId));
-    } catch (err: any) { res.status(err instanceof ConfirmationConflict ? 409 : 500).json({ error: err.message }); }
+    } catch (err: any) { res.status(err instanceof ConfirmationConflict || err instanceof DemoFlowConflict ? 409 : 500).json({ error: err.message }); }
+  });
+
+/** DEMO orders only: preview, then close against a simulated marketplace settlement (finance). */
+router.route("/goods-sales-orders/:id/demo-settlement")
+  .get(authMiddleware, requireRole("treasury", "factor_admin", "super_admin"), scopedPickPackOrder, async (req, res) => {
+    try { res.json(await previewDemoSettlement(req.params.id)); }
+    catch (err: any) { res.status(err instanceof DemoFlowConflict ? 409 : 500).json({ error: err.message }); }
+  })
+  .post(authMiddleware, requireRole("treasury", "factor_admin", "super_admin"), scopedPickPackOrder, async (req, res) => {
+    try { res.json(await closeDemoSettlement(req.params.id, req.user!.userId)); }
+    catch (err: any) { res.status(err instanceof DemoFlowConflict ? 409 : 500).json({ error: err.message }); }
   });
 
 /** B2B warehouse approval. Marketplace orders follow their own reservation action. */
@@ -8760,7 +8821,7 @@ router.get("/goods-dispatches", authMiddleware, async (req, res) => {
 // Local Amazon handoff notes (deterministic amz- IDs) may be viewed or printed here,
 // but B2B cancel/return/shipping actions must not reverse or duplicate their stock-outs.
 router.use("/goods-dispatches/:id", (req, res, next) => {
-  if (req.params.id.startsWith("amz-") && !["GET", "HEAD", "OPTIONS"].includes(req.method)) {
+  if ((req.params.id.startsWith("amz-") || req.params.id.startsWith("mkt-")) && !["GET", "HEAD", "OPTIONS"].includes(req.method)) {
     return res.status(409).json({ error: "Use the marketplace workflow to manage this Amazon dispatch note" });
   }
   next();
