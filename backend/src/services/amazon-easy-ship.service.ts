@@ -57,6 +57,13 @@ export type EasyShipDeps = InvoiceDeps & DocumentStore;
 
 const cleanText = (value: unknown, limit = 300) => (typeof value === "string" && value.trim() ? value.trim().slice(0, limit) : null);
 
+/** Pickup slot time as the warehouse reads it (India time). */
+function slotTime(value: string | null | undefined): string {
+  const time = Date.parse(String(value ?? ""));
+  if (!Number.isFinite(time)) return "time not given";
+  return `${new Date(time).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })} IST`;
+}
+
 // ── Packing slip (plan §6) ───────────────────────────────────────────────────
 
 export interface PackingSlipFile { buffer: Buffer; fileName: string; contentType: string; size: number }
@@ -224,7 +231,7 @@ export async function scheduleEasyShipPickup(soId: string, actor: string, api: S
   const { order } = await mutateOrder(soId, (current, now) => {
     const state = current.easyShip;
     if (!state || state.status !== "ready_for_pickup") return null;
-    const detail = `Slot ${scheduled.start ?? "?"} to ${scheduled.end ?? "?"}${scheduled.trackingId ? `, tracking ${scheduled.trackingId}` : ""}`;
+    const detail = `Slot ${slotTime(scheduled.start)} to ${slotTime(scheduled.end)}${scheduled.trackingId ? `, tracking ${scheduled.trackingId}` : ""}`;
     return {
       patch: { workflowStatus: "pickup_scheduled", currentOwnerRole: "dispatch", nextRequiredAction: "Hand the parcel to Amazon and confirm the Easy Ship pickup",
         easyShip: { ...state, status: "pickup_scheduled", scheduling: "api", apiError: null, slotId: scheduled.slotId, slotStart: scheduled.start,
@@ -260,7 +267,7 @@ export async function recordManualPickup(soId: string, input: ManualPickup, acto
     if (!state) throw new MarketplaceConflict("The Easy Ship dispatch task is created after packing, the packing slip and the invoice");
     if (state.pickupConfirmedAt) throw new MarketplaceConflict("The pickup is already confirmed");
     const advance = state.status === "ready_for_pickup";
-    const detail = `Scheduled in Seller Central for ${slotStart}${slotEnd ? ` to ${slotEnd}` : ""}, ${carrier} ${trackingId}` +
+    const detail = `Scheduled in Seller Central for ${slotTime(slotStart)}${slotEnd ? ` to ${slotTime(slotEnd)}` : ""}, ${carrier} ${trackingId}` +
       `${cleanText(input.note) ? ` (${cleanText(input.note)})` : ""}`;
     return {
       patch: { ...(advance ? { workflowStatus: "pickup_scheduled", currentOwnerRole: "dispatch",
@@ -524,6 +531,7 @@ function orderRow(so: GoodsSalesOrder) {
     id: so.id, soNumber: so.soNumber, amazonOrderId: so.externalOrderId ?? null, orderDate: so.orderDate, status: so.status,
     workflowStatus: so.workflowStatus, nextRequiredAction: so.nextRequiredAction, currentOwnerRole: so.currentOwnerRole,
     grandTotal: so.grandTotal, totalQty: so.totalQty, freight: so.freight, charges: so.marketplaceCharges ?? null,
+    lines: so.lines.map((line, index) => ({ lineNo: index + 1, sku: line.sku, name: line.name, quantity: line.orderedQty })),
     hold: so.marketplaceHold ?? null, dispatchHold: so.dispatchHold === true, dispatchHoldReason: so.dispatchHoldReason ?? null,
     pickPack: so.pickPack ?? null, discrepancy: so.pickPackDiscrepancy ?? null,
     packingSlip: so.packingSlip ? { fileName: so.packingSlip.fileName, uploadedAt: so.packingSlip.uploadedAt, uploadedBy: so.packingSlip.uploadedBy,
@@ -536,23 +544,20 @@ function orderRow(so: GoodsSalesOrder) {
   };
 }
 
-/** Orders in the Easy Ship lifecycle: everything still open, plus orders that changed in the last 30 days. */
-export async function listEasyShipOrders(clientId: string) {
-  const recent = Date.now() - 30 * 24 * HOURS;
-  return (await liveAmazonOrders(clientId))
-    .filter((so) => !["closed", "cancelled"].includes(so.workflowStatus ?? "") || Date.parse(so.updatedAt) >= recent)
-    .map(orderRow);
-}
+type OrderRow = ReturnType<typeof orderRow>;
 
-export async function easyShipOrder(soId: string) {
-  return orderRow(await readAmazonOrder(soId));
+/** Orders in the Easy Ship lifecycle: everything still open, plus orders that changed in the last 30 days. */
+function recentRows(rows: OrderRow[]) {
+  const recent = Date.now() - 30 * 24 * HOURS;
+  return rows.filter((row) => !["closed", "cancelled"].includes(row.workflowStatus ?? "") || Date.parse(row.updatedAt) >= recent);
 }
 
 /** Management view (plan §14): order progress, delays, cancellations and delivery exceptions. */
-export async function easyShipOverview(clientId: string) {
-  const rows = (await liveAmazonOrders(clientId)).map(orderRow);
-  const byStage: Record<string, number> = {};
-  for (const row of rows) byStage[row.workflowStatus ?? "unknown"] = (byStage[row.workflowStatus ?? "unknown"] ?? 0) + 1;
+function overviewOf(rows: OrderRow[]) {
+  const counts = new Map<string, number>();
+  for (const row of rows) counts.set(row.workflowStatus ?? "unknown", (counts.get(row.workflowStatus ?? "unknown") ?? 0) + 1);
+  // A list, not an object keyed by status: API responses re-case object keys.
+  const byStage = [...counts].map(([stage, count]) => ({ stage, count }));
   const open = rows.filter((row) => !["closed", "cancelled", "delivered"].includes(row.workflowStatus ?? ""));
   return {
     totalOrders: rows.length, openOrders: open.length, byStage,
@@ -565,4 +570,22 @@ export async function easyShipOverview(clientId: string) {
     deliveryExceptions: rows.filter((row) => row.workflowStatus === "delivery_exception").length,
     awaitingSettlement: rows.filter((row) => row.workflowStatus === "delivered" && !row.settled).length,
   };
+}
+
+/** The order pipeline and the management view from a single read of the Amazon Sales Orders. */
+export async function easyShipBoard(clientId: string) {
+  const rows = (await liveAmazonOrders(clientId)).map(orderRow);
+  return { orders: recentRows(rows), overview: overviewOf(rows) };
+}
+
+export async function listEasyShipOrders(clientId: string) {
+  return (await easyShipBoard(clientId)).orders;
+}
+
+export async function easyShipOrder(soId: string) {
+  return orderRow(await readAmazonOrder(soId));
+}
+
+export async function easyShipOverview(clientId: string) {
+  return (await easyShipBoard(clientId)).overview;
 }

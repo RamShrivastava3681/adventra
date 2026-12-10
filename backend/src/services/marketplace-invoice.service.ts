@@ -20,6 +20,7 @@ import * as Debtor from "../models/debtor.js";
 import * as Product from "../models/product.js";
 import * as CreditDebitNote from "../models/credit-debit-note.js";
 import { round2, splitGstInclusive } from "../lib/gst.js";
+import { STATE_CODES, stateCodeFromName } from "./tally/states.js";
 import { PACKED_WORKFLOW_STATES, type GoodsSalesOrder } from "../models/goods-sales-order.js";
 import {
   MarketplaceConflict, mutateOrder, nextTimestamp, orderTimeline, readAmazonOrder,
@@ -134,6 +135,10 @@ export async function generateMarketplaceInvoice(soId: string, actor: string, de
     throw new MarketplaceConflict("The invoice is generated after the warehouse has verified, picked and packed the order");
   }
   const { lines, problems } = await invoiceLines(so);
+  // The delivery state is the place of supply: it decides between IGST and CGST + SGST.
+  const stateCode = stateCodeFromName(so.state);
+  if (!stateCode) problems.push(`delivery state ${so.state ? `"${so.state}" is not recognised` : "is missing on the Amazon order"} (needed for the place of supply)`);
+  const supplyState = STATE_CODES[stateCode] ?? null;
   if (problems.length) {
     const message = `Complete the product master before invoicing: ${problems.join("; ")}`.slice(0, 500);
     await recordInvoiceBlock(so, message);
@@ -160,7 +165,7 @@ export async function generateMarketplaceInvoice(soId: string, actor: string, de
       billingAddress: party.billingAddress ?? null, deliveryAddress: so.deliveryAddress ?? null,
       buyerGstin: party.gstin ?? null, buyerPan: party.panCardNo ?? null, buyerState: party.state ?? null, buyerStateCode: party.stateCode ?? null,
       consigneeName: `Amazon customer (order ${so.externalOrderId})`, consigneeAddress: so.deliveryAddress ?? null,
-      consigneeState: so.state ?? null, placeOfSupply: so.state ?? null, destination: so.city ?? null,
+      consigneeState: supplyState, consigneeStateCode: stateCode, placeOfSupply: supplyState, destination: so.city ?? null,
       otherReferences: `Amazon Order ID ${so.externalOrderId}`, dispatchDocNumber: so.marketplaceDispatch?.number ?? null,
       paymentTerms: "Collected by Amazon; paid in the marketplace settlement",
       notes: `Amazon order ${so.externalOrderId} · Sales Order ${so.soNumber}`,

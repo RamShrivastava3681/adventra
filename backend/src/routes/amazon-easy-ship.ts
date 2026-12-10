@@ -53,8 +53,7 @@ export function createAmazonEasyShipRouter(routeDeps: EasyShipRouteDeps) {
   };
 
   // ── Order pipeline and management view ──
-  router.get("/amazon/easy-ship/orders", authMiddleware, handle((req) => EasyShip.listEasyShipOrders(amazonClientId(req))));
-  router.get("/amazon/easy-ship/overview", authMiddleware, handle((req) => EasyShip.easyShipOverview(amazonClientId(req))));
+  router.get("/amazon/easy-ship/board", authMiddleware, handle((req) => EasyShip.easyShipBoard(amazonClientId(req))));
   router.get("/amazon/easy-ship/orders/:id", authMiddleware, handle((req) => EasyShip.easyShipOrder(req.params.id)));
   router.get("/amazon/easy-ship/inventory", authMiddleware, handle((req) => sharedInventorySummary(amazonClientId(req))));
 

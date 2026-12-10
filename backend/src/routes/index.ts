@@ -3781,6 +3781,17 @@ router.put("/invoices/:id", authMiddleware, async (req, res) => {
     const body = req.body || {};
     const current = await Invoice.get(req.params.id);
     if (!current) return res.status(404).json({ error: "Invoice not found" });
+    // A WhizUnik marketplace invoice (IN- series) keeps its number, party, amounts and Finance status:
+    // those change only through the Amazon Easy Ship workflow (finalization, cancellation, Credit Note).
+    if (current.marketplace) {
+      const locked = ["invoiceNumber", "status", "lines", "freight", "amount", "debtorId", "goodsSalesOrderId", "issueDate"]
+        .filter((key) => body[key] !== undefined && JSON.stringify(body[key]) !== JSON.stringify((current as any)[key]));
+      if (locked.length) {
+        return res.status(409).json({
+          error: `Marketplace invoice ${current.invoiceNumber} is changed only through the Amazon Easy Ship workflow (${locked.join(", ")})`,
+        });
+      }
+    }
     // Once an IRN is recorded, normal editing is blocked — use the
     // cancellation or credit-note workflow instead (PDF §7). Only status,
     // payment, NOA, EWB-link and print-reference fields stay editable.
@@ -4020,6 +4031,11 @@ router.put("/invoices/:id", authMiddleware, async (req, res) => {
 });
 router.delete("/invoices/:id", authMiddleware, async (req, res) => {
   try {
+    // A marketplace invoice is never deleted: a cancellation reverses it with a Credit Note (plan v1.3 §12).
+    const existing = await Invoice.get(req.params.id);
+    if (existing?.marketplace) {
+      return res.status(409).json({ error: `Marketplace invoice ${existing.invoiceNumber} cannot be deleted; a cancelled order reverses it with a Credit Note` });
+    }
     await Invoice.remove(req.params.id);
     res.json({ success: true });
   } catch (err: any) {

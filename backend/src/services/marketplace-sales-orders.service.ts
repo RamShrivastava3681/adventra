@@ -373,7 +373,7 @@ export async function syncChannelOrders(
         await db.updateItem(refPk(channel), id, { salesOrderId: so.id, state: order.state, contentHash: hash, updatedAt: now(), ...links });
         refs.set(id, { ...(ref as SalesOrderRef), externalOrderId: id, salesOrderId: so.id, state: order.state, contentHash: hash, ...links } as SalesOrderRef);
         // A new open order enters the warehouse approval queue of the Action Centre.
-        if (channel === "Amazon" && order.state === "open") await syncOrderTasks(so);
+        if (channel === "Amazon" && order.state === "open") await syncOrderTasks(so, null, { created: true });
         result.created += 1;
         continue;
       }

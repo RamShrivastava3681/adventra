@@ -356,6 +356,10 @@ function marketplaceStatusLabel(so: SO) {
     sku_mapping_required: "SKU mapping required", awaiting_stock: "Awaiting stock",
     stock_reserved: "Stock reserved", packed: "Packed", dispatch_requested: "Dispatch requested",
     dispatched: "Dispatched", delivered: "Delivered", closed: "Closed · Settlement matched", dispatch_failed: "Dispatch failed", return_review_required: "Post-dispatch return review", stock_reconciliation_required: "Shipped — stock needs reconciliation",
+    // Amazon Easy Ship lifecycle (plan v1.3)
+    pick_pack_exception: "Pick & pack discrepancy", ready_for_pickup: "Ready for pickup", pickup_scheduled: "Pickup scheduled",
+    picked_up: "Picked up", in_transit: "In transit", out_for_delivery: "Out for delivery", delivery_exception: "Delivery exception",
+    cancel_reversal_pending: "Cancelled · warehouse reversal pending",
   };
   return labels[so.workflow_status];
 }

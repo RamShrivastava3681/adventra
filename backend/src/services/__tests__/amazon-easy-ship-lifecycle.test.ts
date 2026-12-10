@@ -26,6 +26,7 @@ const { availableStockByProduct } = await import("../stock-availability.js");
 const { sharedInventorySummary } = await import("../marketplace-inventory.service.js");
 const { closeOrderSettlement, previewOrderSettlement } = await import("../amazon-settlement.service.js");
 const { listSelectable } = await import("../tally/engine.js");
+const { invoiceToTallyData, panFromGstin } = await import("../../lib/document-pdf.js");
 
 const CLIENT = "client-1";
 const INDIA = "A21TJRUUN4KGV";
@@ -204,7 +205,7 @@ describe("§7 WhizUnik invoices (IN- series)", () => {
     const party = all("Debtor");
     expect(party).toMatchObject([{ name: "Amazon India" }]);
     expect(invoice).toMatchObject({ debtorId: party[0].id, status: "draft", poNumber: "ORDER-1", goodsSalesOrderId: first.id,
-      grandTotal: 1120, subtotalGoods: 1000, gstTotal: 120, placeOfSupply: "Maharashtra",
+      grandTotal: 1120, subtotalGoods: 1000, gstTotal: 120, placeOfSupply: "Maharashtra", consigneeState: "Maharashtra", consigneeStateCode: "27",
       marketplace: { channel: "Amazon", orderId: "ORDER-1", verification: "pending", tally: "not_ready" } });
     expect(invoice.lines[0]).toMatchObject({ quantity: 2, unitPrice: 560, gstRate: 12, hsnCode: "6403", lineTotal: 1120 });
     expect(invoice.marketplace.pdfKey).toMatch(new RegExp(`^marketplace/${CLIENT}/invoices/${invoice.invoiceNumber}-`));
@@ -217,6 +218,38 @@ describe("§7 WhizUnik invoices (IN- series)", () => {
     expect(all("Invoice").find((inv) => inv.invoiceNumber === cancelledNumber)).toMatchObject({ status: "cancelled", marketplace: { verification: "cancelled" } });
     expect((await generate(third.id)).invoiceNumber).toBe("IN-3");
     expect(all("MarketplaceInvoiceNumber").map((n) => n.sk).sort()).toEqual(["IN-1", "IN-2", "IN-3"]);
+  });
+
+  it("prints the seller's PAN and GSTIN, the taxable value, GST by place of supply and the shipping charge", async () => {
+    await warehouse();
+    await packed("ORDER-1", [{ id: "a", sku: "BLUE", qty: 2, price: 560, discount: 112, shipping: 40 }]);
+    const invoice = all("Invoice")[0];
+    expect(invoice).toMatchObject({ grandTotal: 1048, subtotalGoods: 900, gstTotal: 108, freight: 40, totalDiscount: 112 });
+    const seller = { name: "Adventra Sports Pvt Ltd", address: "Noida", gstin: "09AAACW0000A1Z5", stateName: "Uttar Pradesh", stateCode: "09", email: "" };
+    const print = invoiceToTallyData(invoice, { debtor: all("Debtor")[0], seller });
+    expect(print.seller).toMatchObject({ gstin: "09AAACW0000A1Z5", pan: "AAACW0000A" });
+    expect(print).toMatchObject({ number: "IN-1", subtotal: 900, grandTotal: 1048, roundOff: 0 });
+    // Net of the promotion: 2 x 504 including GST = 2 x 450 taxable.
+    expect(print.lines).toMatchObject([{ hsn: "6403", quantity: 2, rateInclTax: 504, rate: 450, amount: 900 }]);
+    expect(print.taxRows.map((row) => [row.label, row.amount])).toEqual([["IGST OUTPUT TAX @12%", 108], ["Shipping Charges", 40]]);
+    // Delivered inside the seller's own state: CGST + SGST.
+    const local = invoiceToTallyData(invoice, { debtor: all("Debtor")[0], seller: { ...seller, gstin: "27AAACW0000A1Z5", stateName: "Maharashtra", stateCode: "27" } });
+    expect(local.taxRows.map((row) => [row.label, row.amount])).toEqual([["CGST OUTPUT TAX @6%", 54], ["SGST OUTPUT TAX @6%", 54], ["Shipping Charges", 40]]);
+    expect(panFromGstin("not-a-gstin")).toBe("");
+  });
+
+  it("is blocked until the place of supply is known", async () => {
+    await warehouse();
+    const { id, reservedAt } = await reserved();
+    await db.updateItem(`GOODS_SO#${id}`, `GOODS_SO#${id}`, { state: null });
+    await completePick(id, reservedAt, [{ lineNo: 1, pickedQty: 2 }]);
+    await EasyShip.advanceOrder(id, "system", deps);
+    expect(all("Invoice")).toHaveLength(0);
+    expect(soFor("ORDER-1").marketplaceInvoiceError).toMatch(/delivery state is missing/);
+    // Amazon sometimes sends the state as an abbreviation.
+    await db.updateItem(`GOODS_SO#${id}`, `GOODS_SO#${id}`, { state: "MH" });
+    await EasyShip.advanceOrder(id, "system", deps);
+    expect(all("Invoice")).toMatchObject([{ invoiceNumber: "IN-1", placeOfSupply: "Maharashtra", consigneeStateCode: "27" }]);
   });
 
   it("is blocked, with a Finance task, until the product master has a GST rate and HSN code", async () => {
@@ -308,7 +341,7 @@ describe("§6 packing slip and §9 Easy Ship dispatch task", () => {
     };
     await EasyShip.scheduleEasyShipPickup(id, "dispatch@whizunik", api as any);
     expect(api.listSlots).toHaveBeenCalledWith({ amazonOrderId: "ORDER-1", marketplaceId: INDIA, weightGrams: 750, lengthCm: 30, widthCm: 20, heightCm: 10 }, CLIENT);
-    expect(api.createPackage.mock.calls[0][0]).toMatchObject({ amazonOrderId: "ORDER-1", slot: { slotId: "early" } });
+    expect((api.createPackage.mock.calls as unknown[][])[0][0]).toMatchObject({ amazonOrderId: "ORDER-1", slot: { slotId: "early" } });
     expect(soFor("ORDER-1")).toMatchObject({ workflowStatus: "pickup_scheduled",
       easyShip: { status: "pickup_scheduled", scheduling: "api", slotId: "early", scheduledPackageId: "PKG-1", trackingId: "AWB-API-1", scheduledBy: "dispatch@whizunik" } });
     expect(all("MarketplaceAmazonException")[0].currentStatus).toBe("Resolved");
@@ -675,7 +708,7 @@ describe("§14 Action Centre departments", () => {
     expect(all("WorkflowTask").every((task) => task.workflowType === "marketplace")).toBe(true);
     // Management view: progress, delays, cancellations and exceptions.
     const overview = await EasyShip.easyShipOverview(CLIENT);
-    expect(overview).toMatchObject({ totalOrders: 1, openOrders: 0, byStage: { delivered: 1 }, awaitingSettlement: 1, cancellations: 0, deliveryExceptions: 0 });
+    expect(overview).toMatchObject({ totalOrders: 1, openOrders: 0, byStage: [{ stage: "delivered", count: 1 }], awaitingSettlement: 1, cancellations: 0, deliveryExceptions: 0 });
     expect((await EasyShip.listEasyShipOrders(CLIENT))[0]).toMatchObject({ amazonOrderId: "ORDER-1", workflowStatus: "delivered", settled: false,
       invoice: { number: "IN-1", status: "finalized" }, packingSlip: { verification: "verified" } });
   });

@@ -107,14 +107,17 @@ export function wantedOrderTasks(so: GoodsSalesOrder): Record<OrderDoc, WantedTa
 
 const system = (actor?: string | null) => ({ userId: actor ?? "system", email: actor ?? "system" });
 
-/** Bring the open tasks of every department in line with the order. Safe to repeat. */
-export async function refreshOrderTasks(so: GoodsSalesOrder, actor?: string | null): Promise<void> {
+/**
+ * Bring the open tasks of every department in line with the order. Safe to repeat.
+ * A Sales Order that was just created has no earlier tasks, so nothing needs closing for it.
+ */
+export async function refreshOrderTasks(so: GoodsSalesOrder, actor?: string | null, options: { created?: boolean } = {}): Promise<void> {
   if (so.channel !== "Amazon" || so.demo === true) return;
   const wanted = wantedOrderTasks(so);
   for (const docType of ORDER_DOCS) {
     const task = wanted[docType];
     if (!task) {
-      await WorkflowTask.closeTasksForDoc(docType, so.id, system(actor), "Step completed or no longer required");
+      if (!options.created) await WorkflowTask.closeTasksForDoc(docType, so.id, system(actor), "Step completed or no longer required");
       continue;
     }
     await WorkflowTask.openTask({
@@ -127,9 +130,9 @@ export async function refreshOrderTasks(so: GoodsSalesOrder, actor?: string | nu
 }
 
 /** Task upkeep must never undo or block the order change that triggered it. */
-export async function syncOrderTasks(so: GoodsSalesOrder, actor?: string | null): Promise<void> {
+export async function syncOrderTasks(so: GoodsSalesOrder, actor?: string | null, options: { created?: boolean } = {}): Promise<void> {
   try {
-    await refreshOrderTasks(so, actor);
+    await refreshOrderTasks(so, actor, options);
   } catch (err) {
     console.error(`[marketplace-tasks] ${so.soNumber}: task refresh failed`, err);
   }

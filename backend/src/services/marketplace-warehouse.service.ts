@@ -78,6 +78,8 @@ interface WarehouseHold {
   updatedAt: string;
   packedBy?: string;
   packedAt?: string;
+  /** Amazon Easy Ship order (set at reservation): Amazon collects the parcel, so no courier dispatch applies. */
+  easyShip?: boolean;
   lines: ReservedLine[];
 }
 
@@ -168,7 +170,7 @@ export async function approveMarketplaceOrder(id: string, locationId: string, ac
       { item: { pk, sk: "VERSION", revision: randomUUID() }, expected: version ? { revision: version.revision } : null },
       { item: { pk, sk: so.id, entityType: "MarketplaceWarehouseHold", clientId: so.clientId, salesOrderId: so.id,
         channel: so.channel, externalOrderId: so.externalOrderId, locationId, locationName: location.name, state: "held", lines,
-        reservedBy: actor, reservedAt: now, updatedAt: now }, expected: null },
+        easyShip: isEasyShipSource(source), reservedBy: actor, reservedAt: now, updatedAt: now }, expected: null },
       { item: order, expected: expectedOrder(so) },
     ]);
     if (committed) {
@@ -221,6 +223,8 @@ function pickListView(so: GoodsSalesOrder, hold: WarehouseHold, warehouse: strin
     channel: so.channel ?? null, demo: isDemoOrder(so),
     reservedAt: hold.reservedAt, packedAt: hold.packedAt ?? null, packedBy: hold.packedBy ?? null,
     workflowStatus: so.workflowStatus ?? null, packageDetails: so.pickPack ?? null, discrepancy: so.pickPackDiscrepancy ?? null,
+    // Easy Ship parcels are collected by Amazon: the screen offers the pickup steps instead of a courier dispatch.
+    easyShip: hold.easyShip === true,
     lines: hold.lines.map((line, index) => ({ lineNo: index + 1, name: so.lines[index].name,
       sku: line.sku, marketplaceSku: line.marketplaceSku, quantity: line.quantity,
       pickedBy: line.pickedBy ?? null, pickedAt: line.pickedAt ?? null })),
@@ -229,7 +233,12 @@ function pickListView(so: GoodsSalesOrder, hold: WarehouseHold, warehouse: strin
 
 export async function marketplacePickList(id: string) {
   const { so, hold, warehouse } = await readPickContext(id);
-  return pickListView(so, hold, warehouse);
+  const view = pickListView(so, hold, warehouse);
+  // Reservations made before the Easy Ship flag was stored on the hold: read it from the Amazon order.
+  if (hold.easyShip === undefined && !isDemoOrder(so)) {
+    view.easyShip = isEasyShipSource(await AmazonOrder.findByAmazonOrderId(so.clientId, hold.externalOrderId));
+  }
+  return view;
 }
 
 /** Every reserved line is confirmed once: good units picked, and any units found damaged. */
