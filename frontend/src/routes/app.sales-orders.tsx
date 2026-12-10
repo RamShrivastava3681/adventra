@@ -53,7 +53,8 @@ import {
 } from "@/components/doc-lines";
 import { TableSkeleton } from "@/components/skeletons";
 import { TransactionFilters, type TxFiltersConfig } from "@/components/transaction-filters";
-import { OrderSourceFilter, matchesOrderSource, type OrderSource } from "@/components/order-source-filter";
+import { OrderSourceFilter } from "@/components/order-source-filter";
+import { matchesOrderSource, type OrderSource } from "@/lib/order-source";
 import { useFormDraft, DraftResumeBanner } from "@/lib/form-draft";
 import {
   Dialog,
