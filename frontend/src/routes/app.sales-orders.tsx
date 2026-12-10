@@ -53,6 +53,7 @@ import {
 } from "@/components/doc-lines";
 import { TableSkeleton } from "@/components/skeletons";
 import { TransactionFilters, type TxFiltersConfig } from "@/components/transaction-filters";
+import { OrderSourceFilter, matchesOrderSource, type OrderSource } from "@/components/order-source-filter";
 import { useFormDraft, DraftResumeBanner } from "@/lib/form-draft";
 import {
   Dialog,
@@ -472,6 +473,7 @@ export function SalesOrdersPage(
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
+  const [source, setSource] = useState<OrderSource>("all");
   const [editing, setEditing] = useState<SO | null>(null);
   const [pdfId, setPdfId] = useState<string | null>(null);
 
@@ -608,8 +610,14 @@ export function SalesOrdersPage(
     defaultSort: "order-desc",
   };
 
+  // Source narrows the KPIs, filters and table together, so totals match the visible orders.
+  const sourceOrders = useMemo(
+    () => (sosQ.data ?? []).filter((s) => matchesOrderSource(s, source)),
+    [sosQ.data, source],
+  );
+
   const stats = useMemo(() => {
-    const sos = sosQ.data ?? [];
+    const sos = sourceOrders;
     const open = sos.filter((s) => ["draft", "pending_review", "warehouse_pending", "checker_pending", "confirmed"].includes(s.status));
     const orderBook = open.reduce((sum, s) => sum + Number(s.grand_total || 0), 0);
     let dispatchedValue = 0;
@@ -623,7 +631,7 @@ export function SalesOrdersPage(
       dispatchedValue,
       fullyDispatched: sos.filter((s) => s.status === "fully_dispatched").length,
     };
-  }, [sosQ.data]);
+  }, [sourceOrders]);
 
   const customerName = (id: string | null) =>
     (customersQ.data ?? []).find((c: Customer) => c.id === id)?.name ?? null;
@@ -655,6 +663,7 @@ export function SalesOrdersPage(
       />
 
       <div className="mx-auto w-full max-w-[1440px] space-y-6 px-4 py-6 md:px-8 md:py-8">
+        <OrderSourceFilter orders={sosQ.data ?? []} value={source} onChange={setSource} />
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
           <StatTile label="Open orders" value={stats.open} icon={ClipboardList} />
           <StatTile
@@ -670,7 +679,7 @@ export function SalesOrdersPage(
           <StatTile label="Fully dispatched" value={stats.fullyDispatched} icon={PackageCheck} />
         </div>
 
-        <TransactionFilters data={sosQ.data ?? []} config={soConfig}>
+        <TransactionFilters data={sourceOrders} config={soConfig}>
           {(filtered) => (
             <Card>
               {sosQ.isLoading ? (
