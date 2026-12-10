@@ -1,7 +1,7 @@
 /**
  * Amazon Easy Ship lifecycle routes (plan v1.3): combined pick & pack, packing slip, WhizUnik
- * invoices (IN- series), Easy Ship pickup, tracking views, returns, cancellations, settlement
- * tracking and the shared inventory view.
+ * invoices (IN- series), Easy Ship pickup, tracking views, returns, cancellations and the shared
+ * inventory view. Amazon's payment is recorded in Bulk Payments under Amazon India.
  *
  * Who may act: warehouse and dispatch steps need the operations role, finance steps the
  * treasury role (admins may do both). Ecommerce steps are open to any signed-in employee.
@@ -16,11 +16,9 @@ import { getSignedDownloadUrl, uploadFile } from "../s3.js";
 import type { Invoice } from "../models/invoice.js";
 import { MarketplaceConflict } from "../services/marketplace-order-store.js";
 import { confirmMarketplaceWork, WarehouseConflict } from "../services/marketplace-warehouse.service.js";
-import { SettlementConflict } from "../services/amazon-settlement.service.js";
 import * as EasyShip from "../services/amazon-easy-ship.service.js";
 import * as Invoices from "../services/marketplace-invoice.service.js";
 import * as ReturnFlow from "../services/amazon-return-workflow.service.js";
-import * as Settlements from "../services/amazon-settlement-tracking.service.js";
 import { sharedInventorySummary } from "../services/marketplace-inventory.service.js";
 
 export interface EasyShipRouteDeps {
@@ -39,7 +37,7 @@ function handle(work: (req: Request) => Promise<unknown>, status = 200) {
     try {
       res.status(status).json(await work(req));
     } catch (err: any) {
-      const conflict = err instanceof MarketplaceConflict || err instanceof WarehouseConflict || err instanceof SettlementConflict;
+      const conflict = err instanceof MarketplaceConflict || err instanceof WarehouseConflict;
       res.status(conflict ? 409 : 500).json({ error: err?.message ?? "Marketplace workflow error" });
     }
   };
@@ -141,14 +139,6 @@ export function createAmazonEasyShipRouter(routeDeps: EasyShipRouteDeps) {
     handle(async (req) => (await ReturnFlow.receiveReturn(req.params.id, req.body ?? {}, employee(req))).request));
   router.post("/amazon/return-requests/:id/inspect", authMiddleware, WAREHOUSE,
     handle(async (req) => (await ReturnFlow.inspectReturn(req.params.id, { lines: req.body?.lines, note: req.body?.note ?? null }, employee(req))).request));
-
-  // ── Settlement tracking ──
-  router.get("/amazon/settlement-tracking", authMiddleware, handle((req) => Settlements.listSettlementTracking(amazonClientId(req))));
-  router.post("/amazon/settlement-tracking/sync", authMiddleware, FINANCE,
-    handle((req) => Settlements.syncSettlementTracking(amazonClientId(req))));
-  router.post("/amazon/settlement-tracking/review", authMiddleware, FINANCE, handle((req) =>
-    Settlements.reviewSettlementLine(amazonClientId(req), String(req.body?.settlementId ?? ""), String(req.body?.orderId ?? ""),
-      String(req.body?.note ?? ""), employee(req))));
 
   return router;
 }

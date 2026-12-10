@@ -6,7 +6,7 @@
  *                 delivery exceptions, buyer cancellation requests
  * warehouse       order approval, combined pick & pack, cancellation reversal, return receipt and inspection
  * dispatch        Easy Ship pickup scheduling and confirmation
- * treasury        invoice verification, Credit Note review, settlement discrepancies (Finance)
+ * treasury        invoice verification, Credit Note review (Finance). Amazon's payment is recorded in Bulk Payments.
  *
  * Each document type carries at most one open task, so tasks of different departments for
  * the same order use different document types and can stay open side by side.
@@ -140,7 +140,7 @@ export async function syncOrderTasks(so: GoodsSalesOrder, actor?: string | null,
 
 interface DocTask {
   clientId: string;
-  docType: "marketplace_return" | "marketplace_credit_note" | "marketplace_settlement";
+  docType: "marketplace_return" | "marketplace_credit_note";
   docId: string;
   docNumber: string;
   orderId: string;

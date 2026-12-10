@@ -257,7 +257,12 @@ export interface GoodsSalesOrder {
   packingSlip?: { key: string; fileName: string; contentType: string; size: number; uploadedAt: string; uploadedBy: string;
     verification: "pending" | "verified" | "rejected"; verifiedAt: string | null; verifiedBy: string | null; note: string | null } | null;
   /** WhizUnik invoice (IN- series) generated for this marketplace order. */
-  marketplaceInvoice?: { id: string; number: string; status: "generated" | "finalized" | "cancelled"; generatedAt: string; pdfKey: string | null } | null;
+  marketplaceInvoice?: { id: string; number: string; status: "generated" | "finalized" | "cancelled"; generatedAt: string; pdfKey: string | null;
+    /** Net 30 due date from the invoice date. */
+    dueDate?: string | null;
+    /** Amazon's payment against this invoice, recorded by Finance through Bulk Payments. */
+    payment?: { status: "unpaid" | "partially_paid" | "paid"; received: number; outstanding: number; lastPaymentId: string | null;
+      paidAt: string | null; updatedAt: string; closedOrder?: boolean } | null } | null;
   /** Why the invoice could not be generated yet (e.g. GST rate missing on a product). */
   marketplaceInvoiceError?: string | null;
   easyShip?: EasyShipState | null;
@@ -266,8 +271,6 @@ export interface GoodsSalesOrder {
     reversal: "not_required" | "pending" | "verified"; reversalBy: string | null; reversalAt: string | null; creditNoteId: string | null } | null;
   /** Buyer asked Amazon to cancel while the order is still open; dispatch is held until Ecommerce decides. */
   cancelRequest?: { reason: string | null; detectedAt: string } | null;
-  /** Latest automated settlement match for this order (plan v1.3 §13). Delivery alone never sets this. */
-  settlementTracking?: { settlementId: string; reportId: string; netPaise: number; status: "matched" | "discrepancy" | "reviewed"; flags: string[]; syncedAt: string } | null;
   /** Labelled demo order (seeded for walkthroughs): every marketplace step is simulated. Never set by a sync. */
   demo?: boolean;
   /** An Amazon stock hold tracked in the location's primary-key reservation ledger. */

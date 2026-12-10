@@ -358,7 +358,7 @@ export async function applyEasyShipStatus(soId: string, amazonStatus: string, cl
         currentOwnerRole: awaitingPickup ? "dispatch" : exception ? "ecommerce" : mapped === "delivered" ? "treasury" : "dispatch",
         nextRequiredAction: awaitingPickup ? "Amazon reports the parcel has left the warehouse: confirm the Easy Ship pickup to deduct stock"
           : exception ? "Delivery exception: check the shipment with Amazon"
-          : mapped === "delivered" ? "Await the Amazon settlement; the order is settled only after Finance matches it"
+          : mapped === "delivered" ? "Record Amazon's payment in Bulk Payments (Amazon India) once it reaches the bank"
           : mapped === "ready_for_pickup" ? "Schedule the Easy Ship pickup"
           : mapped === "pickup_scheduled" ? "Hand the parcel to Amazon and confirm the Easy Ship pickup"
           : "Track the Easy Ship shipment until delivery" },
@@ -401,8 +401,12 @@ async function finalizeEasyShipDelivery(soId: string): Promise<GoodsSalesOrder |
     if (!note || note.goodsSalesOrderId !== so.id) return so;
     const source = await AmazonOrder.findByAmazonOrderId(so.clientId, so.externalOrderId!);
     const now = nextTimestamp(so.updatedAt > note.updatedAt ? so.updatedAt : note.updatedAt);
-    const order: GoodsSalesOrder = { ...so, updatedAt: now, currentOwnerRole: "treasury",
-      nextRequiredAction: "Await the Amazon settlement; the order is settled only after Finance matches it",
+    // Amazon may already have paid the invoice (recorded in Bulk Payments): then delivery closes the order.
+    const paid = so.marketplaceInvoice?.payment?.status === "paid";
+    const order: GoodsSalesOrder = { ...so, updatedAt: now,
+      ...(paid ? { workflowStatus: "closed", currentOwnerRole: null, nextRequiredAction: null,
+          marketplaceInvoice: { ...so.marketplaceInvoice!, payment: { ...so.marketplaceInvoice!.payment!, closedOrder: true } } }
+        : { currentOwnerRole: "treasury", nextRequiredAction: "Record Amazon's payment in Bulk Payments (Amazon India) once it reaches the bank" }),
       marketplaceDelivery: { observedAt: now, orderId: so.externalOrderId!, marketplaceId: source?.shipmentSource?.marketplaceId || config.amazon.marketplaceId,
         packageReferenceId: state.scheduledPackageId ?? "", trackingNumber: so.marketplaceDispatch.awb } };
     const committed = await db.transactReplacements([
@@ -411,7 +415,9 @@ async function finalizeEasyShipDelivery(soId: string): Promise<GoodsSalesOrder |
         deliveredAt: now, deliveredBy: "Amazon Easy Ship", shippingNotes: "Delivery reported by Amazon Easy Ship; the time is when the status was observed.",
         lines: note.lines.map((line) => ({ ...line, deliveredQty: line.dispatchedQty })), updatedAt: now },
         expected: { updatedAt: note.updatedAt } },
-      orderTimeline(so, now, `Amazon reports the parcel delivered (tracking ${so.marketplaceDispatch.awb}). The order is not settled until the Amazon settlement is matched.`),
+      orderTimeline(so, now, `Amazon reports the parcel delivered (tracking ${so.marketplaceDispatch.awb}). ` + (paid
+        ? `Invoice ${so.marketplaceInvoice!.number} is already paid: order closed.`
+        : "The order stays open until Amazon's payment is recorded against its invoice."), paid ? { prevStatus: "delivered", newStatus: "closed" } : {}),
     ]);
     if (committed) return order;
   }
@@ -539,7 +545,7 @@ function orderRow(so: GoodsSalesOrder) {
     invoice: so.marketplaceInvoice ?? null, invoiceError: so.marketplaceInvoiceError ?? null,
     easyShip: so.easyShip ?? null, dispatch: so.marketplaceDispatch ?? null, delivery: so.marketplaceDelivery ?? null,
     cancellation: so.cancellation ?? null, cancelRequest: so.cancelRequest ?? null,
-    settlementTracking: so.settlementTracking ?? null, settled: Boolean(so.marketplaceSettlement),
+    payment: so.marketplaceInvoice?.payment ?? null, paid: so.marketplaceInvoice?.payment?.status === "paid" || Boolean(so.marketplaceSettlement),
     stageHours: hours, delayed: limit !== undefined && hours > limit, updatedAt: so.updatedAt,
   };
 }
@@ -568,7 +574,8 @@ function overviewOf(rows: OrderRow[]) {
     cancelReversalsPending: rows.filter((row) => row.workflowStatus === "cancel_reversal_pending").length,
     cancelRequests: rows.filter((row) => row.cancelRequest).length,
     deliveryExceptions: rows.filter((row) => row.workflowStatus === "delivery_exception").length,
-    awaitingSettlement: rows.filter((row) => row.workflowStatus === "delivered" && !row.settled).length,
+    // Delivered is not paid: these wait for Amazon's payment to be recorded in Bulk Payments.
+    awaitingPayment: rows.filter((row) => row.workflowStatus === "delivered" && !row.paid).length,
   };
 }
 

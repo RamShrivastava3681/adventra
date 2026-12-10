@@ -149,6 +149,7 @@ type SO = {
   external_order_id?: string | null;
   workflow_status?: string | null;
   marketplace_settlement?: { settlement_id: string } | null;
+  marketplace_invoice?: { number: string; payment?: { status: string } | null } | null;
   current_owner_role?: string | null;
   next_required_action?: string | null;
   reference_no: string | null;
@@ -351,11 +352,13 @@ function DemoBadge() {
 
 function marketplaceStatusLabel(so: SO) {
   if (!so.channel || !so.workflow_status) return undefined;
+  // Easy Ship orders close when Amazon's payment against their IN- invoice is recorded (Bulk Payments).
+  if (so.workflow_status === "closed" && so.marketplace_invoice?.payment?.status === "paid") return "Closed · Paid";
   if (so.workflow_status === "closed" && !so.marketplace_settlement) return undefined;
   const labels: Record<string, string> = {
     sku_mapping_required: "SKU mapping required", awaiting_stock: "Awaiting stock",
     stock_reserved: "Stock reserved", packed: "Packed", dispatch_requested: "Dispatch requested",
-    dispatched: "Dispatched", delivered: "Delivered", closed: "Closed · Settlement matched", dispatch_failed: "Dispatch failed", return_review_required: "Post-dispatch return review", stock_reconciliation_required: "Shipped — stock needs reconciliation",
+    dispatched: "Dispatched", delivered: "Delivered · payment pending", closed: "Closed · Settlement matched", dispatch_failed: "Dispatch failed", return_review_required: "Post-dispatch return review", stock_reconciliation_required: "Shipped — stock needs reconciliation",
     // Amazon Easy Ship lifecycle (plan v1.3)
     pick_pack_exception: "Pick & pack discrepancy", ready_for_pickup: "Ready for pickup", pickup_scheduled: "Pickup scheduled",
     picked_up: "Picked up", in_transit: "In transit", out_for_delivery: "Out for delivery", delivery_exception: "Delivery exception",

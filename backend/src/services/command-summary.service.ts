@@ -157,7 +157,6 @@ export function areaForTask(task: {
       return /manual|exception/.test(stage) ? "Marketplace" : "Warehouse";
     case "marketplace_invoice":
     case "marketplace_credit_note":
-    case "marketplace_settlement":
       return "Finance";
     case "marketplace_packing_slip":
       return /verify/.test(stage) ? "Warehouse" : "Marketplace";

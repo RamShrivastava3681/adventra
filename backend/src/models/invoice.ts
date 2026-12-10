@@ -144,6 +144,8 @@ export interface Invoice {
   /** Linked goods Sales Order this invoice bills against (optional). */
   goodsSalesOrderId: string | null;
   goodsSalesOrderNumber: string | null;
+  /** Payments applied to this invoice: one entry per bulk payment, so each receipt traces to its invoices and back. */
+  paymentRefs?: { paymentId: string; date: string; amount: number; reference: string | null }[];
   /** WhizUnik invoice for a marketplace order (IN- series): order link, verification and stored PDF. */
   marketplace?: {
     channel: string; orderId: string; salesOrderId: string; soNumber: string;
@@ -440,7 +442,7 @@ export async function update(id: string, updates: Partial<Invoice>) {
   "utrReference","paymentAmount",
   // Manual e-invoice fields (IRN set via the dedicated endpoint; the rest editable pre-IRN).
   "ackNo","ackDate","irnSource","irnEnteredBy","irnEnteredAt","signedQr","signedQrPayload","signedQrSignature","signedQrHeader","signedQrDecoded","irnAcknowledgementNumber","irnAcknowledgementDate","ewayBillNumber","invoiceDate","sellerGstin","buyerGstin","totalInvoiceValue","itemCount","mainHsnCode","complianceSource","complianceStatus","ewbNumber","ewbDate","placeOfSupply","consigneeName","consigneeAddress","consigneeGstin","consigneePan","consigneeState","consigneeStateCode","buyerGstin","buyerPan","buyerState","buyerStateCode","deliveryNoteRef","deliveryNoteDate","otherReferences","buyerOrderDate","dispatchDocNumber","destination","termsOfDelivery",
-  "ewbGeneratedAt","ewbValidUntil","irnAttachmentId","ewbAttachmentId","tallyVoucherRef","tallyInvoiceNumber","transporter","vehicleNumber","lrRef"]; /* "irn" intentionally excluded — written only by recordIrn/clearIrn */
+  "ewbGeneratedAt","ewbValidUntil","irnAttachmentId","ewbAttachmentId","tallyVoucherRef","tallyInvoiceNumber","transporter","vehicleNumber","lrRef","paymentRefs"]; /* "irn" intentionally excluded — written only by recordIrn/clearIrn */
   for (const k of allowed) { if ((updates as any)[k] !== undefined) patch[k] = (updates as any)[k]; }
   // Normalize the camelCase variants to the snake_case storage keys.
   if (patch.utrReference !== undefined && patch.utr_reference === undefined) patch.utr_reference = patch.utrReference;

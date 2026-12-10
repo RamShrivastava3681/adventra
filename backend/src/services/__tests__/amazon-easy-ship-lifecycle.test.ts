@@ -21,10 +21,9 @@ const Warehouse = await import("../marketplace-warehouse.service.js");
 const EasyShip = await import("../amazon-easy-ship.service.js");
 const Invoices = await import("../marketplace-invoice.service.js");
 const Returns = await import("../amazon-return-workflow.service.js");
-const Settlements = await import("../amazon-settlement-tracking.service.js");
+const Payments = await import("../bulk-payment.service.js");
 const { availableStockByProduct } = await import("../stock-availability.js");
 const { sharedInventorySummary } = await import("../marketplace-inventory.service.js");
-const { closeOrderSettlement, previewOrderSettlement } = await import("../amazon-settlement.service.js");
 const { listSelectable } = await import("../tally/engine.js");
 const { invoiceToTallyData, panFromGstin } = await import("../../lib/document-pdf.js");
 
@@ -611,73 +610,80 @@ describe("§12 cancellation workflow", () => {
   });
 });
 
-describe("§13 automated settlement tracking", () => {
-  const header = ["settlement-id", "deposit-date", "total-amount", "currency", "transaction-type", "order-id", "amount-type", "amount-description", "amount"];
-  const text = (rows: string[][]) => [header, ...rows].map((row) => row.join("\t")).join("\n");
-  const settlement = text([
-    ["S-1", "2026-12-12", "1921.00", "INR", "", "", "", "", ""],
-    ["S-1", "", "", "", "Order", "ORDER-1", "ItemPrice", "Principal", "1000.00"],
-    ["S-1", "", "", "", "Order", "ORDER-1", "ItemPrice", "Tax", "120.00"],
-    ["S-1", "", "", "", "Order", "ORDER-1", "ItemPrice", "Shipping", "40.00"],
-    ["S-1", "", "", "", "Order", "ORDER-1", "ItemFees", "Commission", "-112.00"],
-    ["S-1", "", "", "", "Order", "ORDER-1", "ItemFees", "Easy Ship weight handling fees", "-57.00"],
-    ["S-1", "", "", "", "Order", "ORDER-2", "ItemPrice", "Principal", "999.00"],
-    ["S-1", "", "", "", "Order", "ORDER-2", "ItemFees", "Commission", "-99.00"],
-    ["S-1", "", "", "", "Refund", "ORDER-2", "ItemPrice", "Principal", "-560.00"],
-    ["S-1", "", "", "", "Order", "GHOST-9", "ItemPrice", "Principal", "700.00"],
-    ["S-1", "", "", "", "Subscription Fee", "", "Other", "Subscription Fee", "-110.00"],
-  ]);
+describe("Amazon settlement and bulk payment (Net 30, Amazon India)", () => {
+  const party = () => all("Debtor").find((d) => d.name === "Amazon India");
+  const invoiceOf = (orderId: string) => all("Invoice").find((inv) => inv.marketplace.orderId === orderId);
+  const pay = (input: Partial<Parameters<typeof Payments.processCustomerPayment>[0]>) => Payments.processCustomerPayment({
+    clientId: CLIENT, debtorId: party().id, paymentDate: "2026-12-20", amount: 0, mode: "manual", actor: "finance@whizunik", ...input } as any);
 
-  it("breaks the settlement down per order, matches invoices and flags discrepancies for Finance without settling anything", async () => {
-    await warehouse(20);
-    await pickedUp("ORDER-1", [{ id: "a", sku: "BLUE", qty: 2, price: 560, shipping: 40 }]);
-    await pickedUp("ORDER-2");
-    await Invoices.finalizeMarketplaceInvoice(soFor("ORDER-1").marketplaceInvoice.id, "finance@whizunik");
-    await Invoices.finalizeMarketplaceInvoice(soFor("ORDER-2").marketplaceInvoice.id, "finance@whizunik");
-    await EasyShip.applyEasyShipStatus(soFor("ORDER-1").id, "Delivered", CLIENT);
-    const reader = { list: vi.fn(async () => [{ reportId: "REP-1" }]), read: vi.fn(async () => ({ text: settlement })) };
-    // Off by default: nothing is read from Amazon.
-    expect(await Settlements.syncSettlementTracking(CLIENT, reader)).toMatchObject({ enabled: false });
-    expect(reader.list).not.toHaveBeenCalled();
-    Object.assign(config.amazon, { settlementReadsEnabled: true });
-    expect(await Settlements.syncSettlementTracking(CLIENT, reader)).toMatchObject({ enabled: true, reports: 1, orders: 3, flagged: 2, unmatched: 1 });
-    // A report is tracked once.
-    expect(await Settlements.syncSettlementTracking(CLIENT, reader)).toMatchObject({ reports: 0 });
-    expect(reader.read).toHaveBeenCalledTimes(1);
-    const tracking = await Settlements.listSettlementTracking(CLIENT);
-    expect(tracking.settlements).toMatchObject([{ settlementId: "S-1", payoutPaise: 192100, balanced: true, grossPaise: 281900,
-      feesPaise: -26800, shippingPaise: 4000, refundPaise: -56000, accountPaise: -11000, orderCount: 3, flaggedCount: 2, unmatchedCount: 1 }]);
-    const line = (orderId: string) => tracking.lines.find((row) => row.orderId === orderId)!;
-    expect(line("ORDER-1")).toMatchObject({ status: "matched", flags: [], grossPaise: 112000, shippingPaise: 4000, feesPaise: -16900,
-      netPaise: 99100, invoiceNumber: "IN-1", invoicePaise: 116000, soNumber: "SO-AMZ-ORDER-1" });
-    expect(line("ORDER-2")).toMatchObject({ status: "discrepancy", flags: ["gross_mismatch", "refund_without_credit_note"], refundPaise: -56000 });
-    expect(line("GHOST-9")).toMatchObject({ status: "discrepancy", flags: ["unmatched_order"], salesOrderId: null });
-    expect(all("MarketplaceAmazonException").filter((e) => e.errorReason === "SettlementDiscrepancy").map((e) => e.affectedOrder).sort()).toEqual(["GHOST-9", "ORDER-2"]);
-    expect(openTasks("marketplace_settlement").map((task) => task.ownerRole)).toEqual(["treasury", "treasury"]);
-    // Matched settlement data is recorded, but only Finance's bank match closes the order.
-    expect(soFor("ORDER-1")).toMatchObject({ workflowStatus: "delivered", settlementTracking: { settlementId: "S-1", status: "matched", netPaise: 99100 } });
-    expect(soFor("ORDER-1").marketplaceSettlement ?? null).toBeNull();
-    const review = await Settlements.reviewSettlementLine(CLIENT, "S-1", "ORDER-2", "Refund belongs to return RMA-4; credit note pending", "finance@whizunik");
-    expect(review).toMatchObject({ status: "reviewed", reviewedBy: "finance@whizunik" });
-    expect(openTasks("marketplace_settlement")).toHaveLength(1);
-    expect(soFor("ORDER-2").settlementTracking.status).toBe("reviewed");
+  it("issues every Amazon invoice on Net 30 Days, due 30 days from the invoice date, outstanding until paid", async () => {
+    await warehouse();
+    await packed();
+    const invoice = invoiceOf("ORDER-1");
+    const due = new Date(Date.parse(`${invoice.issueDate}T00:00:00Z`) + 30 * 86_400_000).toISOString().slice(0, 10);
+    expect(invoice).toMatchObject({ paymentTerms: "Net 30 Days", paymentTermsType: "credit", dueDate: due, amountReceived: null });
+    expect(party()).toMatchObject({ paymentTermsType: "credit", paymentTermsDays: 30 });
+    expect(soFor("ORDER-1").marketplaceInvoice).toMatchObject({ dueDate: due, payment: { status: "unpaid", received: 0, outstanding: 1120 } });
+    // A draft (not finalized) invoice is not yet a receivable.
+    await expect(pay({ amount: 1120, allocations: [{ invoiceId: invoice.id, amount: 1120 }] })).rejects.toThrow(/not an outstanding invoice/);
   });
 
-  it("lets Finance close a delivered Easy Ship order against the payout and bank credit", async () => {
+  it("records one payment under Amazon India and allocates it across the selected invoices: PAID, PARTIALLY_PAID, the rest outstanding", async () => {
+    await warehouse(20);
+    for (const id of ["ORDER-1", "ORDER-2", "ORDER-3"]) {
+      await pickedUp(id);
+      await Invoices.finalizeMarketplaceInvoice(invoiceOf(id).id, "finance@whizunik");
+    }
+    await EasyShip.applyEasyShipStatus(soFor("ORDER-1").id, "Delivered", CLIENT);
+    await EasyShip.applyEasyShipStatus(soFor("ORDER-2").id, "Delivered", CLIENT);
+    const [one, two, three] = ["ORDER-1", "ORDER-2", "ORDER-3"].map(invoiceOf);
+    // Over-allocation and allocating more than the amount received are refused, and nothing is written.
+    await expect(pay({ amount: 1500, allocations: [{ invoiceId: one.id, amount: 1200 }] })).rejects.toThrow(/more than its outstanding/);
+    await expect(pay({ amount: 1000, allocations: [{ invoiceId: one.id, amount: 1120 }] })).rejects.toThrow(/more than the/);
+    expect(all("BulkPayment")).toHaveLength(0);
+
+    const result = await pay({ amount: 1500, reference: "UTR-AMZ-0001",
+      allocations: [{ invoiceId: one.id, amount: 1120 }, { invoiceId: two.id, amount: 380 }] });
+    expect(result).toMatchObject({ remaining: 0, reference: "UTR-AMZ-0001",
+      closed: [{ invoiceNumber: one.invoiceNumber, amount: 1120 }], partiallyPaid: [{ invoiceNumber: two.invoiceNumber, amountPaid: 380, remaining: 740 }] });
+    expect(invoiceOf("ORDER-1")).toMatchObject({ status: "paid", amountReceived: 1120, paidDate: "2026-12-20",
+      paymentRefs: [{ paymentId: result.paymentId, amount: 1120, reference: "UTR-AMZ-0001", date: "2026-12-20" }] });
+    expect(invoiceOf("ORDER-2")).toMatchObject({ status: "partially_paid", amountReceived: 380, paymentRefs: [{ paymentId: result.paymentId, amount: 380 }] });
+    expect(invoiceOf("ORDER-3")).toMatchObject({ status: "pending", amountReceived: null });
+    expect(all("BulkPayment")).toMatchObject([{ id: result.paymentId, debtorId: party().id, amount: 1500, reference: "UTR-AMZ-0001",
+      closedInvoices: [{ id: one.id, amount: 1120 }], partialInvoices: [{ id: two.id, amountPaid: 380 }] }]);
+    // A delivered order whose invoice is fully paid is closed; a partly paid one stays open.
+    expect(soFor("ORDER-1")).toMatchObject({ workflowStatus: "closed", marketplaceInvoice: { payment: { status: "paid", received: 1120, outstanding: 0 } } });
+    expect(soFor("ORDER-2")).toMatchObject({ workflowStatus: "delivered", marketplaceInvoice: { payment: { status: "partially_paid", received: 380, outstanding: 740 } } });
+    expect(timeline().some((t) => /Amazon India payment recorded.*PAID.*Order closed/.test(t))).toBe(true);
+    // An order paid before Amazon reports delivery closes when the delivery arrives.
+    await pay({ amount: 1860, allocations: [{ invoiceId: two.id, amount: 740 }, { invoiceId: three.id, amount: 1120 }] });
+    expect(soFor("ORDER-2").workflowStatus).toBe("closed");
+    expect(soFor("ORDER-3").workflowStatus).toBe("picked_up");
+    await EasyShip.applyEasyShipStatus(soFor("ORDER-3").id, "Delivered", CLIENT);
+    expect(soFor("ORDER-3").workflowStatus).toBe("closed");
+
+    // Party ledger: invoices debit, receipts credit, each receipt with the invoices it paid.
+    const ledger = await Payments.partyLedger(party().id);
+    expect(ledger.totals).toMatchObject({ invoiced: 3360, received: 3360, balance: 0, outstandingOnInvoices: 0 });
+    expect(ledger.entries.filter((e) => e.type === "payment").map((e) => [e.reference, e.credit, e.allocations!.map((a) => a.invoiceNumber)]))
+      .toEqual([["UTR-AMZ-0001", 1500, [one.invoiceNumber, two.invoiceNumber]], [expect.stringMatching(/^Payment /), 1860, [two.invoiceNumber, three.invoiceNumber]]]);
+  });
+
+  it("reverses a payment: invoices return to outstanding and the order it closed reopens", async () => {
     await warehouse();
     await pickedUp("ORDER-1");
+    const invoice = invoiceOf("ORDER-1");
+    await Invoices.finalizeMarketplaceInvoice(invoice.id, "finance@whizunik");
     await EasyShip.applyEasyShipStatus(soFor("ORDER-1").id, "Delivered", CLIENT);
-    Object.assign(config.amazon, { settlementReadsEnabled: true });
-    const payout = text([
-      ["S-2", "2025-06-10", "1008.00", "INR", "", "", "", "", ""],
-      ["S-2", "", "", "", "Order", "ORDER-1", "ItemPrice", "Principal", "1120.00"],
-      ["S-2", "", "", "", "Order", "ORDER-1", "ItemFees", "Commission", "-112.00"],
-    ]);
-    const preview = await previewOrderSettlement(CLIENT, "ORDER-1", "REP-2", async () => ({ documentId: "DOC-2", text: payout }));
-    expect(soFor("ORDER-1").workflowStatus).toBe("delivered");
-    await closeOrderSettlement(CLIENT, "ORDER-1", { evidenceId: preview.id, reference: "UTR0001234", amount: "1008.00",
-      creditedOn: "2025-06-11", bankCreditVerified: true }, "finance@whizunik");
-    expect(soFor("ORDER-1")).toMatchObject({ workflowStatus: "closed", marketplaceSettlement: { settlementId: "S-2", matchedBy: "finance@whizunik" } });
+    const result = await pay({ amount: 1120, mode: "fifo" });
+    expect(result.closed).toHaveLength(1);
+    expect(soFor("ORDER-1").workflowStatus).toBe("closed");
+    await Payments.reverseBulkPayment(result.paymentId, "finance@whizunik");
+    expect(invoiceOf("ORDER-1")).toMatchObject({ status: "pending", amountReceived: null, paymentRefs: [] });
+    expect(soFor("ORDER-1")).toMatchObject({ workflowStatus: "delivered", marketplaceInvoice: { payment: { status: "unpaid", outstanding: 1120 } } });
+    expect(all("BulkPayment")).toHaveLength(0);
+    expect((await Payments.partyLedger(party().id)).totals).toMatchObject({ invoiced: 1120, received: 0, balance: 1120, outstandingOnInvoices: 1120 });
   });
 });
 
@@ -708,8 +714,8 @@ describe("§14 Action Centre departments", () => {
     expect(all("WorkflowTask").every((task) => task.workflowType === "marketplace")).toBe(true);
     // Management view: progress, delays, cancellations and exceptions.
     const overview = await EasyShip.easyShipOverview(CLIENT);
-    expect(overview).toMatchObject({ totalOrders: 1, openOrders: 0, byStage: [{ stage: "delivered", count: 1 }], awaitingSettlement: 1, cancellations: 0, deliveryExceptions: 0 });
-    expect((await EasyShip.listEasyShipOrders(CLIENT))[0]).toMatchObject({ amazonOrderId: "ORDER-1", workflowStatus: "delivered", settled: false,
+    expect(overview).toMatchObject({ totalOrders: 1, openOrders: 0, byStage: [{ stage: "delivered", count: 1 }], awaitingPayment: 1, cancellations: 0, deliveryExceptions: 0 });
+    expect((await EasyShip.listEasyShipOrders(CLIENT))[0]).toMatchObject({ amazonOrderId: "ORDER-1", workflowStatus: "delivered", paid: false,
       invoice: { number: "IN-1", status: "finalized" }, packingSlip: { verification: "verified" } });
   });
 });

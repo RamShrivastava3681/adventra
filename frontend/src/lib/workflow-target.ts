@@ -93,7 +93,6 @@ export function taskTarget(t: WorkflowTaskLike): TaskTarget {
       return { to: "/app/amazon-dashboard", search: { tab: "easy-ship", order: id } };
     case "marketplace_return":
     case "marketplace_credit_note":
-    case "marketplace_settlement":
       return { to: "/app/amazon-dashboard", search: { tab: "easy-ship" } };
     default:
       return { to: "/app/dashboard" };

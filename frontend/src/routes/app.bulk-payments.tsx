@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, useCallback } from "react";
-import api from "@/lib/api-client";
+import api, { type PartyLedger } from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
 import { PageHeader, Card, fmtMoney } from "@/components/ledger-ui";
 import {
@@ -228,6 +228,37 @@ function computeManualPreview<T extends { id: string; due_date: string | null }>
   return { closed, partiallyPaid, untouched, remaining };
 }
 
+/**
+ * Manual allocation across the selected invoices: amounts the employee typed are used as entered;
+ * selected invoices without an amount are filled from what is left, oldest due date first.
+ */
+function allocateSelected<T extends { id: string; due_date: string | null }>(
+  invoices: T[],
+  selectedIds: Set<string>,
+  available: number,
+  overrides: Record<string, string>,
+  outstandingFn: (inv: T) => number,
+) {
+  const selected = invoices
+    .filter((inv) => selectedIds.has(inv.id))
+    .sort((a, b) => (a.due_date ?? "9999-12-31").localeCompare(b.due_date ?? "9999-12-31"));
+  const typed = (id: string) => (overrides[id] !== undefined && overrides[id] !== "" ? Math.round((Number(overrides[id]) || 0) * 100) / 100 : null);
+  let left = available - selected.reduce((sum, inv) => sum + (typed(inv.id) ?? 0), 0);
+  const rows = selected.map((inv) => {
+    const balance = outstandingFn(inv);
+    const own = typed(inv.id);
+    let amount = own;
+    if (amount === null) {
+      amount = Math.max(0, Math.min(balance, Math.round(left * 100) / 100));
+      left -= amount;
+    }
+    return { inv, balance, amount, typed: own !== null, error: amount > balance + 0.005 ? "More than outstanding" : amount < 0 ? "Invalid" : null };
+  });
+  const total = Math.round(rows.reduce((sum, row) => sum + row.amount, 0) * 100) / 100;
+  return { rows, total, remaining: Math.round((available - total) * 100) / 100, overAllocated: total > available + 0.005,
+    invalid: rows.some((row) => row.error) };
+}
+
 // ── Page Component ──
 
 export function BulkPaymentsPage() {
@@ -237,7 +268,11 @@ export function BulkPaymentsPage() {
 
   // ── Core state ──
   const [counterpartyType, setCounterpartyType] = useState<CounterpartyType>("debtor");
-  const [selectedDebtorId, setSelectedDebtorId] = useState<string>("");
+  const [selectedDebtorId, setSelectedDebtorId] = useState<string>(() =>
+    typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("debtorId") ?? "");
+  const [reference, setReference] = useState("");
+  const [allocationOverrides, setAllocationOverrides] = useState<Record<string, string>>({});
+  const [ledgerOpen, setLedgerOpen] = useState(false);
   const [selectedSupplierId, setSelectedSupplierId] = useState<string>("");
   const [paymentDate, setPaymentDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [inputAmount, setInputAmount] = useState("");
@@ -405,6 +440,19 @@ export function BulkPaymentsPage() {
     return computeManualPreview(openInvoices as any[], selectedInvoiceIds, availableAmount, paymentDate, outstandingFn);
   }, [mode, availableAmount, selectedInvoiceIds, openInvoices, paymentDate, outstandingFn]);
 
+  // Customer payments in manual mode: the employee allocates the amount across the selected invoices.
+  const allocation = useMemo(() => {
+    if (isSupplier || mode !== "manual" || selectedInvoiceIds.size === 0) return null;
+    return allocateSelected(openInvoices as any[], selectedInvoiceIds, availableAmount, allocationOverrides, outstandingFn);
+  }, [isSupplier, mode, selectedInvoiceIds, openInvoices, availableAmount, allocationOverrides, outstandingFn]);
+
+  // Party ledger (invoices, receipts, credit notes) of the selected customer.
+  const ledgerQ = useQuery({
+    queryKey: ["bulk-payment-ledger", selectedDebtorId],
+    enabled: !!selectedDebtorId && !isSupplier && ledgerOpen,
+    queryFn: () => api.bulkPayments.ledger(selectedDebtorId),
+  });
+
   const selectedDebtor = (debtorsQ.data ?? []).find((d) => d.id === selectedDebtorId);
   const selectedSupplier = (suppliersQ.data ?? []).find((s) => s.id === selectedSupplierId);
   const selectedPartyName = isSupplier ? selectedSupplier?.name : selectedDebtor?.name;
@@ -412,6 +460,8 @@ export function BulkPaymentsPage() {
   // ── Handlers ──
   const resetSelections = () => {
     setSelectedInvoiceIds(new Set());
+    setAllocationOverrides({});
+    setReference("");
     setInputAmount("");
     setUseBalance(false);
     setApplyCredit(false);
@@ -446,6 +496,11 @@ export function BulkPaymentsPage() {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
+      return next;
+    });
+    setAllocationOverrides((prev) => {
+      const next = { ...prev };
+      delete next[id];
       return next;
     });
   };
@@ -496,7 +551,12 @@ export function BulkPaymentsPage() {
           use_balance: useBalance,
           mode,
           selected_invoice_ids: mode === "manual" ? [...selectedInvoiceIds] : [],
+          // Manual mode: the amount allocated to each selected invoice.
+          allocations: mode === "manual" && allocation
+            ? allocation.rows.filter((row) => row.amount > 0).map((row) => ({ invoice_id: row.inv.id, amount: row.amount }))
+            : [],
           settle_credit_note_ids: creditNoteIds,
+          reference: reference.trim() || null,
         });
 
         setResult(res);
@@ -512,6 +572,10 @@ export function BulkPaymentsPage() {
         }
 
         qc.setQueryData(["bulk-payment-balance", selectedDebtorId], res.remaining);
+        setAllocationOverrides({});
+        qc.invalidateQueries({ queryKey: ["bulk-payment-ledger"] });
+        qc.invalidateQueries({ queryKey: ["easy-ship-invoices"] });
+        qc.invalidateQueries({ queryKey: ["easy-ship-board"] });
         qc.invalidateQueries({ queryKey: ["invoices"] });
         qc.invalidateQueries({ queryKey: ["bulk-payment-invoices"] });
         qc.invalidateQueries({ queryKey: ["bulk-payment-balance"] });
@@ -525,13 +589,14 @@ export function BulkPaymentsPage() {
     } finally {
       setSubmitting(false);
     }
-  }, [selectedDebtorId, selectedSupplierId, isSupplier, availableAmount, numericAmount, mode, selectedInvoiceIds, applyCredit, creditNotes, paymentDate, useBalance, qc]);
+  }, [selectedDebtorId, selectedSupplierId, isSupplier, availableAmount, numericAmount, mode, selectedInvoiceIds, applyCredit, creditNotes, paymentDate, useBalance, qc, allocation, reference]);
 
   // ── Validation ──
   const hasSelectedParty = isSupplier ? !!selectedSupplierId : !!selectedDebtorId;
   const canSubmit = canWrite && hasSelectedParty
     && availableAmount > 0
     && (mode !== "manual" || selectedInvoiceIds.size > 0)
+    && !(allocation && (allocation.overAllocated || allocation.invalid || allocation.total <= 0))
     && !submitting;
 
   return (
@@ -646,6 +711,18 @@ export function BulkPaymentsPage() {
           </div>
         </Card>
 
+        {/* ── Party ledger (customers) ── */}
+        {!isSupplier && selectedDebtorId && (
+          <Card title="Party ledger">
+            <button type="button" onClick={() => setLedgerOpen((open) => !open)}
+              className="inline-flex items-center gap-1.5 text-xs text-primary hover:underline">
+              <ScrollText className="h-3.5 w-3.5" /> {ledgerOpen ? "Hide" : "Show"} invoices, receipts and credit notes for {selectedPartyName ?? "this party"}
+              <ChevronDown className={`h-3.5 w-3.5 transition-transform ${ledgerOpen ? "rotate-180" : ""}`} />
+            </button>
+            {ledgerOpen && <LedgerView ledger={ledgerQ.data} loading={ledgerQ.isLoading} />}
+          </Card>
+        )}
+
         {/* ── Step 2: Payment Details ── */}
         {hasSelectedParty && (
           <Card title="2. Payment details">
@@ -699,6 +776,17 @@ export function BulkPaymentsPage() {
                 </div>
               </div>
             </div>
+
+            {!isSupplier && (
+              <div className="mt-4 grid gap-2 sm:grid-cols-2">
+                <label className="text-xs uppercase tracking-widest text-muted-foreground">Bank reference / UTR (optional)
+                  <input value={reference} maxLength={64} placeholder="e.g. Amazon settlement UTR"
+                    onChange={(e) => setReference(e.target.value)}
+                    className="mt-1.5 h-10 w-full rounded-lg border border-border bg-background px-3 text-sm normal-case tracking-normal text-foreground focus:border-primary focus:outline-none" />
+                </label>
+                <p className="self-end text-xs text-muted-foreground">Kept on the payment and on every invoice it pays, so the party ledger links each receipt to its invoices.</p>
+              </div>
+            )}
 
             {/* Previous remaining balance section */}
             <div className="mt-4 rounded-lg border border-sem-attention/20 bg-sem-attention/5 p-3">
@@ -757,7 +845,7 @@ export function BulkPaymentsPage() {
               {([
                 { key: "fifo" as const, label: "FIFO (strict)", desc: "No partials — skip if funds insufficient" },
                 { key: "two_pass_fifo" as const, label: "Two-Pass FIFO", desc: "Overdue first, then future (pre-close)" },
-                { key: "manual" as const, label: "Manual", desc: "Pick invoices, partials allowed" },
+                { key: "manual" as const, label: "Manual", desc: isSupplier ? "Pick invoices, partials allowed" : "Pick invoices and allocate the amount" },
               ]).map((m) => (
                 <button
                   key={m.key}
@@ -800,7 +888,17 @@ export function BulkPaymentsPage() {
               </div>
             )}
 
-            {mode === "manual" && manualPreview && (
+            {mode === "manual" && allocation && (
+              <div className={`mb-4 rounded-md border px-4 py-2.5 text-xs ${allocation.overAllocated || allocation.invalid ? "border-destructive/30 bg-destructive/5 text-destructive" : "border-primary/20 bg-primary/5 text-muted-foreground"}`}>
+                Allocated <span className="font-semibold">{fmtMoney(allocation.total)}</span> of {fmtMoney(availableAmount)}
+                {" · "}<span className="font-semibold">{allocation.rows.filter((r) => r.amount >= r.balance - 0.005 && r.amount > 0).length}</span> will be PAID
+                {" · "}<span className="font-semibold">{allocation.rows.filter((r) => r.amount > 0 && r.amount < r.balance - 0.005).length}</span> PARTIALLY PAID
+                {" · "}Unallocated <span className="font-semibold">{fmtMoney(Math.max(0, allocation.remaining))}</span>
+                {allocation.overAllocated && " — allocated more than the amount available"}
+                {allocation.invalid && " — an invoice is allocated more than its outstanding balance"}
+              </div>
+            )}
+            {mode === "manual" && isSupplier && manualPreview && (
               <div className="mb-4 rounded-md border border-primary/20 bg-primary/5 px-4 py-2.5 text-xs text-muted-foreground">
                 <span className="font-semibold text-primary">{manualPreview.closed.length}</span> will close{" "}
                 · <span className="font-semibold text-sem-attention">{manualPreview.partiallyPaid.length}</span> partially paid
@@ -831,6 +929,7 @@ export function BulkPaymentsPage() {
                       <th className="px-4 py-2 text-center font-normal">Age</th>
                       <th className="px-4 py-2 text-center font-normal">Status</th>
                       <th className="px-4 py-2 text-center font-normal">Result</th>
+                      {mode === "manual" && !isSupplier && <th className="px-4 py-2 text-right font-normal">Allocate</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -856,7 +955,12 @@ export function BulkPaymentsPage() {
                         }
                       }
 
-                      if (mode === "manual" && manualPreview) {
+                      const allocated = allocation?.rows.find((row) => row.inv.id === inv.id);
+                      if (allocated && allocated.amount > 0) {
+                        const full = allocated.amount >= allocated.balance - 0.005;
+                        resultLabel = full ? `Paid ${fmtMoney(allocated.amount)}` : `Partial ${fmtMoney(allocated.amount)}`;
+                        resultCls = full ? "text-sem-success bg-sem-success/15" : "text-sem-attention bg-sem-attention/15";
+                      } else if (mode === "manual" && isSupplier && manualPreview) {
                         const isClosed = manualPreview.closed.find((c: any) => c.inv.id === inv.id);
                         const isPartial = manualPreview.partiallyPaid.find((p: any) => p.inv.id === inv.id);
                         if (isClosed) {
@@ -921,7 +1025,7 @@ export function BulkPaymentsPage() {
                               : inv.status === "draft" ? "bg-muted text-muted-foreground"
                               : inv.status === "submitted" ? "bg-sem-info/15 text-sem-info"
                               : "bg-muted text-muted-foreground"
-                            }`}>{inv.status}</span>
+                            }`}>{inv.status === "pending" ? "issued" : inv.status.replace(/_/g, " ")}</span>
                           </td>
                           <td className="px-4 py-3 text-center">
                             {resultLabel ? (
@@ -941,6 +1045,19 @@ export function BulkPaymentsPage() {
                               <span className="text-[10px] text-muted-foreground">—</span>
                             )}
                           </td>
+                          {mode === "manual" && !isSupplier && (
+                            <td className="px-4 py-3 text-right">
+                              {isSelected ? (
+                                <div>
+                                  <input type="text" inputMode="decimal" aria-label={`Amount allocated to ${inv.invoice_number}`}
+                                    value={allocationOverrides[inv.id] ?? (allocated ? String(allocated.amount) : "")}
+                                    onChange={(e) => setAllocationOverrides((prev) => ({ ...prev, [inv.id]: e.target.value.replace(/[^0-9.]/g, "") }))}
+                                    className={`h-8 w-28 rounded-md border bg-background px-2 text-right font-mono text-xs ${allocated?.error ? "border-destructive" : "border-border"}`} />
+                                  {allocated?.error && <div className="text-[10px] text-destructive">{allocated.error}</div>}
+                                </div>
+                              ) : <span className="text-[10px] text-muted-foreground">—</span>}
+                            </td>
+                          )}
                         </tr>
                       );
                     })}
@@ -977,7 +1094,17 @@ export function BulkPaymentsPage() {
                       {selectedInvoiceIds.size === 0 && (
                         <div className="text-xs text-sem-attention">Select at least one invoice to pay.</div>
                       )}
-                      {manualPreview && (
+                      {allocation && (
+                        <div className="flex items-center gap-2">
+                          <span className="text-muted-foreground">Allocating</span>
+                          <span className="font-semibold text-primary">{fmtMoney(allocation.total)}</span>
+                          <span className="text-muted-foreground">across</span>
+                          <span className="font-semibold">{allocation.rows.filter((r) => r.amount > 0).length}</span>
+                          <span className="text-muted-foreground">invoice(s) · Unallocated</span>
+                          <span className="font-semibold text-sem-success">{fmtMoney(Math.max(0, allocation.remaining))}</span>
+                        </div>
+                      )}
+                      {isSupplier && manualPreview && (
                         <div className="flex items-center gap-2">
                           <span className="text-muted-foreground">Closing</span>
                           <span className="font-semibold">{manualPreview.closed.length}</span>
@@ -1337,5 +1464,52 @@ function HistoryRow({ payment, canWrite, onReversed }: { payment: PaymentHistory
         </AlertDialogContent>
       </AlertDialog>
     </>
+  );
+}
+
+/** Invoices (debit), receipts and credit notes (credit) with the running balance; each receipt lists the invoices it paid. */
+function LedgerView({ ledger, loading }: { ledger?: PartyLedger; loading: boolean }) {
+  if (loading || !ledger) return <div className="py-4 text-xs text-muted-foreground"><Loader2 className="mr-1 inline h-3.5 w-3.5 animate-spin" /> Loading ledger…</div>;
+  const t = ledger.totals;
+  return (
+    <div className="mt-3 space-y-3">
+      <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-5">
+        {[["Invoiced", t.invoiced], ["Received", t.received], ["Credit notes", t.creditNotes], ["Balance", t.balance], ["Outstanding on invoices", t.outstandingOnInvoices]].map(([label, value]) => (
+          <div key={label as string} className="rounded-lg border border-border p-2">
+            <div className="uppercase tracking-widest text-muted-foreground">{label}</div>
+            <div className="mt-0.5 font-mono text-sm font-semibold">{fmtMoney(value as number)}</div>
+          </div>
+        ))}
+      </div>
+      {t.unappliedPayments > 0 && <p className="text-xs text-sem-attention">{fmtMoney(t.unappliedPayments)} received but not yet applied to an invoice.</p>}
+      <div className="-mx-5 overflow-x-auto table-wrap">
+        <table className="w-full text-xs">
+          <thead className="uppercase tracking-widest text-muted-foreground">
+            <tr className="border-b border-border">
+              {["Date", "Type", "Reference", "Detail", "Debit", "Credit", "Balance"].map((h) => (
+                <th key={h} className={`px-4 py-2 font-normal ${["Debit", "Credit", "Balance"].includes(h) ? "text-right" : "text-left"}`}>{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {ledger.entries.length === 0 && <tr><td colSpan={7} className="px-4 py-3 text-muted-foreground">No entries yet.</td></tr>}
+            {ledger.entries.map((e, i) => (
+              <tr key={`${e.documentId}-${i}`} className="border-b border-border/60">
+                <td className="px-4 py-2">{fmtDateShort(e.date)}</td>
+                <td className="px-4 py-2 capitalize">{e.type.replace(/_/g, " ")}</td>
+                <td className="px-4 py-2 font-mono">{e.reference}</td>
+                <td className="px-4 py-2 text-muted-foreground">{e.detail}
+                  {e.allocations && e.allocations.length > 0 && (
+                    <div>{e.allocations.map((a) => `${a.invoiceNumber} ${fmtMoney(a.amount)}`).join(" · ")}</div>
+                  )}</td>
+                <td className="px-4 py-2 text-right font-mono">{e.debit ? fmtMoney(e.debit) : ""}</td>
+                <td className="px-4 py-2 text-right font-mono">{e.credit ? fmtMoney(e.credit) : ""}</td>
+                <td className="px-4 py-2 text-right font-mono font-medium">{fmtMoney(e.balance)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
   );
 }

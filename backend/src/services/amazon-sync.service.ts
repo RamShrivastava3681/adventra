@@ -1628,18 +1628,12 @@ export function startScheduledSync(intervalMs = config.amazon.syncIntervalMinute
           console.error(`[amazon-sync] scheduled sync failed for client ${clientId}:`, err);
         }
         if (ordersOnly) continue;
-        // Return Requests and settlement tracking follow Amazon's own reports. Both are read-only and opt-in.
+        // Return Requests follow Amazon's returns report (read-only, opt-in).
         try {
           const { syncAmazonReturns } = await import("./amazon-return-workflow.service.js");
           await syncAmazonReturns(clientId);
         } catch (err) {
           console.error(`[amazon-sync] return sync failed for client ${clientId}:`, err);
-        }
-        try {
-          const { syncSettlementTracking } = await import("./amazon-settlement-tracking.service.js");
-          await syncSettlementTracking(clientId);
-        } catch (err) {
-          console.error(`[amazon-sync] settlement tracking failed for client ${clientId}:`, err);
         }
       }
     } catch (err) {

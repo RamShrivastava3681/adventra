@@ -4,14 +4,15 @@
  * Orders     pipeline of every Amazon order with its packing slip, WhizUnik invoice, pickup and
  *            tracking, plus the management view (progress, delays, cancellations, exceptions)
  * Returns    Return Requests: track, receive, inspect; Credit Note after inspection
- * Finance    WhizUnik invoices (IN- series), Credit Notes and settlement tracking
+ * Finance    WhizUnik invoices (IN- series) with their Net 30 payment status, Amazon India receivables
+ *            (paid through Bulk Payments) and Credit Notes
  * Inventory  available / reserved / damaged / returned quantities and the channel update queue
  */
 import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import api, {
-  type EasyShipOrder, type ReturnRequest, type SettlementLineRow,
+  type EasyShipOrder, type ReturnRequest,
 } from "@/lib/api-client";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useAuth } from "@/lib/auth-context";
@@ -28,9 +29,9 @@ export const EASY_SHIP_STAGE_LABEL: Record<string, string> = {
   picked_up: "Picked up",
   in_transit: "In transit",
   out_for_delivery: "Out for delivery",
-  delivered: "Delivered · awaiting settlement",
+  delivered: "Delivered · awaiting payment",
   delivery_exception: "Delivery exception",
-  closed: "Closed · settlement matched",
+  closed: "Closed · paid",
   cancelled: "Cancelled",
   cancel_reversal_pending: "Cancelled · warehouse reversal pending",
   return_review_required: "Cancelled after dispatch · return in progress",
@@ -45,22 +46,11 @@ const RETURN_STATUS_LABEL: Record<string, string> = {
   REJECTED: "Rejected", CREDIT_NOTE_GENERATED: "Credit Note generated", COMPLETED: "Completed",
 };
 
-const SETTLEMENT_FLAG_LABEL: Record<string, string> = {
-  unmatched_order: "No Sales Order for this Amazon order",
-  no_invoice: "Sale settled, no WhizUnik invoice",
-  invoice_not_finalized: "Invoice not finalized by Finance",
-  gross_mismatch: "Settled amount differs from invoice",
-  cancelled_order_settled: "Sale settled for a cancelled order",
-  refund_without_credit_note: "Refund without Credit Note",
-  refund_credit_mismatch: "Refund differs from Credit Notes",
-  other_adjustments: "Adjustments / other deductions",
-};
 
 const inr = (value: number | null | undefined) => {
   const amount = Number(value) || 0;
   return `${amount < 0 ? "−" : ""}₹${Math.abs(amount).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 };
-const paise = (value: number | null | undefined) => inr((Number(value) || 0) / 100);
 const when = (value: string | null | undefined) => (value ? new Date(value).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "—");
 
 const card = "rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs dark:border-slate-800 dark:bg-slate-900";
@@ -114,7 +104,7 @@ export function EasyShipTab({ initialOrderId }: { initialOrderId?: string | null
   const [view, setView] = useState<View>("orders");
   const views: { id: View; label: string }[] = [
     { id: "orders", label: "Orders & tracking" }, { id: "returns", label: "Returns" },
-    { id: "finance", label: "Invoices, Credit Notes & settlements" }, { id: "inventory", label: "Shared inventory" },
+    { id: "finance", label: "Invoices, payments & Credit Notes" }, { id: "inventory", label: "Shared inventory" },
   ];
   return (
     <div className="space-y-4">
@@ -157,7 +147,7 @@ function OrdersView({ initialOrderId }: { initialOrderId: string | null }) {
         {stat("Cancellations", summary?.cancellations)}
         {stat("Reversals pending", summary?.cancelReversalsPending)}
         {stat("Delivery exceptions", summary?.deliveryExceptions, summary?.deliveryExceptions ? "text-rose-600" : "")}
-        {stat("Delivered, not settled", summary?.awaitingSettlement)}
+        {stat("Delivered, payment pending", summary?.awaitingPayment)}
       </div>
       {summary && summary.byStage.length > 0 && (
         <div className={`${card} flex flex-wrap gap-2`}>
@@ -418,14 +408,19 @@ function OrderDialog({ order, onClose }: { order: EasyShipOrder; onClose: () => 
             </Section>
           )}
 
-          <Section title="Settlement">
-            {order.settled ? <p><Pill tone="ok">Settled</Pill> Finance matched the Amazon settlement and bank credit.</p>
-              : order.settlementTracking
-                ? <p>Settlement {order.settlementTracking.settlementId} · net {paise(order.settlementTracking.netPaise)} ·{" "}
-                  <Pill tone={order.settlementTracking.status === "matched" ? "ok" : order.settlementTracking.status === "reviewed" ? "info" : "bad"}>{order.settlementTracking.status}</Pill>
-                  {order.settlementTracking.flags.length > 0 && ` · ${order.settlementTracking.flags.map((flag) => SETTLEMENT_FLAG_LABEL[flag] ?? flag).join("; ")}`}
-                  {" "}The order is settled only after Finance matches the bank credit.</p>
-                : <p>No settlement data yet. A delivered order is not treated as settled.</p>}
+          <Section title="Amazon payment (Net 30)">
+            {!order.invoice || order.invoice.status === "cancelled" ? <p>No payable invoice for this order.</p> : (
+              <>
+                <p>Invoice {order.invoice.number}{order.invoice.dueDate ? ` · due ${order.invoice.dueDate}` : ""} ·{" "}
+                  <PaymentPill status={order.payment?.status ?? "unpaid"} /> · received {inr(order.payment?.received)} · outstanding{" "}
+                  {inr(order.payment?.outstanding ?? order.grandTotal)}</p>
+                <p className="text-xs text-slate-500">Finance checks the settlement in Seller Central and, once Amazon's payment reaches the bank,
+                  records it in Bulk Payments under Amazon India against this and other outstanding invoices. A delivered order closes when its invoice is paid.</p>
+                {order.invoice.status !== "finalized"
+                  ? <p className="text-xs text-amber-700">The invoice must be finalized by Finance before a payment can be recorded against it.</p>
+                  : order.payment?.status !== "paid" && <BulkPaymentLink />}
+              </>
+            )}
           </Section>
         </div>
       </DialogContent>
@@ -556,7 +551,21 @@ function InspectDialog({ request, onClose, onDone }: { request: ReturnRequest; o
   );
 }
 
-// ── Finance: invoices, Credit Notes, settlements ─────────────────────────────
+// ── Finance: invoices, Amazon India receivables, Credit Notes ───────────────
+
+function PaymentPill({ status }: { status: "unpaid" | "partially_paid" | "paid" }) {
+  return <Pill tone={status === "paid" ? "ok" : status === "partially_paid" ? "info" : "wait"}>{status === "partially_paid" ? "partially paid" : status}</Pill>;
+}
+
+/** Opens Bulk Payments with Amazon India selected. */
+function BulkPaymentLink({ debtorId }: { debtorId?: string | null }) {
+  const party = useQuery({ queryKey: ["amazon-india-party"], enabled: !debtorId, queryFn: async () => {
+    const debtors = (await api.debtors.list()) ?? [];
+    return debtors.find((d: any) => String(d.name ?? "").trim().toLowerCase() === "amazon india")?.id ?? null;
+  } });
+  const id = debtorId ?? party.data;
+  return <a className={primary} href={`/app/bulk-payments${id ? `?debtorId=${encodeURIComponent(id)}` : ""}`}>Record Amazon payment in Bulk Payments</a>;
+}
 
 function FinanceView() {
   const qc = useQueryClient();
@@ -564,9 +573,8 @@ function FinanceView() {
   const finance = isAdmin || isSuperAdmin || isTreasury;
   const invoices = useQuery({ queryKey: ["easy-ship-invoices"], queryFn: api.easyShip.invoices });
   const notes = useQuery({ queryKey: ["easy-ship-credit-notes"], queryFn: api.easyShip.creditNotes });
-  const settlements = useQuery({ queryKey: ["easy-ship-settlements"], queryFn: api.easyShip.settlements });
   const refresh = () => {
-    for (const key of ["easy-ship-invoices", "easy-ship-credit-notes", "easy-ship-settlements", "easy-ship-board", "easy-ship-returns", "workflow-tasks"]) {
+    for (const key of ["easy-ship-invoices", "easy-ship-credit-notes", "easy-ship-board", "easy-ship-returns", "workflow-tasks"]) {
       qc.invalidateQueries({ queryKey: [key] });
     }
   };
@@ -575,40 +583,64 @@ function FinanceView() {
     onSuccess: (message) => { toast.success(message); refresh(); },
     onError: (err: Error) => { toast.error(err.message); refresh(); },
   });
-  const sync = useMutation({
-    mutationFn: api.easyShip.syncSettlements,
-    onSuccess: (result) => {
-      toast[result.enabled ? "success" : "info"](result.enabled
-        ? `Settlements: ${result.reports} report(s), ${result.orders} order(s), ${result.flagged} flagged`
-        : "Settlement reads are switched off on the server (AMAZON_ENABLE_SETTLEMENT_READS)");
-      refresh();
-    },
-    onError: (err: Error) => toast.error(err.message),
-  });
-  const review = (line: SettlementLineRow) => {
-    const text = window.prompt(`Review note for order ${line.orderId} (what was found):`);
-    if (text?.trim()) act.mutate({ run: () => api.easyShip.reviewSettlement({ settlementId: line.settlementId, orderId: line.orderId, note: text.trim() }), done: "Settlement line reviewed" });
-  };
-  const flagged = (settlements.data?.lines ?? []).filter((line) => line.status !== "matched");
+  const rows = invoices.data ?? [];
+  const today = new Date().toISOString().slice(0, 10);
+  const receivable = rows.filter((inv) => inv.verification === "finalized" && inv.paymentStatus !== "paid");
+  const outstanding = receivable.reduce((sum, inv) => sum + inv.outstanding, 0);
+  const overdue = receivable.filter((inv) => inv.dueDate < today);
+  const awaitingFinance = rows.filter((inv) => inv.verification === "pending");
+  const debtorId = rows[0]?.debtorId ?? null;
+  const stat = (label: string, value: string, tone = "") => (
+    <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
+      <div className="text-[11px] uppercase tracking-wide text-slate-500">{label}</div>
+      <div className={`mt-1 text-xl font-semibold ${tone}`}>{value}</div>
+    </div>
+  );
   return (
     <div className="space-y-4">
+      <div className={`${card} space-y-3`}>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold">Amazon India receivables (Net 30 Days)</h3>
+            <p className="text-xs text-slate-500">Every IN- invoice is due 30 days from its invoice date and stays outstanding until its payment is recorded.
+              Finance checks the settlement in Seller Central and, once the amount reaches the bank, records one bulk payment under Amazon India
+              and selects the invoices it pays.</p>
+          </div>
+          {finance && <BulkPaymentLink debtorId={debtorId} />}
+        </div>
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          {stat("Outstanding", inr(outstanding))}
+          {stat("Open invoices", String(receivable.length))}
+          {stat("Overdue (past 30 days)", String(overdue.length), overdue.length ? "text-rose-600" : "")}
+          {stat("Awaiting Finance finalization", String(awaitingFinance.length), awaitingFinance.length ? "text-amber-600" : "")}
+        </div>
+      </div>
+
       <div className={`${card} overflow-x-auto p-0`}>
         <h3 className="px-4 pt-4 text-sm font-semibold">WhizUnik invoices for Amazon orders (IN- series)</h3>
-        <p className="px-4 pb-2 text-xs text-slate-500">Generated by WhizUnik on Amazon India. Finance verifies and finalizes; only finalized invoices are offered to Tally. Invoices issued by Amazon are listed separately in the Invoices tab.</p>
-        <table className="w-full min-w-[900px]">
+        <p className="px-4 pb-2 text-xs text-slate-500">Generated by WhizUnik on Amazon India. Finance verifies and finalizes; only finalized invoices are offered to Tally and can receive a payment. Invoices issued by Amazon are listed separately in the Invoices tab.</p>
+        <table className="w-full min-w-[1100px]">
           <thead className="border-y border-slate-200 dark:border-slate-800">
-            <tr>{["Invoice", "Amazon order / SO", "Taxable", "GST", "Total", "Finance", "Tally", ""].map((head) => <th key={head} className={th}>{head}</th>)}</tr>
+            <tr>{["Invoice", "Amazon order / SO", "Taxable", "GST", "Total", "Due", "Payment", "Finance", "Tally", ""].map((head) => <th key={head} className={th}>{head}</th>)}</tr>
           </thead>
           <tbody>
-            {invoices.isLoading && <tr><td className={td} colSpan={8}>Loading invoices…</td></tr>}
-            {!invoices.isLoading && (invoices.data ?? []).length === 0 && <tr><td className={td} colSpan={8}>No WhizUnik invoices yet. The first one will be IN-1.</td></tr>}
-            {(invoices.data ?? []).map((inv) => (
+            {invoices.isLoading && <tr><td className={td} colSpan={10}>Loading invoices…</td></tr>}
+            {!invoices.isLoading && rows.length === 0 && <tr><td className={td} colSpan={10}>No WhizUnik invoices yet. The first one will be IN-1.</td></tr>}
+            {rows.map((inv) => (
               <tr key={inv.id} className="border-b border-slate-100 dark:border-slate-800/60">
                 <td className={td}><div className="font-medium">{inv.invoiceNumber}</div><div className="text-xs text-slate-500">{inv.issueDate} · {inv.party}</div></td>
                 <td className={td}>{inv.amazonOrderId}<div className="text-xs text-slate-500">{inv.soNumber}</div></td>
                 <td className={td}>{inr(inv.taxableValue)}</td>
                 <td className={td}>{inr(inv.gstTotal)}</td>
                 <td className={td}>{inr(inv.grandTotal)}</td>
+                <td className={td}><div className={inv.paymentStatus !== "paid" && inv.verification !== "cancelled" && inv.dueDate < today ? "font-medium text-rose-600" : ""}>{inv.dueDate}</div>
+                  <div className="text-xs text-slate-500">{inv.paymentTerms ?? "Net 30 Days"}</div></td>
+                <td className={td}>{inv.verification === "cancelled" ? <span className="text-xs text-slate-500">—</span> : <>
+                  <PaymentPill status={inv.paymentStatus} />
+                  <div className="mt-1 text-xs text-slate-500">received {inr(inv.amountReceived)} · due {inr(inv.outstanding)}</div>
+                  {inv.paymentRefs.map((ref) => (
+                    <div key={`${ref.paymentId}-${ref.date}`} className="text-xs text-slate-500">{ref.date} · {inr(ref.amount)}{ref.reference ? ` · ${ref.reference}` : ""}</div>
+                  ))}</>}</td>
                 <td className={td}><Pill tone={inv.verification === "finalized" ? "ok" : inv.verification === "cancelled" ? "bad" : "wait"}>{inv.verification === "pending" ? "awaiting verification" : inv.verification}</Pill>
                   {inv.finalizedBy && <div className="mt-1 text-xs text-slate-500">{inv.finalizedBy}</div>}</td>
                 <td className={td}>{inv.tally.replace(/_/g, " ")}</td>
@@ -626,7 +658,7 @@ function FinanceView() {
 
       <div className={`${card} overflow-x-auto p-0`}>
         <h3 className="px-4 pt-4 text-sm font-semibold">Credit Notes (returns and cancellations)</h3>
-        <p className="px-4 pb-2 text-xs text-slate-500">Raised automatically against the original invoice after warehouse inspection, or when a finalized invoice is cancelled. Reviewed notes are offered to Tally.</p>
+        <p className="px-4 pb-2 text-xs text-slate-500">Raised automatically against the original invoice after warehouse inspection, or when a finalized invoice is cancelled. Reviewed notes are offered to Tally and can be applied in Bulk Payments.</p>
         <table className="w-full min-w-[800px]">
           <thead className="border-y border-slate-200 dark:border-slate-800">
             <tr>{["Credit Note", "Against", "Reason", "Amount", "Status", ""].map((head) => <th key={head} className={th}>{head}</th>)}</tr>
@@ -639,73 +671,15 @@ function FinanceView() {
                 <td className={td}>{note.marketplaceLinks?.invoiceNumber}<div className="text-xs text-slate-500">{note.marketplaceLinks?.salesOrderNumber} · {note.marketplaceLinks?.amazonOrderId}</div></td>
                 <td className={`${td} max-w-[280px] text-xs`}>{note.reason}</td>
                 <td className={td}>{inr(note.amount)}</td>
-                <td className={td}><Pill tone={note.status === "approved" ? "ok" : "wait"}>{note.status === "approved" ? "reviewed" : "awaiting review"}</Pill></td>
-                <td className={`${td} text-right`}>{finance && note.status !== "approved" && (
+                <td className={td}><Pill tone={["approved", "applied"].includes(note.status) ? "ok" : "wait"}>
+                  {note.status === "applied" ? "applied in a payment" : note.status === "approved" ? "reviewed" : "awaiting review"}</Pill></td>
+                <td className={`${td} text-right`}>{finance && note.status === "pending" && (
                   <button type="button" className={primary} disabled={act.isPending}
                     onClick={() => act.mutate({ run: () => api.easyShip.reviewCreditNote(note.id), done: `${note.noteNumber} reviewed` })}>Mark reviewed</button>)}</td>
               </tr>
             ))}
           </tbody>
         </table>
-      </div>
-
-      <div className={`${card} space-y-3`}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold">Settlement tracking</h3>
-            <p className="text-xs text-slate-500">Amazon settlement reports broken down per order and matched with Sales Orders, invoices, refunds and Credit Notes. A delivered order is not settled until Finance matches the payout with the bank credit.</p>
-          </div>
-          {finance && <button type="button" className={secondary} disabled={sync.isPending} onClick={() => sync.mutate()}>{sync.isPending ? "Reading…" : "Sync settlements"}</button>}
-        </div>
-        {settlements.data && !settlements.data.enabled && <p className="text-xs text-amber-700">Settlement reads are switched off on the server. Nothing is fetched from Amazon until they are enabled.</p>}
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[900px]">
-            <thead className="border-y border-slate-200 dark:border-slate-800">
-              <tr>{["Settlement", "Gross sales", "Fees", "Shipping", "Refunds", "Adjustments", "Net payout", "Orders", "Flagged"].map((head) => <th key={head} className={th}>{head}</th>)}</tr>
-            </thead>
-            <tbody>
-              {(settlements.data?.settlements ?? []).length === 0 && <tr><td className={td} colSpan={9}>No settlement has been tracked yet.</td></tr>}
-              {(settlements.data?.settlements ?? []).map((row) => (
-                <tr key={row.settlementId} className="border-b border-slate-100 dark:border-slate-800/60">
-                  <td className={td}><div className="font-medium">{row.settlementId}</div><div className="text-xs text-slate-500">Deposit {row.depositDate ?? "—"}{row.balanced ? "" : " · rows do not add up"}</div></td>
-                  <td className={td}>{paise(row.grossPaise)}</td>
-                  <td className={td}>{paise(row.feesPaise)}</td>
-                  <td className={td}>{paise(row.shippingPaise)}</td>
-                  <td className={td}>{paise(row.refundPaise)}</td>
-                  <td className={td}>{paise(row.adjustmentPaise + row.promotionPaise + row.accountPaise)}</td>
-                  <td className={td}>{paise(row.payoutPaise)}</td>
-                  <td className={td}>{row.orderCount}</td>
-                  <td className={td}>{row.flaggedCount ? <Pill tone="bad">{row.flaggedCount}</Pill> : <Pill tone="ok">0</Pill>}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        {flagged.length > 0 && (
-          <div className="overflow-x-auto">
-            <h4 className="mb-1 text-sm font-semibold">Flagged for Finance review</h4>
-            <table className="w-full min-w-[900px]">
-              <thead className="border-y border-slate-200 dark:border-slate-800">
-                <tr>{["Order", "Settlement", "Net", "Invoice", "Refund / Credit Notes", "Why", ""].map((head) => <th key={head} className={th}>{head}</th>)}</tr>
-              </thead>
-              <tbody>
-                {flagged.map((line) => (
-                  <tr key={`${line.settlementId}-${line.orderId}`} className="border-b border-slate-100 dark:border-slate-800/60">
-                    <td className={td}>{line.orderId}<div className="text-xs text-slate-500">{line.soNumber ?? "no Sales Order"}</div></td>
-                    <td className={td}>{line.settlementId}</td>
-                    <td className={td}>{paise(line.netPaise)}</td>
-                    <td className={td}>{line.invoiceNumber ?? "—"}<div className="text-xs text-slate-500">{line.invoicePaise === null ? "" : paise(line.invoicePaise)}</div></td>
-                    <td className={td}>{paise(line.refundPaise)} / {paise(line.creditNotePaise)}</td>
-                    <td className={`${td} max-w-[280px] text-xs`}>{line.flags.map((flag) => SETTLEMENT_FLAG_LABEL[flag] ?? flag).join("; ")}
-                      {line.reviewNote && <div className="text-slate-500">Reviewed by {line.reviewedBy}: {line.reviewNote}</div>}</td>
-                    <td className={`${td} text-right`}>{line.status === "reviewed" ? <Pill tone="info">reviewed</Pill>
-                      : finance && <button type="button" className={primary} disabled={act.isPending} onClick={() => review(line)}>Review</button>}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
       </div>
     </div>
   );

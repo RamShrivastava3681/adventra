@@ -28,6 +28,8 @@ import {
 import { closeDocTasks, openDocTask, syncOrderTasks } from "./marketplace-action-center.js";
 
 export const INVOICE_PARTY = "Amazon India";
+/** Amazon pays its settlements on Net 30 Days terms (Amazon Settlement and Bulk Payment Workflow §1). */
+export const PAYMENT_TERMS_DAYS = 30;
 export const INVOICE_SERIES = "IN";
 export const CREDIT_NOTE_SOURCE = "marketplace_easy_ship";
 
@@ -61,7 +63,8 @@ export async function amazonParty(): Promise<Debtor.Debtor> {
     if (known) return known;
   }
   const existing = (await Debtor.list()).find((d) => String(d.name ?? "").trim().toLowerCase() === INVOICE_PARTY.toLowerCase());
-  const debtor = existing ?? (await Debtor.create({ name: INVOICE_PARTY, country: "India" }));
+  const debtor = existing ?? (await Debtor.create({ name: INVOICE_PARTY, country: "India",
+    paymentTermsType: "credit", paymentTermsDays: PAYMENT_TERMS_DAYS } as Partial<Debtor.Debtor> & { name: string }));
   if (pointer) {
     await db.updateItem(pk, INVOICE_PARTY, { debtorId: debtor.id });
     return debtor;
@@ -156,10 +159,11 @@ export async function generateMarketplaceInvoice(soId: string, actor: string, de
     const number = `${INVOICE_SERIES}-${sequence}`;
     const now = nextTimestamp(so.updatedAt);
     const issueDate = db.todayDate();
+    const dueDate = plusDays(issueDate, PAYMENT_TERMS_DAYS);
     const id = randomUUID();
     const invoice = Invoice.buildInvoice({
       clientId: so.clientId, debtorId: party.id, invoiceNumber: number, amount: so.grandTotal,
-      issueDate, dueDate: plusDays(issueDate, 14), status: "draft", source: "amazon_marketplace",
+      issueDate, dueDate, status: "draft", source: "amazon_marketplace",
       poNumber: so.externalOrderId, poDate: so.orderDate, buyerOrderDate: so.orderDate,
       goodsSalesOrderId: so.id, goodsSalesOrderNumber: so.soNumber,
       billingAddress: party.billingAddress ?? null, deliveryAddress: so.deliveryAddress ?? null,
@@ -167,14 +171,15 @@ export async function generateMarketplaceInvoice(soId: string, actor: string, de
       consigneeName: `Amazon customer (order ${so.externalOrderId})`, consigneeAddress: so.deliveryAddress ?? null,
       consigneeState: supplyState, consigneeStateCode: stateCode, placeOfSupply: supplyState, destination: so.city ?? null,
       otherReferences: `Amazon Order ID ${so.externalOrderId}`, dispatchDocNumber: so.marketplaceDispatch?.number ?? null,
-      paymentTerms: "Collected by Amazon; paid in the marketplace settlement",
+      paymentTerms: `Net ${PAYMENT_TERMS_DAYS} Days`, paymentTermsType: "credit",
       notes: `Amazon order ${so.externalOrderId} · Sales Order ${so.soNumber}`,
       lines, freight: so.freight,
       marketplace: { channel: "Amazon", orderId: so.externalOrderId!, salesOrderId: so.id, soNumber: so.soNumber,
         verification: "pending", generatedBy: actor, finalizedBy: null, finalizedAt: null, pdfKey: null, tally: "not_ready" },
     }, id, now) as MarketplaceInvoice;
     const order: GoodsSalesOrder = { ...so, updatedAt: now, marketplaceInvoiceError: null,
-      marketplaceInvoice: { id, number, status: "generated", generatedAt: now, pdfKey: null } };
+      marketplaceInvoice: { id, number, status: "generated", generatedAt: now, pdfKey: null, dueDate,
+        payment: { status: "unpaid", received: 0, outstanding: invoice.amount, lastPaymentId: null, paidAt: null, updatedAt: now } } };
     const committed = await db.transactReplacements([
       { item: { ...key, entityType: "DocumentCounter", clientId: so.clientId, series: INVOICE_SERIES, last: sequence, revision: String(sequence), updatedAt: now },
         expected: counter ? { revision: String(counter.revision) } : null },
@@ -186,7 +191,7 @@ export async function generateMarketplaceInvoice(soId: string, actor: string, de
       { item: invoice, expected: null },
       { item: order, expected: { updatedAt: so.updatedAt } },
       orderTimeline(so, now, `Invoice ${number} generated on ${INVOICE_PARTY} for Amazon order ${so.externalOrderId} ` +
-        `(₹${invoice.grandTotal.toFixed(2)}, GST ₹${invoice.gstTotal.toFixed(2)}). Sent to Finance for verification.`, { actor }),
+        `(₹${invoice.grandTotal.toFixed(2)}, GST ₹${invoice.gstTotal.toFixed(2)}, Net ${PAYMENT_TERMS_DAYS} Days, due ${dueDate}). Sent to Finance for verification.`, { actor }),
     ]);
     if (!committed) continue;
     await syncOrderTasks(order, actor);
@@ -406,6 +411,51 @@ export async function reverseInvoiceForCancellation(soId: string, actor: string)
   throw new MarketplaceConflict("The invoice changed while reversing it. Retry.");
 }
 
+/** Payment state of an invoice: what was received, what is still outstanding. */
+export function invoicePaymentState(invoice: Pick<Invoice.Invoice, "status" | "amount" | "amountReceived">) {
+  const received = round2(Number(invoice.amountReceived) || 0);
+  const outstanding = Invoice.balanceOutstanding(invoice as Invoice.Invoice);
+  const status: "unpaid" | "partially_paid" | "paid" = invoice.status === "paid" || (received > 0 && outstanding <= 0.005)
+    ? "paid" : received > 0 ? "partially_paid" : "unpaid";
+  return { status, received, outstanding: round2(Math.max(0, outstanding)) };
+}
+
+/**
+ * After a bulk payment (or its reversal) touched a marketplace invoice: record the payment on its
+ * Sales Order and close a delivered order once its invoice is fully paid. Reversing the payment
+ * reopens an order that the payment had closed.
+ */
+export async function applyInvoicePayment(invoiceId: string, payment: { paymentId: string; date: string; reversed?: boolean }, actor: string) {
+  const invoice = await readInvoice(invoiceId);
+  if (!invoice?.marketplace) return null;
+  const state = invoicePaymentState(invoice);
+  const { order } = await mutateOrder(invoice.marketplace.salesOrderId, (so, now) => {
+    if (so.marketplaceInvoice?.id !== invoice.id) return null;
+    const before = so.marketplaceInvoice.payment;
+    const closeNow = state.status === "paid" && so.workflowStatus === "delivered";
+    const reopen = state.status !== "paid" && before?.closedOrder === true && so.workflowStatus === "closed";
+    const text = payment.reversed
+      ? `Payment ${payment.paymentId} on invoice ${invoice.invoiceNumber} was reversed. Outstanding ₹${state.outstanding.toFixed(2)}.` +
+        (reopen ? " The order is open again until Amazon's payment is recorded." : "")
+      : `Amazon India payment recorded on ${payment.date} (bulk payment ${payment.paymentId}): invoice ${invoice.invoiceNumber} is ` +
+        `${state.status === "paid" ? "PAID" : `PARTIALLY PAID, ₹${state.outstanding.toFixed(2)} outstanding`}.` + (closeNow ? " Order closed." : "");
+    return {
+      patch: {
+        marketplaceInvoice: { ...so.marketplaceInvoice, payment: { ...state, lastPaymentId: payment.reversed ? before?.lastPaymentId ?? null : payment.paymentId,
+          paidAt: state.status === "paid" ? before?.paidAt ?? payment.date : null, updatedAt: now,
+          closedOrder: closeNow || (before?.closedOrder === true && !reopen) } },
+        ...(closeNow ? { workflowStatus: "closed", currentOwnerRole: null, nextRequiredAction: null } : {}),
+        ...(reopen ? { workflowStatus: "delivered", currentOwnerRole: "treasury",
+          nextRequiredAction: "Record Amazon's payment in Bulk Payments (Amazon India)" } : {}),
+      },
+      writes: [orderTimeline(so, now, text, closeNow || reopen
+        ? { prevStatus: so.workflowStatus, newStatus: closeNow ? "closed" : "delivered", actor } : { actor })],
+    };
+  });
+  await syncOrderTasks(order, actor);
+  return order;
+}
+
 /** Marketplace invoices of the seller with their Finance and Tally state, newest first. */
 export async function listMarketplaceInvoices(clientId: string) {
   const invoices = (await Invoice.list(clientId)).filter((inv) => inv.marketplace) as MarketplaceInvoice[];
@@ -413,7 +463,10 @@ export async function listMarketplaceInvoices(clientId: string) {
     id: inv.id, invoiceNumber: inv.invoiceNumber, issueDate: inv.issueDate, status: inv.status,
     party: INVOICE_PARTY, amazonOrderId: inv.marketplace.orderId, salesOrderId: inv.marketplace.salesOrderId,
     soNumber: inv.marketplace.soNumber, taxableValue: inv.subtotalGoods, gstTotal: inv.gstTotal, freight: inv.freight,
-    grandTotal: inv.grandTotal, verification: inv.marketplace.verification, finalizedBy: inv.marketplace.finalizedBy,
+    grandTotal: inv.grandTotal, debtorId: inv.debtorId, dueDate: inv.dueDate, paymentTerms: inv.paymentTerms,
+    ...(() => { const state = invoicePaymentState(inv); return { paymentStatus: state.status, amountReceived: state.received, outstanding: state.outstanding }; })(),
+    paymentRefs: inv.paymentRefs ?? [],
+    verification: inv.marketplace.verification, finalizedBy: inv.marketplace.finalizedBy,
     finalizedAt: inv.marketplace.finalizedAt, tally: inv.marketplace.tally, hasPdf: Boolean(inv.marketplace.pdfKey),
   }));
 }

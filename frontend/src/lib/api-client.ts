@@ -69,6 +69,14 @@ export interface PickPackCompletion {
   package: { packages: number; weightGrams: number; lengthCm: number; widthCm: number; heightCm: number; note?: string | null };
 }
 
+export interface InvoicePayment {
+  status: "unpaid" | "partially_paid" | "paid";
+  received: number;
+  outstanding: number;
+  lastPaymentId: string | null;
+  paidAt: string | null;
+}
+
 export interface EasyShipEvent { status: string; at: string; source: string; detail: string | null }
 
 /** One Amazon order in the Easy Ship lifecycle (plan v1.3). */
@@ -93,7 +101,8 @@ export interface EasyShipOrder {
   discrepancy: MarketplacePickList["discrepancy"];
   packingSlip: { fileName: string; uploadedAt: string; uploadedBy: string; verification: "pending" | "verified" | "rejected";
     verifiedAt: string | null; verifiedBy: string | null; note: string | null } | null;
-  invoice: { id: string; number: string; status: "generated" | "finalized" | "cancelled"; generatedAt: string; pdfKey: string | null } | null;
+  invoice: { id: string; number: string; status: "generated" | "finalized" | "cancelled"; generatedAt: string; pdfKey: string | null;
+    dueDate?: string | null; payment?: InvoicePayment | null } | null;
   invoiceError: string | null;
   easyShip: { status: string; scheduling: "pending" | "api" | "manual_required" | "manual"; apiError: string | null;
     slotStart: string | null; slotEnd: string | null; trackingId: string | null; carrier: string | null;
@@ -103,8 +112,9 @@ export interface EasyShipOrder {
   cancellation: { reason: string; cancelledAt: string; recordedBy: string; stage: string; reversal: "not_required" | "pending" | "verified";
     reversalBy: string | null; reversalAt: string | null; creditNoteId: string | null } | null;
   cancelRequest: { reason: string | null; detectedAt: string } | null;
-  settlementTracking: { settlementId: string; netPaise: number; status: "matched" | "discrepancy" | "reviewed"; flags: string[] } | null;
-  settled: boolean;
+  /** Amazon's payment against the WhizUnik invoice, recorded in Bulk Payments under Amazon India. */
+  payment: InvoicePayment | null;
+  paid: boolean;
   stageHours: number;
   delayed: boolean;
   updatedAt: string;
@@ -120,7 +130,7 @@ export interface EasyShipOverview {
   cancelReversalsPending: number;
   cancelRequests: number;
   deliveryExceptions: number;
-  awaitingSettlement: number;
+  awaitingPayment: number;
 }
 
 export interface MarketplaceInvoiceRow {
@@ -128,6 +138,19 @@ export interface MarketplaceInvoiceRow {
   salesOrderId: string; soNumber: string; taxableValue: number; gstTotal: number; freight: number; grandTotal: number;
   verification: "pending" | "finalized" | "cancelled"; finalizedBy: string | null; finalizedAt: string | null;
   tally: "not_ready" | "ready" | "exported"; hasPdf: boolean;
+  debtorId: string; dueDate: string; paymentTerms: string | null;
+  paymentStatus: "unpaid" | "partially_paid" | "paid"; amountReceived: number; outstanding: number;
+  paymentRefs: { paymentId: string; date: string; amount: number; reference: string | null }[];
+}
+
+/** Party ledger of a customer (Bulk Payments): invoices, receipts and credit notes with the running balance. */
+export interface PartyLedger {
+  debtorId: string;
+  entries: { date: string; type: "invoice" | "payment" | "receipt" | "credit_note"; reference: string; detail: string;
+    debit: number; credit: number; balance: number; documentId: string; allocations?: { invoiceNumber: string; amount: number }[] }[];
+  totals: { invoiced: number; received: number; creditNotes: number; balance: number; outstandingOnInvoices: number;
+    overdueInvoices: number; unappliedPayments: number };
+  outstanding: { id: string; invoiceNumber: string; dueDate: string | null; status: string; outstanding: number }[];
 }
 
 export interface ReturnRequestLine {
@@ -142,21 +165,6 @@ export interface ReturnRequest {
   inspectedAt: string | null; inspectedBy: string | null; creditNoteId: string | null; creditNoteNumber: string | null;
   creditNoteAmount: number | null; creditNoteSkipped: string | null; completedAt: string | null;
   history: { status: string; at: string; by: string; note: string | null }[]; createdAt: string;
-}
-
-export interface SettlementLineRow {
-  settlementId: string; orderId: string; depositDate: string | null; grossPaise: number; shippingPaise: number; promotionPaise: number;
-  feesPaise: number; withheldTaxPaise: number; refundPaise: number; adjustmentPaise: number; netPaise: number;
-  soNumber: string | null; invoiceNumber: string | null; invoicePaise: number | null; creditNotePaise: number; flags: string[];
-  status: "matched" | "discrepancy" | "reviewed"; reviewedBy: string | null; reviewNote: string | null;
-}
-
-export interface SettlementTracking {
-  enabled: boolean;
-  settlements: { settlementId: string; depositDate: string | null; payoutPaise: number; balanced: boolean; grossPaise: number; feesPaise: number;
-    shippingPaise: number; promotionPaise: number; refundPaise: number; adjustmentPaise: number; accountPaise: number;
-    orderCount: number; flaggedCount: number; unmatchedCount: number }[];
-  lines: SettlementLineRow[];
 }
 
 export interface SharedInventory {
@@ -864,11 +872,6 @@ const api = {
       api.post<ReturnRequest>(`/amazon/return-requests/${encodeURIComponent(id)}/receive`, { note }).then(camelizeResponse),
     inspectReturn: (id: string, data: { lines: { lineNo: number; acceptedQty: number; damagedQty: number; rejectedQty: number; condition?: string }[]; note?: string }) =>
       api.post<ReturnRequest>(`/amazon/return-requests/${encodeURIComponent(id)}/inspect`, data).then(camelizeResponse),
-    settlements: () => api.get<SettlementTracking>("/amazon/settlement-tracking").then(camelizeResponse),
-    syncSettlements: () => api.post<{ enabled: boolean; reports: number; orders: number; flagged: number; unmatched: number; errors: string[] }>(
-      "/amazon/settlement-tracking/sync", {}).then(camelizeResponse),
-    reviewSettlement: (data: { settlementId: string; orderId: string; note: string }) =>
-      api.post<SettlementLineRow>("/amazon/settlement-tracking/review", data).then(camelizeResponse),
   },
 
   // Amazon marketplace integration (orders, SKU mappings, invoices,
@@ -1409,6 +1412,8 @@ const api = {
   // Supplier/customer payment batches, used by the Treasury payment tabs.
   bulkPayments: {
     history: () => api.get<any>("/bulk-payments/history"),
+    /** Party ledger of a customer: invoices, receipts and credit notes with payment-to-invoice references. */
+    ledger: (debtorId: string) => api.get<PartyLedger>(`/bulk-payments/ledger/${encodeURIComponent(debtorId)}`).then(camelizeResponse),
   },
 
   // Balance Sheet

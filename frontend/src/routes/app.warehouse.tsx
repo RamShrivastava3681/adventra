@@ -104,6 +104,7 @@ type SO = {
   marketplace_dispatch?: { id: string; number: string; courier: string; awb: string };
   shipment_confirmation?: { state: string; error: string | null; request_id: string | null };
   marketplace_settlement?: { settlement_id: string } | null;
+  marketplace_invoice?: { number: string; payment?: { status: string } | null } | null;
   /** Amazon Easy Ship pickup and tracking state (plan v1.3). */
   easy_ship?: { status: string; tracking_id: string | null } | null;
   reference_no?: string | null;
@@ -394,7 +395,7 @@ export function WarehousePage() {
       (o) => ["warehouse_pending", "checker_pending", "confirmed", "partially_dispatched"].includes(o.status) ||
         ["stock_reserved", "packed", "dispatch_requested", "dispatch_failed", "dispatched", "delivered", "return_review_required",
           ...EASY_SHIP_WAREHOUSE_STAGES].includes(o.workflow_status ?? "") ||
-        (o.workflow_status === "closed" && !!o.marketplace_settlement),
+        (o.workflow_status === "closed" && (!!o.marketplace_settlement || o.marketplace_invoice?.payment?.status === "paid")),
     )
     .sort((a, b) => {
       // Sort by order date descending (newest first)
@@ -1017,7 +1018,7 @@ export function WarehousePage() {
                       `${EASY_SHIP_STAGE_LABEL[order.workflow_status ?? ""]}${order.easy_ship?.tracking_id ? ` · ${order.easy_ship.tracking_id}` : ""}` :
                     order.workflow_status === "return_review_required" ? "Post-dispatch return review" :
                     order.workflow_status === "delivered" ? "Delivered · Awaiting settlement match" :
-                    order.workflow_status === "closed" ? "Closed · Settlement matched" :
+                    order.workflow_status === "closed" ? (order.marketplace_invoice?.payment?.status === "paid" ? "Closed · Paid" : "Closed · Settlement matched") :
                     order.workflow_status === "dispatched" ? `Dispatched · ${order.channel} accepted${order.demo ? " (simulated)" : ""}` :
                     order.workflow_status === "dispatch_failed" ? `Dispatch failed · Review ${order.channel} error` :
                     order.shipment_confirmation?.state === "unknown" ? "Dispatch requested · Result unconfirmed" :
