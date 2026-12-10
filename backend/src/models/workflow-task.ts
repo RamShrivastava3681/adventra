@@ -15,7 +15,8 @@ export type WorkflowType =
   | "proforma"
   | "payment"
   | "grn"
-  | "dispatch";
+  | "dispatch"
+  | "marketplace";
 
 export type TaskStatus = "open" | "done" | "cancelled";
 

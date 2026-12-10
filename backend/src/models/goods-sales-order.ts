@@ -59,6 +59,43 @@ export type GoodsSalesOrderStatus =
   | "fully_dispatched"
   | "cancelled";
 
+/** Shipment tracking steps of an Amazon Easy Ship parcel (plan v1.3 §10). */
+export type EasyShipTrackingStatus =
+  | "ready_for_pickup" | "pickup_scheduled" | "picked_up" | "in_transit"
+  | "out_for_delivery" | "delivered" | "delivery_exception";
+
+/** Easy Ship dispatch task: pickup scheduling (API or manual), pickup confirmation and tracking. */
+export interface EasyShipState {
+  taskCreatedAt: string;
+  status: EasyShipTrackingStatus;
+  /** api = scheduled through SP-API; manual_required = assigned to Ecommerce; manual = recorded from Seller Central. */
+  scheduling: "pending" | "api" | "manual_required" | "manual";
+  apiError: string | null;
+  slotId: string | null;
+  slotStart: string | null;
+  slotEnd: string | null;
+  scheduledPackageId: string | null;
+  trackingId: string | null;
+  carrier: string | null;
+  scheduledAt: string | null;
+  scheduledBy: string | null;
+  pickupConfirmedAt: string | null;
+  pickupConfirmedBy: string | null;
+  /** Last EasyShipShipmentStatus reported by Amazon. */
+  amazonStatus: string | null;
+  amazonStatusAt: string | null;
+  events: { status: EasyShipTrackingStatus; at: string; source: string; detail: string | null }[];
+}
+
+/** Forward order of the tracking steps; a delivery exception sits outside this order. */
+export const EASY_SHIP_STEPS: EasyShipTrackingStatus[] = [
+  "ready_for_pickup", "pickup_scheduled", "picked_up", "in_transit", "out_for_delivery", "delivered",
+];
+export const easyShipRank = (status: string | null | undefined) => EASY_SHIP_STEPS.indexOf(status as EasyShipTrackingStatus);
+
+/** Workflow statuses of a packed parcel that still holds its reservation (packed, or in the Easy Ship task). */
+export const PACKED_WORKFLOW_STATES = ["packed", ...EASY_SHIP_STEPS, "delivery_exception"] as string[];
+
 /** The original importer stored the Amazon seller SKU in the line note only. */
 export function amazonSellerSku(line: GoodsSalesOrderLine): string {
   return line.marketplaceSku ?? line.notes?.match(/^Amazon SKU (.+?)(?: \(not mapped to a WhizUnik product\))?$/)?.[1] ?? line.sku ?? "";
@@ -207,6 +244,30 @@ export interface GoodsSalesOrder {
   channel?: string | null;
   /** The marketplace's own order id (Amazon Order ID etc.), unique per channel. */
   externalOrderId?: string | null;
+  /** Amazon-reported charges for the order (promotion discount, shipping, taxes), kept for invoice and settlement checks. */
+  marketplaceCharges?: { promotionDiscount: number; shippingCharge: number; shippingDiscount: number; itemTax: number; shippingTax: number } | null;
+  /** Result of the combined pick & pack task: package details confirmed by the warehouse employee. */
+  pickPack?: { completedAt: string; completedBy: string; packages: number; weightGrams: number | null;
+    lengthCm: number | null; widthCm: number | null; heightCm: number | null; note: string | null;
+    damaged?: { lineNo: number; sku: string | null; quantity: number; note: string | null }[] } | null;
+  /** Open discrepancy or damage recorded during pick & pack; the task cannot complete until it is resolved. */
+  pickPackDiscrepancy?: { recordedAt: string; recordedBy: string;
+    lines: { lineNo: number; sku: string | null; expected: number; picked: number; damaged: number; note: string | null }[] } | null;
+  /** Amazon packing slip uploaded by the Ecommerce employee (object in private S3). */
+  packingSlip?: { key: string; fileName: string; contentType: string; size: number; uploadedAt: string; uploadedBy: string;
+    verification: "pending" | "verified" | "rejected"; verifiedAt: string | null; verifiedBy: string | null; note: string | null } | null;
+  /** WhizUnik invoice (IN- series) generated for this marketplace order. */
+  marketplaceInvoice?: { id: string; number: string; status: "generated" | "finalized" | "cancelled"; generatedAt: string; pdfKey: string | null } | null;
+  /** Why the invoice could not be generated yet (e.g. GST rate missing on a product). */
+  marketplaceInvoiceError?: string | null;
+  easyShip?: EasyShipState | null;
+  /** Amazon cancellation: reason, time, who recorded it and the warehouse reversal state. */
+  cancellation?: { reason: string; cancelledAt: string; recordedBy: string; stage: string;
+    reversal: "not_required" | "pending" | "verified"; reversalBy: string | null; reversalAt: string | null; creditNoteId: string | null } | null;
+  /** Buyer asked Amazon to cancel while the order is still open; dispatch is held until Ecommerce decides. */
+  cancelRequest?: { reason: string | null; detectedAt: string } | null;
+  /** Latest automated settlement match for this order (plan v1.3 §13). Delivery alone never sets this. */
+  settlementTracking?: { settlementId: string; reportId: string; netPaise: number; status: "matched" | "discrepancy" | "reviewed"; flags: string[]; syncedAt: string } | null;
   /** Labelled demo order (seeded for walkthroughs): every marketplace step is simulated. Never set by a sync. */
   demo?: boolean;
   /** An Amazon stock hold tracked in the location's primary-key reservation ledger. */
@@ -529,6 +590,7 @@ export function buildSalesOrder(
     manualStatus: (MANUAL_STATUSES.includes(status) ? status : "confirmed") as GoodsSalesOrder["manualStatus"],
     channel: data.channel || null,
     externalOrderId: data.externalOrderId || null,
+    ...(data.marketplaceCharges ? { marketplaceCharges: data.marketplaceCharges } : {}),
     ...(data.demo === true ? { demo: true } : {}),
     reviewedBy: data.reviewedBy || null,
     reviewedAt: data.reviewedAt || null,

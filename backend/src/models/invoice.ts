@@ -144,6 +144,13 @@ export interface Invoice {
   /** Linked goods Sales Order this invoice bills against (optional). */
   goodsSalesOrderId: string | null;
   goodsSalesOrderNumber: string | null;
+  /** WhizUnik invoice for a marketplace order (IN- series): order link, verification and stored PDF. */
+  marketplace?: {
+    channel: string; orderId: string; salesOrderId: string; soNumber: string;
+    verification: "pending" | "finalized" | "cancelled";
+    generatedBy: string; finalizedBy: string | null; finalizedAt: string | null;
+    pdfKey: string | null; tally: "not_ready" | "ready" | "exported";
+  } | null;
   paymentTerms: string | null;
   /** Structured payment terms: credit (Net N), advance_full (100% advance),
    *  advance_partial (X% advance + remainder on delivery) or on_delivery. */
@@ -310,8 +317,10 @@ export async function nextSalesInvoiceNumber(clientId: string, issueDate?: strin
   return nextInSeries(prefix, invoices.map((i) => i.invoiceNumber));
 }
 
-export async function create(data: Partial<Invoice> & { clientId: string; debtorId: string; invoiceNumber: string; amount: number; dueDate: string }) {
-  const id = uuid(); const now = db.nowISO();
+type InvoiceInput = Partial<Invoice> & { clientId: string; debtorId: string; invoiceNumber: string; amount: number; dueDate: string };
+
+/** Build an invoice record without writing it, so it can be committed in one transaction with its number. */
+export function buildInvoice(data: InvoiceInput, id: string, now: string): Invoice {
   const lines = computeLineTotals((data.lines ?? []) as InvoiceLine[]);
   const totals = computeTotals(lines, data.freight ?? 0);
   // The document total (lines + GST + freight) is what prints on the invoice.
@@ -401,6 +410,7 @@ export async function create(data: Partial<Invoice> & { clientId: string; debtor
     termsOfDelivery: data.termsOfDelivery || null,
     goodsSalesOrderId: data.goodsSalesOrderId || null,
     goodsSalesOrderNumber: data.goodsSalesOrderNumber || null,
+    ...(data.marketplace ? { marketplace: data.marketplace } : {}),
     paymentTerms: data.paymentTerms || null,
     paymentTermsType: normalizePaymentTermsType(data.paymentTermsType),
     advancePct: normalizeAdvancePct(data.advancePct),
@@ -411,6 +421,11 @@ export async function create(data: Partial<Invoice> & { clientId: string; debtor
     advanceDeducted,
     createdAt: now, updatedAt: now,
   };
+  return item;
+}
+
+export async function create(data: InvoiceInput) {
+  const item = buildInvoice(data, uuid(), db.nowISO());
   await db.putItem(item);
   await writeNoaPointer(item).catch(() => undefined);
   return item;

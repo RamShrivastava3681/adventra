@@ -5,7 +5,7 @@ import {
   get as getSettlement,
   list as listSettlements,
 } from "../models/marketplace-amazon-settlement.js";
-import { list as listOrders } from "../models/marketplace-amazon-order.js";
+import { findByAmazonOrderId, list as listOrders } from "../models/marketplace-amazon-order.js";
 import { list as listInvoices } from "../models/marketplace-amazon-invoice-record.js";
 import { list as listRefunds } from "../models/marketplace-amazon-refund.js";
 import { list as listReturns } from "../models/marketplace-amazon-return.js";
@@ -215,7 +215,7 @@ export function readSettlementAmounts(text: string, orderId: string) {
 }
 
 type ReportReader = (clientId: string, reportId: string) => Promise<{ documentId: string; text: string }>;
-const fetchOfficialReport: ReportReader = async (clientId, reportId) => {
+export const fetchOfficialReport: ReportReader = async (clientId, reportId) => {
   const report = spApiBody(await amazonSpApi.getReport({ clientId, reportId }));
   if (report.reportId !== reportId || report.reportType !== V2_SETTLEMENT || report.processingStatus !== "DONE" ||
       !Array.isArray(report.marketplaceIds) || report.marketplaceIds.length !== 1 || report.marketplaceIds[0] !== INDIA || !report.reportDocumentId) {
@@ -239,12 +239,19 @@ type Evidence = ReturnType<typeof readSettlementAmounts> & { id: string; reportI
   clientId: string; salesOrderId: string; externalOrderId: string; soNumber: string; preparedAt: string };
 const evidencePk = (clientId: string) => `AMZ_SETTLEMENT_EVIDENCE#${clientId}`;
 
+/** An Easy Ship parcel that Dispatch handed over and Amazon reports delivered (no shipment confirmation is sent for these). */
+const easyShipDelivered = (so: GoodsSalesOrder) => so.easyShip?.status === "delivered" && Boolean(so.easyShip.pickupConfirmedAt);
+
+/** Item price of the order before promotions and shipping: what the settlement reports as merchandise (principal and tax). */
+const merchandisePaise = (so: GoodsSalesOrder) =>
+  paise(((Number(so.grandTotal) || 0) - (Number(so.freight) || 0) + (Number(so.totalDiscount) || 0)).toFixed(2), "sales order total");
+
 async function deliveredOrder(clientId: string, orderId: string) {
   const ref = await db.getItem("MARKETPLACE_SO_REF#Amazon", orderId, true);
   const so = ref?.salesOrderId ? await db.getItem(`GOODS_SO#${ref.salesOrderId}`, undefined, true) as GoodsSalesOrder | null : null;
   if (!so || so.clientId !== clientId || so.channel !== "Amazon" || so.externalOrderId !== orderId ||
       !so.marketplaceDelivery || so.marketplaceDelivery.orderId !== orderId || so.marketplaceDelivery.marketplaceId !== INDIA ||
-      so.marketplaceHold !== "consumed" || so.shipmentConfirmation?.state !== "accepted" || !so.marketplaceDispatch ||
+      so.marketplaceHold !== "consumed" || !(so.shipmentConfirmation?.state === "accepted" || easyShipDelivered(so)) || !so.marketplaceDispatch ||
       !["delivered", "closed"].includes(so.workflowStatus ?? "")) throw new SettlementConflict("Only an Amazon-confirmed delivered order for this seller can be matched");
   return so;
 }
@@ -256,7 +263,7 @@ export async function previewOrderSettlement(clientId: string, orderId: string, 
   if (so.marketplaceSettlement) throw new SettlementConflict(`Already matched to settlement ${so.marketplaceSettlement.settlementId}`);
   const report = await read(clientId, reportId);
   const amounts = readSettlementAmounts(report.text, orderId);
-  if (paise(String(so.grandTotal), "sales order total") !== amounts.grossPaise) throw new SettlementConflict("Amazon merchandise and tax do not match the delivered Sales Order total");
+  if (merchandisePaise(so) !== amounts.grossPaise) throw new SettlementConflict("Amazon merchandise and tax do not match the delivered Sales Order total");
   const digest = hash(report.text);
   const id = hash(JSON.stringify([clientId, so.id, reportId, report.documentId, digest]));
   const preview: Evidence = { ...amounts, id, reportId, documentId: report.documentId, digest, clientId,
@@ -271,7 +278,7 @@ export async function previewOrderSettlement(clientId: string, orderId: string, 
 export interface BankMatch { evidenceId: string; reference: string; amount: string; creditedOn: string; bankCreditVerified: boolean }
 
 async function assertNoDispute(clientId: string, orderId: string, settlementId: string) {
-  for (const type of ["MarketplaceAmazonReturn", "MarketplaceAmazonRefund", "MarketplaceSettlement", "MarketplaceAmazonSettlement"]) {
+  for (const type of ["MarketplaceAmazonReturn", "MarketplaceReturnRequest", "MarketplaceAmazonRefund", "MarketplaceSettlement", "MarketplaceAmazonSettlement"]) {
     let cursor: Record<string, any> | undefined;
     do {
       const page = await db.queryByGSI1(clientId, { entityType: type, limit: 500, exclusiveStartKey: cursor });
@@ -300,7 +307,7 @@ export async function closeOrderSettlement(clientId: string, orderId: string, ba
   const bankPk = `AMZ_MATCHED_BANK_CREDIT#${clientId}`;
   for (let retry = 0; retry < 3; retry++) {
     const so = await deliveredOrder(clientId, orderId);
-    if (so.id !== ev.salesOrderId || paise(String(so.grandTotal), "order total") !== ev.grossPaise) throw new SettlementConflict("Order changed since preview; review the report again");
+    if (so.id !== ev.salesOrderId || merchandisePaise(so) !== ev.grossPaise) throw new SettlementConflict("Order changed since preview; review the report again");
     if (so.marketplaceSettlement) {
       const saved = so.marketplaceSettlement;
       if (so.workflowStatus === "closed" && saved.evidenceId === ev.id && saved.bankReference === reference && saved.creditedOn === creditedOn) return saved;
@@ -308,11 +315,14 @@ export async function closeOrderSettlement(clientId: string, orderId: string, ba
     }
     await assertNoDispute(clientId, orderId, ev.settlementId);
     const note = await db.getItem(`GOODS_DISPATCH#${so.marketplaceDispatch!.id}`, undefined, true) as GoodsDispatch | null;
-    const job = await db.getItem(`AMAZON_SHIPMENT_QUEUE#${clientId}`, so.id, true);
-    const source = job?.sourceId ? await db.getItem(`MARKETPLACE_AMAZON_ORDER#${job.sourceId}`, undefined, true) : null;
+    // An Easy Ship parcel has no shipment-confirmation job: its delivery evidence is the dispatch note and the tracking state.
+    const easyShip = easyShipDelivered(so);
+    const job = easyShip ? null : await db.getItem(`AMAZON_SHIPMENT_QUEUE#${clientId}`, so.id, true);
+    const source = easyShip ? await findByAmazonOrderId(clientId, orderId)
+      : job?.sourceId ? await db.getItem(`MARKETPLACE_AMAZON_ORDER#${job.sourceId}`, undefined, true) : null;
     if (!note || note.clientId !== clientId || note.goodsSalesOrderId !== so.id || note.externalOrderId !== orderId || note.status !== "delivered" ||
         note.shippingStatus !== "delivered" || note.trackingNumber !== so.marketplaceDelivery!.trackingNumber ||
-        !job || job.delivery?.outcome !== "delivered" || job.orderId !== orderId || job.marketplaceId !== INDIA ||
+        (!easyShip && (!job || job.delivery?.outcome !== "delivered" || job.orderId !== orderId || job.marketplaceId !== INDIA)) ||
         (source && (source.clientId !== clientId || source.amazonOrderId !== orderId || ["Cancelled", "Returned", "Refunded"].includes(source.amazonOrderStatus)))) {
       throw new SettlementConflict("Delivery, cancellation or return evidence needs review");
     }

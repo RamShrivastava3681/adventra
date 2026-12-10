@@ -3,6 +3,10 @@ import * as db from "../dynamodb.js";
 
 export interface MarketplaceAmazonOrder {
   shipmentSource?: { marketplaceId: string; channel: string; status: string; easyShip: boolean } | null;
+  /** Amazon's EasyShipShipmentStatus as of the last orders sync (PendingSchedule, PickedUp, Delivered, …). */
+  easyShipStatus?: string | null;
+  /** The buyer asked Amazon to cancel while the order is still open (from the order items). */
+  cancelRequest?: { reason: string | null } | null;
   pk: string;
   sk: string;
   gsi1pk: string;
@@ -191,6 +195,7 @@ export async function create(
     },
     shippingMethod: data.shippingMethod,
     shipmentSource: data.shipmentSource ?? null,
+    easyShipStatus: data.easyShipStatus ?? null,
     fulfilmentType: data.fulfilmentType || "FBA",
     expectedDispatchDate: data.expectedDispatchDate ?? null,
     amazonOrderStatus: data.amazonOrderStatus || "Pending",

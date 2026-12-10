@@ -149,6 +149,20 @@ export function areaForTask(task: {
   if (/irn|eway|ewb|tally/.test(stage) || /irn|eway|ewb|tally/.test(action)) return "Tally";
   const docType = String(task.docType ?? task.doc_type ?? "");
   switch (docType) {
+    // Amazon Easy Ship lifecycle (plan v1.3 §14): warehouse and dispatch work, finance work, ecommerce work.
+    case "marketplace_order":
+    case "marketplace_return":
+      return /sku_mapping/.test(stage) ? "Marketplace" : "Warehouse";
+    case "marketplace_dispatch":
+      return /manual|exception/.test(stage) ? "Marketplace" : "Warehouse";
+    case "marketplace_invoice":
+    case "marketplace_credit_note":
+    case "marketplace_settlement":
+      return "Finance";
+    case "marketplace_packing_slip":
+      return /verify/.test(stage) ? "Warehouse" : "Marketplace";
+    case "marketplace_cancellation":
+      return "Marketplace";
     case "sales_order":
     case "proforma":
       return "Sales";

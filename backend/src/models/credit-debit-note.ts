@@ -42,8 +42,10 @@ export async function list(clientId?: string) {
 
 export async function get(id: string) { return db.getItem(`CD_NOTE#${id}`) as Promise<CreditDebitNote | null>; }
 
-export async function create(data: Partial<CreditDebitNote> & { clientId: string; kind: "credit" | "debit"; noteNumber: string; amount: number }) {
-  const id = uuid(); const now = db.nowISO();
+type NoteInput = Partial<CreditDebitNote> & { clientId: string; kind: "credit" | "debit"; noteNumber: string; amount: number };
+
+/** Build a note without writing it, so it can be committed in one transaction with its guards. */
+export function buildNote(data: NoteInput, id: string, now: string): CreditDebitNote {
   const item: CreditDebitNote = {
     pk: `CD_NOTE#${id}`, sk: `CD_NOTE#${id}`,
     gsi1pk: `CLIENT#${data.clientId}`, gsi1sk: `CreditDebitNote#${now}`,
@@ -69,6 +71,11 @@ export async function create(data: Partial<CreditDebitNote> & { clientId: string
     marketplaceLinks: data.marketplaceLinks || null,
     createdAt: now, updatedAt: now,
   };
+  return item;
+}
+
+export async function create(data: NoteInput) {
+  const item = buildNote(data, uuid(), db.nowISO());
   await db.putItem(item);
   return item;
 }
