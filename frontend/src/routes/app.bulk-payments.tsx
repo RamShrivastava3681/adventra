@@ -387,18 +387,16 @@ export function BulkPaymentsPage() {
   }, [openInvoices]);
 
   // ── Fetch credit notes ──
+  // Credit notes match the party by name, so wait until the party list has loaded: a page opened
+  // with ?debtorId= (e.g. from the Amazon dashboard) would otherwise cache "no credit" for the party.
+  const creditPartyName = isSupplier
+    ? (suppliersQ.data ?? []).find((s) => s.id === selectedSupplierId)?.name
+    : (debtorsQ.data ?? []).find((d) => d.id === selectedDebtorId)?.name;
   const creditNotesQ = useQuery({
-    queryKey: ["bulk-payment-credits", isSupplier ? selectedSupplierId : selectedDebtorId, isSupplier],
-    enabled: isSupplier ? !!selectedSupplierId : !!selectedDebtorId,
+    queryKey: ["bulk-payment-credits", isSupplier ? selectedSupplierId : selectedDebtorId, isSupplier, creditPartyName ?? null],
+    enabled: !!creditPartyName,
     queryFn: async (): Promise<{ total: number; notes: CreditNoteInfo[] }> => {
-      let partyName: string | undefined;
-      if (isSupplier) {
-        const supplier = (suppliersQ.data ?? []).find((s) => s.id === selectedSupplierId);
-        partyName = supplier?.name;
-      } else {
-        const debtor = (debtorsQ.data ?? []).find((d) => d.id === selectedDebtorId);
-        partyName = debtor?.name;
-      }
+      const partyName = creditPartyName;
       if (!partyName) return { total: 0, notes: [] };
 
       const allNotes = await api.creditDebitNotes.list() ?? [];
