@@ -16,6 +16,7 @@ import api, {
 } from "@/lib/api-client";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useAuth } from "@/lib/auth-context";
+import { TablePagination, usePagination } from "@/components/ui/table-pagination";
 
 export const EASY_SHIP_STAGE_LABEL: Record<string, string> = {
   sku_mapping_required: "SKU mapping required",
@@ -131,6 +132,7 @@ function OrdersView({ initialOrderId }: { initialOrderId: string | null }) {
   useEffect(() => setOpenId(initialOrderId), [initialOrderId]);
   const orders = useQuery({ queryKey: ["easy-ship-board"], queryFn: api.easyShip.board, refetchInterval: 120_000 });
   const rows = orders.data?.orders ?? [];
+  const pg = usePagination(rows, 20);
   const open = rows.find((row) => row.id === openId) ?? null;
   const summary = orders.data?.overview;
   const stat = (label: string, value: number | undefined, tone = "") => (
@@ -180,7 +182,7 @@ function OrdersView({ initialOrderId }: { initialOrderId: string | null }) {
             {!orders.isLoading && !orders.isError && rows.length === 0 && (
               <tr><td className={td} colSpan={7}>No Amazon orders are in the workflow yet. Orders appear here after the next sync.</td></tr>
             )}
-            {rows.map((row) => (
+            {pg.pageRows.map((row) => (
               <tr key={row.id} className="border-b border-slate-100 dark:border-slate-800/60">
                 <td className={td}>
                   <div className="whitespace-nowrap font-medium">{row.soNumber}</div>
@@ -214,6 +216,7 @@ function OrdersView({ initialOrderId }: { initialOrderId: string | null }) {
             ))}
           </tbody>
         </table>
+        <TablePagination pagination={pg} label="orders" className="border-t border-slate-200 px-3 dark:border-slate-800" />
       </div>
       {open && <OrderDialog order={open} onClose={() => setOpenId(null)} />}
     </div>
@@ -455,6 +458,7 @@ function ReturnsView() {
     onError: (err: Error) => toast.error(err.message),
   });
   const rows = returns.data ?? [];
+  const pg = usePagination(rows, 20);
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2">
@@ -470,7 +474,7 @@ function ReturnsView() {
             {returns.isLoading && <tr><td className={td} colSpan={6}>Loading returns…</td></tr>}
             {returns.isError && <tr><td className={td} colSpan={6} role="alert">{(returns.error as Error).message}</td></tr>}
             {!returns.isLoading && !returns.isError && rows.length === 0 && <tr><td className={td} colSpan={6}>No Return Requests yet.</td></tr>}
-            {rows.map((ret) => {
+            {pg.pageRows.map((ret) => {
               const units = ret.lines.reduce((sum, line) => sum + line.quantity, 0);
               const receivable = ["WAREHOUSE_TASK_CREATED", "RETURN_IN_TRANSIT"].includes(ret.status);
               return (
@@ -500,8 +504,9 @@ function ReturnsView() {
             })}
           </tbody>
         </table>
+        <TablePagination pagination={pg} label="return requests" className="border-t border-slate-200 px-3 dark:border-slate-800" />
       </div>
-      {inspecting && <InspectDialog request={inspecting} onClose={() => setInspecting(null)} onDone={() => { setInspecting(null); refresh(); }} />}
+      {inspecting &&<InspectDialog request={inspecting} onClose={() => setInspecting(null)} onDone={() => { setInspecting(null); refresh(); }} />}
     </div>
   );
 }
@@ -590,6 +595,8 @@ function FinanceView() {
   const overdue = receivable.filter((inv) => inv.dueDate < today);
   const awaitingFinance = rows.filter((inv) => inv.verification === "pending");
   const debtorId = rows[0]?.debtorId ?? null;
+  const invoicePg = usePagination(rows, 20);
+  const notePg = usePagination(notes.data ?? [], 20);
   const stat = (label: string, value: string, tone = "") => (
     <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
       <div className="text-[11px] uppercase tracking-wide text-slate-500">{label}</div>
@@ -626,7 +633,7 @@ function FinanceView() {
           <tbody>
             {invoices.isLoading && <tr><td className={td} colSpan={10}>Loading invoices…</td></tr>}
             {!invoices.isLoading && rows.length === 0 && <tr><td className={td} colSpan={10}>No WhizUnik invoices yet. The first one will be IN-1.</td></tr>}
-            {rows.map((inv) => (
+            {invoicePg.pageRows.map((inv) => (
               <tr key={inv.id} className="border-b border-slate-100 dark:border-slate-800/60">
                 <td className={td}><div className="font-medium">{inv.invoiceNumber}</div><div className="text-xs text-slate-500">{inv.issueDate} · {inv.party}</div></td>
                 <td className={td}>{inv.amazonOrderId}<div className="text-xs text-slate-500">{inv.soNumber}</div></td>
@@ -654,6 +661,7 @@ function FinanceView() {
             ))}
           </tbody>
         </table>
+        <TablePagination pagination={invoicePg} label="invoices" className="border-t border-slate-200 px-3 dark:border-slate-800" />
       </div>
 
       <div className={`${card} overflow-x-auto p-0`}>
@@ -665,7 +673,7 @@ function FinanceView() {
           </thead>
           <tbody>
             {!notes.isLoading && (notes.data ?? []).length === 0 && <tr><td className={td} colSpan={6}>No Credit Notes yet.</td></tr>}
-            {(notes.data ?? []).map((note: any) => (
+            {notePg.pageRows.map((note: any) => (
               <tr key={note.id} className="border-b border-slate-100 dark:border-slate-800/60">
                 <td className={td}><div className="font-medium">{note.noteNumber}</div><div className="text-xs text-slate-500">{note.noteDate}</div></td>
                 <td className={td}>{note.marketplaceLinks?.invoiceNumber}<div className="text-xs text-slate-500">{note.marketplaceLinks?.salesOrderNumber} · {note.marketplaceLinks?.amazonOrderId}</div></td>
@@ -680,6 +688,7 @@ function FinanceView() {
             ))}
           </tbody>
         </table>
+        <TablePagination pagination={notePg} label="credit notes" className="border-t border-slate-200 px-3 dark:border-slate-800" />
       </div>
     </div>
   );
@@ -690,6 +699,8 @@ function FinanceView() {
 function InventoryView() {
   const inventory = useQuery({ queryKey: ["easy-ship-inventory"], queryFn: api.easyShip.inventory });
   const data = inventory.data;
+  const productPg = usePagination(data?.products, 20);
+  const queuePg = usePagination(data?.channelQueue, 20);
   return (
     <div className="space-y-4">
       <div className={`${card} overflow-x-auto p-0`}>
@@ -703,7 +714,7 @@ function InventoryView() {
             {inventory.isLoading && <tr><td className={td} colSpan={5}>Loading stock…</td></tr>}
             {inventory.isError && <tr><td className={td} colSpan={5} role="alert">{(inventory.error as Error).message}</td></tr>}
             {data && data.products.length === 0 && <tr><td className={td} colSpan={5}>No stock recorded yet.</td></tr>}
-            {(data?.products ?? []).map((row) => (
+            {productPg.pageRows.map((row) => (
               <tr key={row.productId} className="border-b border-slate-100 dark:border-slate-800/60">
                 <td className={td}><div className="font-medium">{row.sku ?? "—"}</div><div className="text-xs text-slate-500">{row.name}</div></td>
                 <td className={td}>{row.available}</td>
@@ -714,6 +725,7 @@ function InventoryView() {
             ))}
           </tbody>
         </table>
+        <TablePagination pagination={productPg} label="products" className="border-t border-slate-200 px-3 dark:border-slate-800" />
       </div>
       <div className={`${card} overflow-x-auto p-0`}>
         <h3 className="px-4 pt-4 text-sm font-semibold">Inventory updates queued for other sales channels</h3>
@@ -724,8 +736,8 @@ function InventoryView() {
           </thead>
           <tbody>
             {data && data.channelQueue.length === 0 && <tr><td className={td} colSpan={6}>Nothing queued.</td></tr>}
-            {(data?.channelQueue ?? []).map((row, index) => (
-              <tr key={`${row.createdAt}-${index}`} className="border-b border-slate-100 dark:border-slate-800/60">
+            {queuePg.pageRows.map((row, index) => (
+              <tr key={`${row.createdAt}-${queuePg.start + index}`} className="border-b border-slate-100 dark:border-slate-800/60">
                 <td className={td}>{when(row.createdAt)}</td>
                 <td className={`${td} capitalize`}>{row.event}</td>
                 <td className={td}>{row.sku ?? "—"} × {row.quantity}</td>
@@ -736,6 +748,7 @@ function InventoryView() {
             ))}
           </tbody>
         </table>
+        <TablePagination pagination={queuePg} label="channel updates" className="border-t border-slate-200 px-3 dark:border-slate-800" />
       </div>
     </div>
   );

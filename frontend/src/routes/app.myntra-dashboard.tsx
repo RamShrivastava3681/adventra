@@ -69,6 +69,7 @@ import {
   TabsList,
   TabsTrigger,
 } from "@/components/ui";
+import { TablePagination, usePagination } from "@/components/ui/table-pagination";
 import { cn } from "@/lib/utils";
 import api from "@/lib/api-client";
 
@@ -874,6 +875,7 @@ function OrdersSection({ orders, loading }: { orders: MyntraOrder[]; loading: bo
           .some((v) => String(v).toLowerCase().includes(q)),
     )
     .sort((a, b) => orderDateOf(b).getTime() - orderDateOf(a).getTime());
+  const pg = usePagination(shown, 20, { stageFilter, q });
 
   return (
     <div className={card}>
@@ -944,7 +946,7 @@ function OrdersSection({ orders, loading }: { orders: MyntraOrder[]; loading: bo
                 </TableCell>
               </TableRow>
             ) : (
-              shown.map((o) => {
+              pg.pageRows.map((o) => {
                 const stage = stageOf(o);
                 return (
                   <TableRow
@@ -1068,6 +1070,7 @@ function OrdersSection({ orders, loading }: { orders: MyntraOrder[]; loading: bo
           </TableBody>
         </Table>
       </TableContainer>
+      {!loading && <TablePagination pagination={pg} label="orders" className="px-4" />}
 
       <Dialog open={!!view} onOpenChange={(v) => !v && setView(null)}>
         <DialogContent className="max-w-2xl">
@@ -1252,6 +1255,7 @@ function InventorySection({
   const shown = rows.filter(
     (r) => !q || r.sku.toLowerCase().includes(q) || r.storeCode.toLowerCase().includes(q),
   );
+  const pg = usePagination(shown, 20, q);
 
   return (
     <div className="space-y-6">
@@ -1352,7 +1356,7 @@ function InventorySection({
                   </TableCell>
                 </TableRow>
               ) : (
-                shown.map((r) => {
+                pg.pageRows.map((r) => {
                   const qn = r.quantity ?? 0;
                   return (
                     <TableRow key={`${r.sku}#${r.storeCode}`}>
@@ -1396,6 +1400,7 @@ function InventorySection({
             </TableBody>
           </Table>
         </TableContainer>
+        {!loading && <TablePagination pagination={pg} label="SKUs" className="px-4" />}
       </div>
 
       <Dialog open={open} onOpenChange={setOpen}>
@@ -1454,6 +1459,7 @@ const isClosed = (r: MyntraReturn) =>
 function ReturnsSection({ rows, loading }: { rows: MyntraReturn[]; loading: boolean }) {
   const rto = rows.filter(isRto).length;
   const closed = rows.filter(isClosed).length;
+  const pg = usePagination(rows, 20);
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -1522,7 +1528,7 @@ function ReturnsSection({ rows, loading }: { rows: MyntraReturn[]; loading: bool
                   </TableCell>
                 </TableRow>
               ) : (
-                rows.map((r) => (
+                pg.pageRows.map((r) => (
                   <TableRow key={r.returnKey}>
                     <TableCell className="font-mono text-xs">{r.returnId ?? r.returnKey}</TableCell>
                     <TableCell>
@@ -1550,6 +1556,7 @@ function ReturnsSection({ rows, loading }: { rows: MyntraReturn[]; loading: bool
             </TableBody>
           </Table>
         </TableContainer>
+        {!loading && <TablePagination pagination={pg} label="returns" className="px-4" />}
       </div>
     </div>
   );
@@ -1700,6 +1707,7 @@ const EVENT_LABEL: Record<string, string> = {
 };
 
 function ApiHealthSection({ events, loading }: { events: EventRow[]; loading: boolean }) {
+  const pg = usePagination(events.slice(0, 50), 20);
   return (
     <div>
       <div className={card}>
@@ -1738,7 +1746,7 @@ function ApiHealthSection({ events, loading }: { events: EventRow[]; loading: bo
                   </TableCell>
                 </TableRow>
               ) : (
-                events.slice(0, 50).map((e) => (
+                pg.pageRows.map((e) => (
                   <TableRow key={e.id}>
                     <TableCell className="whitespace-nowrap text-xs">
                       {when(e.receivedAt)}
@@ -1764,6 +1772,7 @@ function ApiHealthSection({ events, loading }: { events: EventRow[]; loading: bo
             </TableBody>
           </Table>
         </TableContainer>
+        {!loading && <TablePagination pagination={pg} label="updates" className="px-4" />}
       </div>
     </div>
   );
