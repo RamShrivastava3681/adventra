@@ -35,6 +35,8 @@ import { toast } from "sonner";
 import { AwaitingPickupTransportModal } from "@/components/dispatch-workflow";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import { inputBase } from "@/components/dialog";
+import { OrderSourceFilter } from "@/components/order-source-filter";
+import { matchesOrderSource, type OrderSource } from "@/lib/order-source";
 
 export const Route = createFileRoute("/app/warehouse")({
   component: WarehousePage,
@@ -201,6 +203,7 @@ export function WarehousePage() {
     queryFn: () => api.goodsSalesOrders.list(),
   });
   const [reservationLocations, setReservationLocations] = useState<Record<string, string>>({});
+  const [pendingSource, setPendingSource] = useState<OrderSource>("all");
   const [pickOrderId, setPickOrderId] = useState<string | null>(null);
   const [confirmationOrder, setConfirmationOrder] = useState<string | null>(null);
   const locationsQ = useQuery({ queryKey: ["wh_reservation_locations"],
@@ -447,6 +450,10 @@ export function WarehousePage() {
   }, [openOrders, openSearch, openSort]);
   const pendingSignoffs = signoffOrders.filter(
     (o) => o.status === "warehouse_pending",
+  );
+  const visibleSignoffs = useMemo(
+    () => signoffOrders.filter((o) => matchesOrderSource(o, pendingSource)),
+    [signoffOrders, pendingSource],
   );
   const pickOrders = signoffOrders.filter((o) => (o.channel === "Amazon" || (o.demo === true && !!o.channel)) &&
     ["stock_reserved", "packed", "dispatch_requested", "dispatch_failed", "dispatched", "delivered", "closed", "return_review_required"].includes(o.workflow_status ?? ""));
@@ -880,8 +887,15 @@ export function WarehousePage() {
                 description="Sales-reviewed orders appear here for warehouse approval."
               />
             ) : (
-              <Table head={["Order", "Buyer", "Ordered", "Expected", "Value", "Commercial", "Warehouse", ""]}>
-                {signoffOrders.map((o) => {
+              <>
+              <div className="mb-4">
+                <OrderSourceFilter orders={signoffOrders} value={pendingSource} onChange={setPendingSource} />
+              </div>
+              {visibleSignoffs.length === 0 ? (
+                <p className="py-8 text-center text-sm text-muted-foreground">No pending sales orders for this source.</p>
+              ) : (
+              <Table compact head={["Order", "Buyer", "Expected", "Value", "Status", "Next step"]}>
+                {visibleSignoffs.map((o) => {
                   const wh = o.warehouse_status ?? "pending";
                   const canDecide = canWrite && o.status === "warehouse_pending" && !o.channel;
                   const missingSkus = o.channel && o.status === "warehouse_pending"
@@ -890,17 +904,20 @@ export function WarehousePage() {
                   const selected = reservationLocations[o.id] ?? o.dispatch_location ?? "";
                   return (
                     <tr key={o.id} className="border-b border-border/60 hover:bg-muted/30">
-                      <td className="px-5 py-3">{o.so_number}{o.demo && <DemoBadge />}</td>
-                      <td className="px-5 py-3">{o.customer_name ?? "—"}</td>
-                      <td className="px-5 py-3 text-muted-foreground">{fmtDate(o.order_date)}</td>
-                      <td className="px-5 py-3 text-muted-foreground">{fmtDate(o.expected_dispatch_date)}</td>
-                      <td className="num px-5 py-3 text-right">{fmtMoney(o.grand_total)}</td>
-                      <td className="px-5 py-3">
-                        <StatusPill status={o.status} />
+                      <td className="px-3 py-3">
+                        <div className="whitespace-nowrap font-mono text-xs">{o.so_number}{o.demo && <DemoBadge />}</div>
+                        <div className="mt-1 whitespace-nowrap text-[10px] text-muted-foreground">
+                          <span className="uppercase tracking-widest">{o.channel ?? "B2B"}</span> · {fmtDate(o.order_date)}
+                        </div>
                       </td>
-                      <td className="px-5 py-3">
+                      <td className="whitespace-nowrap px-3 py-3">{o.customer_name ?? "—"}</td>
+                      <td className="whitespace-nowrap px-3 py-3 text-muted-foreground">{fmtDate(o.expected_dispatch_date)}</td>
+                      <td className="num whitespace-nowrap px-3 py-3 text-right">{fmtMoney(o.grand_total)}</td>
+                      <td className="px-3 py-3">
+                        <div className="flex flex-col items-start gap-1">
+                        <StatusPill status={o.status} />
                         <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] uppercase tracking-widest ${
+                          className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] uppercase tracking-widest ${
                             wh === "approved"
                               ? "bg-sem-success/15 text-sem-success"
                               : wh === "rejected"
@@ -910,10 +927,11 @@ export function WarehousePage() {
                                   : "bg-muted text-muted-foreground"
                           }`}
                         >
-                          {wh.replace("_", " ")}
+                          Warehouse: {wh.replace("_", " ")}
                         </span>
+                        </div>
                       </td>
-                      <td className="px-5 py-3 text-right">
+                      <td className="px-3 py-3 text-right">
                         {o.channel && o.status === "warehouse_pending" && (
                           <div className="text-xs text-muted-foreground">
                             {missingSkus.length ? <>
@@ -922,7 +940,7 @@ export function WarehousePage() {
                             </> : o.channel !== "Amazon" && !o.demo ? "Marketplace reservation not enabled" :
                               !o.demo && /\b(FBA|MCF)\b/i.test(o.reference_no ?? "") ? "Fulfilled by Amazon — no local reservation" : <>
                                 {o.workflow_status === "awaiting_stock" && <p>Awaiting stock: {o.warehouse_notes}</p>}
-                                {canWrite && <div className="inline-flex items-center gap-2">
+                                {canWrite && <div className="flex flex-wrap items-center justify-end gap-2">
                                   <select aria-label={`Reservation warehouse for ${o.so_number}`} value={selected}
                                     onChange={(e) => setReservationLocations((previous) => ({ ...previous, [o.id]: e.target.value }))}>
                                     <option value="">Select warehouse</option>
@@ -971,6 +989,8 @@ export function WarehousePage() {
                   );
                 })}
               </Table>
+              )}
+              </>
             )}
             <p className="mt-4 text-xs text-muted-foreground">
               Marketplace orders go from stock reservation to Pick &amp; Pack. Stock is not deducted during either step.
@@ -2206,14 +2226,14 @@ function OpenOrdersToolbar({
   );
 }
 
-function Table({ head, children }: { head: string[]; children: React.ReactNode }) {
+function Table({ head, children, compact = false }: { head: string[]; children: React.ReactNode; compact?: boolean }) {
   return (
     <div className="-mx-5 overflow-x-auto table-wrap">
       <table className="w-full text-sm">
         <thead className="text-xs uppercase tracking-widest text-muted-foreground">
           <tr className="border-b border-border">
             {head.map((h, i) => (
-              <th key={i} className="px-5 py-2 text-left font-normal">
+              <th key={i} className={`${compact ? "px-3" : "px-5"} py-2 text-left font-normal`}>
                 {h}
               </th>
             ))}
