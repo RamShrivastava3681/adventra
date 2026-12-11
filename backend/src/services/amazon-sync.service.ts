@@ -140,6 +140,7 @@ function normalizeOrder(clientId: string, order: any): Partial<OrderModel.Market
     fulfilmentType: fulfilmentType as any,
     shipmentSource: { marketplaceId: String(order.MarketplaceId ?? ""), channel: String(order.FulfillmentChannel ?? ""),
       status: String(order.OrderStatus ?? ""), easyShip: Boolean(order.EasyShipShipmentStatus) },
+    easyShipStatus: order.EasyShipShipmentStatus ? String(order.EasyShipShipmentStatus) : null,
     expectedDispatchDate: null,
     amazonOrderStatus: mapAmazonOrderStatus(order.OrderStatus) as any,
     invoiceStatus: "Pending",
@@ -179,6 +180,8 @@ function normalizeOrderItem(clientId: string, amazonOrderId: string, item: any) 
     productTax: Number(item.ItemTax?.Amount || 0),
     shippingTax: Number(item.ShippingTax?.Amount || 0),
     promotionDiscount: Number(item.PromotionDiscount?.Amount || 0),
+    shippingPrice: Number(item.ShippingPrice?.Amount || 0),
+    shippingDiscount: Number(item.ShippingDiscount?.Amount || 0),
     condition: item.Condition?.ConditionNote ?? null,
   };
 }
@@ -255,11 +258,12 @@ export class AmazonSyncService {
   }
 
   /** Sync all modules for a client. */
-  async syncAll(clientId: string, traceId?: string): Promise<Record<Module, SyncResult>> {
+  async syncAll(clientId: string, traceId?: string, only?: Module[]): Promise<Record<Module, SyncResult>> {
     const log = new AmazonDebugLogger({ traceId, clientId }).child({ module: "all" });
     log.info({ operation: "syncAll.enqueue", stage: "before", config: { modules: ["orders", "order-items", "inventory", "listings", "returns", "invoices"] } });
 
-    const modules: Module[] = ["orders", "order-items", "inventory", "listings", "returns", "invoices"];
+    const allModules: Module[] = ["orders", "order-items", "inventory", "listings", "returns", "invoices"];
+    const modules: Module[] = only?.length ? allModules.filter((m) => only.includes(m)) : allModules;
     const results: Record<Module, SyncResult> = {} as any;
     for (const module of modules) {
       // Order Items depends on Orders - if Orders failed/empty, mark Order Items accordingly
@@ -459,6 +463,7 @@ export class AmazonSyncService {
                 orderDate: normalized.orderDate,
                 amazonOrderStatus: normalized.amazonOrderStatus,
                 shipmentSource: normalized.shipmentSource,
+                easyShipStatus: normalized.easyShipStatus,
                 amazonLastUpdatedAt: normalized.amazonLastUpdatedAt,
                 // Once the item sync has run, its per-item quantity and price are more exact.
                 ...(existingOrder.itemsSyncedAt
@@ -696,7 +701,10 @@ export class AmazonSyncService {
           const quantity = items.reduce((sum: number, it: any) => sum + Number(it.QuantityOrdered ?? it.Quantity ?? 0), 0);
           const firstQty = Number(first.QuantityOrdered ?? first.Quantity ?? 0);
           const linePrice = Number(first.ItemPrice?.Amount);
+          // Amazon flags a buyer's cancellation request on the items of an order that is still open.
+          const cancelItem = items.find((it: any) => String(it.BuyerRequestedCancel?.IsBuyerRequestedCancel ?? "").toLowerCase() === "true");
           await OrderModel.update(order.id, {
+            cancelRequest: cancelItem ? { reason: String(cancelItem.BuyerRequestedCancel?.BuyerCancelReason ?? "").trim() || null } : null,
             amazonSku: String(first.SellerSKU ?? "") || order.amazonSku,
             productName: String(first.Title ?? "") || order.productName,
             ...(quantity > 0 ? { quantity } : {}),
@@ -1589,14 +1597,17 @@ async function processQueue() {
 
 /** Start the scheduled background sync (runs every sync interval). */
 let scheduledSyncRunning = false;
+let scheduledCycle = 0;
 
-export function startScheduledSync(intervalMs = 15 * 60 * 1000) {
+/** Orders and their items sync every cycle (5 minutes); report-based modules every third cycle. */
+export function startScheduledSync(intervalMs = config.amazon.syncIntervalMinutes * 60 * 1000) {
   setInterval(async () => {
     if (scheduledSyncRunning) {
       console.warn("[amazon-sync] Skipping scheduled cycle because the previous cycle is still running");
       return;
     }
     scheduledSyncRunning = true;
+    const ordersOnly = scheduledCycle++ % 3 !== 0;
     try {
       const { scanByType } = await import("../dynamodb.js");
       const clients = await scanByType("User", { limit: 1000 });
@@ -1612,9 +1623,17 @@ export function startScheduledSync(intervalMs = 15 * 60 * 1000) {
       }
       for (const clientId of clientIds) {
         try {
-          await amazonSync.syncAll(clientId);
+          await amazonSync.syncAll(clientId, undefined, ordersOnly ? ["orders", "order-items"] : undefined);
         } catch (err) {
           console.error(`[amazon-sync] scheduled sync failed for client ${clientId}:`, err);
+        }
+        if (ordersOnly) continue;
+        // Return Requests follow Amazon's returns report (read-only, opt-in).
+        try {
+          const { syncAmazonReturns } = await import("./amazon-return-workflow.service.js");
+          await syncAmazonReturns(clientId);
+        } catch (err) {
+          console.error(`[amazon-sync] return sync failed for client ${clientId}:`, err);
         }
       }
     } catch (err) {

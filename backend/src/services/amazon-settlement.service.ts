@@ -239,6 +239,10 @@ type Evidence = ReturnType<typeof readSettlementAmounts> & { id: string; reportI
   clientId: string; salesOrderId: string; externalOrderId: string; soNumber: string; preparedAt: string };
 const evidencePk = (clientId: string) => `AMZ_SETTLEMENT_EVIDENCE#${clientId}`;
 
+/** Item price of the order before promotions and shipping: what the settlement reports as merchandise (principal and tax). */
+const merchandisePaise = (so: GoodsSalesOrder) =>
+  paise(((Number(so.grandTotal) || 0) - (Number(so.freight) || 0) + (Number(so.totalDiscount) || 0)).toFixed(2), "sales order total");
+
 async function deliveredOrder(clientId: string, orderId: string) {
   const ref = await db.getItem("MARKETPLACE_SO_REF#Amazon", orderId, true);
   const so = ref?.salesOrderId ? await db.getItem(`GOODS_SO#${ref.salesOrderId}`, undefined, true) as GoodsSalesOrder | null : null;
@@ -256,7 +260,7 @@ export async function previewOrderSettlement(clientId: string, orderId: string, 
   if (so.marketplaceSettlement) throw new SettlementConflict(`Already matched to settlement ${so.marketplaceSettlement.settlementId}`);
   const report = await read(clientId, reportId);
   const amounts = readSettlementAmounts(report.text, orderId);
-  if (paise(String(so.grandTotal), "sales order total") !== amounts.grossPaise) throw new SettlementConflict("Amazon merchandise and tax do not match the delivered Sales Order total");
+  if (merchandisePaise(so) !== amounts.grossPaise) throw new SettlementConflict("Amazon merchandise and tax do not match the delivered Sales Order total");
   const digest = hash(report.text);
   const id = hash(JSON.stringify([clientId, so.id, reportId, report.documentId, digest]));
   const preview: Evidence = { ...amounts, id, reportId, documentId: report.documentId, digest, clientId,
@@ -271,7 +275,7 @@ export async function previewOrderSettlement(clientId: string, orderId: string, 
 export interface BankMatch { evidenceId: string; reference: string; amount: string; creditedOn: string; bankCreditVerified: boolean }
 
 async function assertNoDispute(clientId: string, orderId: string, settlementId: string) {
-  for (const type of ["MarketplaceAmazonReturn", "MarketplaceAmazonRefund", "MarketplaceSettlement", "MarketplaceAmazonSettlement"]) {
+  for (const type of ["MarketplaceAmazonReturn", "MarketplaceReturnRequest", "MarketplaceAmazonRefund", "MarketplaceSettlement", "MarketplaceAmazonSettlement"]) {
     let cursor: Record<string, any> | undefined;
     do {
       const page = await db.queryByGSI1(clientId, { entityType: type, limit: 500, exclusiveStartKey: cursor });
@@ -300,7 +304,7 @@ export async function closeOrderSettlement(clientId: string, orderId: string, ba
   const bankPk = `AMZ_MATCHED_BANK_CREDIT#${clientId}`;
   for (let retry = 0; retry < 3; retry++) {
     const so = await deliveredOrder(clientId, orderId);
-    if (so.id !== ev.salesOrderId || paise(String(so.grandTotal), "order total") !== ev.grossPaise) throw new SettlementConflict("Order changed since preview; review the report again");
+    if (so.id !== ev.salesOrderId || merchandisePaise(so) !== ev.grossPaise) throw new SettlementConflict("Order changed since preview; review the report again");
     if (so.marketplaceSettlement) {
       const saved = so.marketplaceSettlement;
       if (so.workflowStatus === "closed" && saved.evidenceId === ev.id && saved.bankReference === reference && saved.creditedOn === creditedOn) return saved;

@@ -14,7 +14,7 @@ const AmazonOrder = await import("../../models/marketplace-amazon-order.js");
 const Product = await import("../../models/product.js");
 const Location = await import("../../models/stock-location.js");
 const Movement = await import("../../models/stock-movement.js");
-const { approveMarketplaceOrder, marketplacePickList, confirmMarketplaceWork, requestMarketplaceDispatch } = await import("../marketplace-warehouse.service.js");
+const { approveMarketplaceOrder, marketplacePickList, confirmMarketplaceWork, requestMarketplaceDispatch, completeCancelReversal } = await import("../marketplace-warehouse.service.js");
 const { availableStockByProduct } = await import("../stock-availability.js");
 const { AmazonSkuMappingService: Mapping } = await import("../amazon-sku-mapping.service.js");
 const SO = await import("../marketplace-sales-orders.service.js");
@@ -297,7 +297,8 @@ describe("Amazon warehouse approval", () => {
       expect(result.outcome).toBe("review");
       expect(soFor("PARCEL").workflowStatus).toBe("return_review_required");
       expect(fake.allItems("GoodsDispatch")[0].shippingStatus).toBe("dispatched");
-      expect(fake.allItems("DocTimeline")).toHaveLength(0);
+      // The cancellation is audited (plan v1.3 §12); the delivery that lost the race is not.
+      expect(fake.allItems("DocTimeline").filter((entry) => entry.newStatus === "delivered")).toHaveLength(0);
     });
 
     it("accepts only the receipt for this parcel, preserves item IDs, and replays without another send", async () => {
@@ -448,7 +449,12 @@ describe("Amazon warehouse approval", () => {
     expect(fake.allItems("GoodsDispatch")).toHaveLength(0);
     expect(fake.allItems("StockMovement")).toHaveLength(1);
     await sync();
+    // Picking had started: the goods are verified by the warehouse before the reservation is released (plan v1.3 §12).
+    expect(holds()[0].state).toBe("held");
+    expect(soFor("PARCEL")).toMatchObject({ status: "cancelled", workflowStatus: "cancel_reversal_pending" });
+    await completeCancelReversal(parcel.id, {}, "warehouse");
     expect(holds()[0].state).toBe("released");
+    expect(soFor("PARCEL").workflowStatus).toBe("cancelled");
   });
 
   it("does not treat a generic shipped feed as an AWB acknowledgement or restock a post-dispatch cancellation", async () => {
@@ -501,6 +507,10 @@ describe("Amazon warehouse approval", () => {
     expect((await AmazonOrder.get(source.id))?.amazonOrderStatus).toBe("Pending");
     await AmazonOrder.update(source.id, { amazonOrderStatus: "Cancelled" });
     await sync();
+    // A packed order that Amazon cancels keeps its stock reserved until the warehouse reversal is verified.
+    expect((await availableStockByProduct(CLIENT, location.id)).available.get(product.id)).toBe(0);
+    await expect(pack()).rejects.toThrow(/active stock reservation/);
+    await completeCancelReversal(id, {}, "warehouse");
     expect((await availableStockByProduct(CLIENT, location.id)).available.get(product.id)).toBe(5);
     expect(holds()[0]).toMatchObject({ state: "released", packedBy: record.packedBy });
     await expect(pack()).rejects.toThrow(/active stock reservation/);

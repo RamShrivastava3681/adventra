@@ -85,6 +85,7 @@ const WF_TYPE_LABELS: Record<string, string> = {
   payment: "Payment",
   grn: "GRN",
   dispatch: "Dispatch",
+  marketplace: "Amazon Easy Ship",
 };
 
 const PRIORITY_TONE: Record<string, string> = {
@@ -463,6 +464,8 @@ function TaskRow({
     actionLabel = "Approve";
   else if (stageLower.includes("record") || stageLower.includes("generate")) actionLabel = "Record";
   else if (stageLower.includes("confirm")) actionLabel = "Confirm";
+  // Amazon Easy Ship steps are completed on their own screens: the button only opens them.
+  if (t.workflow_type === "marketplace") actionLabel = "Open";
 
   const target = taskTarget(t);
 

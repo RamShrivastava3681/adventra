@@ -757,6 +757,36 @@ export class AmazonSpApiService {
     });
   }
 
+  // ──────────────────────────────────────────────────────────────────────────
+  // Easy Ship API 2022-03-23 (pickup scheduling; opt-in, India seller only)
+  // ──────────────────────────────────────────────────────────────────────────
+
+  private assertEasyShipScope(clientId: string, marketplaceId: string) {
+    if (!config.amazon.easyShipSchedulingEnabled || clientId !== config.amazon.sharedClientId || marketplaceId !== this.marketplaceId) {
+      throw new Error("Easy Ship scheduling through the API is disabled or the configured seller does not match");
+    }
+  }
+
+  /** listHandoverSlots: pickup slots Amazon offers for a packed Easy Ship order. */
+  async listEasyShipSlots(input: { amazonOrderId: string; marketplaceId: string; weightGrams: number; lengthCm: number; widthCm: number; heightCm: number },
+    clientId: string): Promise<unknown> {
+    this.assertEasyShipScope(clientId, input.marketplaceId);
+    return this.request({ operation: "listHandoverSlots", method: "POST", path: "/easyShip/2022-03-23/timeSlot", clientId,
+      module: "easy-ship", maxRetries: 0, timeoutMs: 20_000,
+      body: { marketplaceId: input.marketplaceId, amazonOrderId: input.amazonOrderId,
+        packageDimensions: { length: input.lengthCm, width: input.widthCm, height: input.heightCm, unit: "cm" },
+        packageWeight: { value: input.weightGrams, unit: "grams" } } });
+  }
+
+  /** createScheduledPackage: schedule the Easy Ship pickup in the chosen slot. Never retried automatically. */
+  async createEasyShipPackage(input: { amazonOrderId: string; marketplaceId: string;
+    slot: { slotId: string; startTime?: string; endTime?: string; handoverMethod?: string } }, clientId: string): Promise<unknown> {
+    this.assertEasyShipScope(clientId, input.marketplaceId);
+    return this.request({ operation: "createScheduledPackage", method: "POST", path: "/easyShip/2022-03-23/package", clientId,
+      module: "easy-ship", maxRetries: 0, timeoutMs: 20_000,
+      body: { amazonOrderId: input.amazonOrderId, marketplaceId: input.marketplaceId, packageDetails: { packageTimeSlot: input.slot } } });
+  }
+
   async getOrders({
     createdAfter,
     lastUpdatedAfter,

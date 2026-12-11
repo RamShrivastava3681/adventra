@@ -257,7 +257,7 @@ app.listen(config.port, async () => {
   // Start the workflow overdue/escalation reminder scheduler (checks every hour)
   startWorkflowReminderScheduler();
 
-  // Start the scheduled Amazon SP-API background sync (every 15 minutes)
+  // Start the scheduled Amazon SP-API background sync (orders every 5 minutes)
   startScheduledSync();
 
   // Recompute forecasts for all clients on startup so snapshots are always fresh

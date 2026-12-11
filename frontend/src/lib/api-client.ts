@@ -50,11 +50,128 @@ export interface MarketplacePickList {
   packedAt: string | null;
   packedBy: string | null;
   lines: { lineNo: number; name: string; sku: string | null; marketplaceSku: string; quantity: number; pickedBy: string | null; pickedAt: string | null }[];
+  /** Amazon Easy Ship order: Amazon collects the parcel, so no courier dispatch is entered. */
+  easyShip?: boolean;
+  workflowStatus?: string | null;
+  packageDetails?: { packages: number; weightGrams: number | null; lengthCm: number | null; widthCm: number | null; heightCm: number | null; completedBy: string } | null;
+  discrepancy?: { recordedAt: string; recordedBy: string;
+    lines: { lineNo: number; sku: string | null; expected: number; picked: number; damaged: number; note: string | null }[] } | null;
 }
 
 export type MarketplacePackingAction =
   | { action: "pick"; reservedAt: string; lineNo: number; quantity: number }
   | { action: "pack"; reservedAt: string };
+
+/** Combined pick & pack: every reserved line confirmed once, plus the package details. */
+export interface PickPackCompletion {
+  reservedAt: string;
+  lines: { lineNo: number; pickedQty: number; damagedQty: number; note?: string | null }[];
+  package: { packages: number; weightGrams: number; lengthCm: number; widthCm: number; heightCm: number; note?: string | null };
+}
+
+export interface InvoicePayment {
+  status: "unpaid" | "partially_paid" | "paid";
+  received: number;
+  outstanding: number;
+  lastPaymentId: string | null;
+  paidAt: string | null;
+}
+
+export interface EasyShipEvent { status: string; at: string; source: string; detail: string | null }
+
+/** One Amazon order in the Easy Ship lifecycle (plan v1.3). */
+export interface EasyShipOrder {
+  id: string;
+  soNumber: string;
+  amazonOrderId: string | null;
+  orderDate: string;
+  status: string;
+  workflowStatus: string | null;
+  nextRequiredAction: string | null;
+  currentOwnerRole: string | null;
+  grandTotal: number;
+  totalQty: number;
+  freight: number;
+  charges: { promotionDiscount: number; shippingCharge: number; shippingDiscount: number; itemTax: number; shippingTax: number } | null;
+  lines: { lineNo: number; sku: string | null; name: string; quantity: number }[];
+  hold: string | null;
+  dispatchHold: boolean;
+  dispatchHoldReason: string | null;
+  pickPack: MarketplacePickList["packageDetails"];
+  discrepancy: MarketplacePickList["discrepancy"];
+  packingSlip: { fileName: string; uploadedAt: string; uploadedBy: string; verification: "pending" | "verified" | "rejected";
+    verifiedAt: string | null; verifiedBy: string | null; note: string | null } | null;
+  invoice: { id: string; number: string; status: "generated" | "finalized" | "cancelled"; generatedAt: string; pdfKey: string | null;
+    dueDate?: string | null; payment?: InvoicePayment | null } | null;
+  invoiceError: string | null;
+  easyShip: { status: string; scheduling: "pending" | "api" | "manual_required" | "manual"; apiError: string | null;
+    slotStart: string | null; slotEnd: string | null; trackingId: string | null; carrier: string | null;
+    scheduledAt: string | null; scheduledBy: string | null; pickupConfirmedAt: string | null; pickupConfirmedBy: string | null;
+    amazonStatus: string | null; events: EasyShipEvent[] } | null;
+  dispatch: { number: string; courier: string; awb: string } | null;
+  cancellation: { reason: string; cancelledAt: string; recordedBy: string; stage: string; reversal: "not_required" | "pending" | "verified";
+    reversalBy: string | null; reversalAt: string | null; creditNoteId: string | null } | null;
+  cancelRequest: { reason: string | null; detectedAt: string } | null;
+  /** Amazon's payment against the WhizUnik invoice, recorded in Bulk Payments under Amazon India. */
+  payment: InvoicePayment | null;
+  paid: boolean;
+  stageHours: number;
+  delayed: boolean;
+  updatedAt: string;
+}
+
+export interface EasyShipOverview {
+  totalOrders: number;
+  openOrders: number;
+  byStage: { stage: string; count: number }[];
+  delayed: { id: string; soNumber: string; amazonOrderId: string | null; workflowStatus: string | null; stageHours: number;
+    owner: string | null; nextRequiredAction: string | null }[];
+  cancellations: number;
+  cancelReversalsPending: number;
+  cancelRequests: number;
+  deliveryExceptions: number;
+  awaitingPayment: number;
+}
+
+export interface MarketplaceInvoiceRow {
+  id: string; invoiceNumber: string; issueDate: string; status: string; party: string; amazonOrderId: string;
+  salesOrderId: string; soNumber: string; taxableValue: number; gstTotal: number; freight: number; grandTotal: number;
+  verification: "pending" | "finalized" | "cancelled"; finalizedBy: string | null; finalizedAt: string | null;
+  tally: "not_ready" | "ready" | "exported"; hasPdf: boolean;
+  debtorId: string; dueDate: string; paymentTerms: string | null;
+  paymentStatus: "unpaid" | "partially_paid" | "paid"; amountReceived: number; outstanding: number;
+  paymentRefs: { paymentId: string; date: string; amount: number; reference: string | null }[];
+}
+
+/** Party ledger of a customer (Bulk Payments): invoices, receipts and credit notes with the running balance. */
+export interface PartyLedger {
+  debtorId: string;
+  entries: { date: string; type: "invoice" | "payment" | "receipt" | "credit_note"; reference: string; detail: string;
+    debit: number; credit: number; balance: number; documentId: string; allocations?: { invoiceNumber: string; amount: number }[] }[];
+  totals: { invoiced: number; received: number; creditNotes: number; balance: number; outstandingOnInvoices: number;
+    overdueInvoices: number; unappliedPayments: number };
+  outstanding: { id: string; invoiceNumber: string; dueDate: string | null; status: string; outstanding: number }[];
+}
+
+export interface ReturnRequestLine {
+  lineNo: number; sku: string | null; marketplaceSku: string; name: string; quantity: number;
+  acceptedQty: number; damagedQty: number; rejectedQty: number; condition: string | null; note: string | null;
+}
+
+export interface ReturnRequest {
+  id: string; returnNumber: string; source: string; amazonReturnId: string | null; amazonOrderId: string; salesOrderId: string;
+  soNumber: string; invoiceNumber: string | null; status: string; reason: string | null; trackingId: string | null; carrier: string | null;
+  locationName: string; lines: ReturnRequestLine[]; receivedAt: string | null; receivedBy: string | null;
+  inspectedAt: string | null; inspectedBy: string | null; creditNoteId: string | null; creditNoteNumber: string | null;
+  creditNoteAmount: number | null; creditNoteSkipped: string | null; completedAt: string | null;
+  history: { status: string; at: string; by: string; note: string | null }[]; createdAt: string;
+}
+
+export interface SharedInventory {
+  products: { productId: string; sku: string | null; name: string; available: number; reserved: number; damaged: number; returned: number }[];
+  channelQueue: { event: string; sku: string | null; quantity: number; availableDelta: number; sourceNumber: string | null;
+    targetChannels: string[]; status: string; createdAt: string }[];
+}
 
 async function request<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   const isFormData = typeof FormData !== "undefined" && options.body instanceof FormData;
@@ -711,6 +828,52 @@ const api = {
     },
   },
 
+  // Amazon Easy Ship lifecycle (plan v1.3): combined pick & pack, packing slip, WhizUnik invoices,
+  // pickup, tracking, returns, cancellations, settlement tracking and shared inventory.
+  easyShip: {
+    /** The order pipeline and the management view, from one read. */
+    board: () => api.get<{ orders: EasyShipOrder[]; overview: EasyShipOverview }>("/amazon/easy-ship/board").then(camelizeResponse),
+    inventory: () => api.get<SharedInventory>("/amazon/easy-ship/inventory").then(camelizeResponse),
+    completePickPack: (id: string, data: PickPackCompletion) =>
+      api.post<{ list: MarketplacePickList; changed: boolean; discrepancy: boolean; workflowStatus: string | null }>(
+        `/goods-sales-orders/${encodeURIComponent(id)}/marketplace-pick-pack`, data).then(camelizeResponse),
+    uploadPackingSlip: (id: string, file: File) => {
+      const form = new FormData();
+      form.append("file", file);
+      return api.post<EasyShipOrder>(`/goods-sales-orders/${encodeURIComponent(id)}/packing-slip`, form).then(camelizeResponse);
+    },
+    packingSlipUrl: (id: string) => api.get<{ url: string; fileName: string }>(`/goods-sales-orders/${encodeURIComponent(id)}/packing-slip`).then(camelizeResponse),
+    verifyPackingSlip: (id: string, decision: "verified" | "rejected", note?: string) =>
+      api.post<EasyShipOrder>(`/goods-sales-orders/${encodeURIComponent(id)}/packing-slip/verify`, { decision, note }).then(camelizeResponse),
+    generateInvoice: (id: string) =>
+      api.post<EasyShipOrder>(`/goods-sales-orders/${encodeURIComponent(id)}/marketplace-invoice/generate`, {}).then(camelizeResponse),
+    invoices: () => api.get<MarketplaceInvoiceRow[]>("/marketplace-invoices").then(camelizeResponse),
+    invoicePdfUrl: (invoiceId: string) => api.get<{ url: string; fileName: string }>(`/marketplace-invoices/${encodeURIComponent(invoiceId)}/pdf`).then(camelizeResponse),
+    finalizeInvoice: (invoiceId: string) => api.post<any>(`/marketplace-invoices/${encodeURIComponent(invoiceId)}/finalize`, {}),
+    creditNotes: () => api.get<any[]>("/marketplace-credit-notes").then(camelizeResponse),
+    reviewCreditNote: (noteId: string) => api.post<any>(`/marketplace-credit-notes/${encodeURIComponent(noteId)}/review`, {}),
+    schedulePickup: (id: string) => api.post<EasyShipOrder>(`/goods-sales-orders/${encodeURIComponent(id)}/easy-ship/schedule`, {}).then(camelizeResponse),
+    recordManualPickup: (id: string, data: { slotStart: string; slotEnd?: string | null; trackingId: string; carrier?: string; note?: string }) =>
+      api.post<EasyShipOrder>(`/goods-sales-orders/${encodeURIComponent(id)}/easy-ship/manual-pickup`, data).then(camelizeResponse),
+    confirmPickup: (id: string, trackingId?: string) =>
+      api.post<EasyShipOrder>(`/goods-sales-orders/${encodeURIComponent(id)}/easy-ship/confirm-pickup`, { trackingId: trackingId || null }).then(camelizeResponse),
+    cancellationReason: (id: string, reason: string) =>
+      api.post<EasyShipOrder>(`/goods-sales-orders/${encodeURIComponent(id)}/cancellation/reason`, { reason }).then(camelizeResponse),
+    cancellationReversal: (id: string, data: { lines: { lineNo: number; damagedQty: number }[]; note?: string }) =>
+      api.post<EasyShipOrder>(`/goods-sales-orders/${encodeURIComponent(id)}/cancellation/reversal`, data).then(camelizeResponse),
+    releaseCancelRequest: (id: string, note?: string) =>
+      api.post<EasyShipOrder>(`/goods-sales-orders/${encodeURIComponent(id)}/cancellation/release-request`, { note }).then(camelizeResponse),
+    returns: () => api.get<ReturnRequest[]>("/amazon/return-requests").then(camelizeResponse),
+    syncReturns: () => api.post<{ enabled: boolean; seen: number; created: number; refreshed: number; skipped: number; errors: string[] }>(
+      "/amazon/return-requests/sync", {}).then(camelizeResponse),
+    returnInTransit: (id: string, data: { trackingId?: string; carrier?: string; note?: string }) =>
+      api.post<ReturnRequest>(`/amazon/return-requests/${encodeURIComponent(id)}/in-transit`, data).then(camelizeResponse),
+    receiveReturn: (id: string, note?: string) =>
+      api.post<ReturnRequest>(`/amazon/return-requests/${encodeURIComponent(id)}/receive`, { note }).then(camelizeResponse),
+    inspectReturn: (id: string, data: { lines: { lineNo: number; acceptedQty: number; damagedQty: number; rejectedQty: number; condition?: string }[]; note?: string }) =>
+      api.post<ReturnRequest>(`/amazon/return-requests/${encodeURIComponent(id)}/inspect`, data).then(camelizeResponse),
+  },
+
   // Amazon marketplace integration (orders, SKU mappings, invoices,
   // shipments, returns, refunds, settlements and exception handling)
   amazonOrders: {
@@ -1249,6 +1412,8 @@ const api = {
   // Supplier/customer payment batches, used by the Treasury payment tabs.
   bulkPayments: {
     history: () => api.get<any>("/bulk-payments/history"),
+    /** Party ledger of a customer: invoices, receipts and credit notes with payment-to-invoice references. */
+    ledger: (debtorId: string) => api.get<PartyLedger>(`/bulk-payments/ledger/${encodeURIComponent(debtorId)}`).then(camelizeResponse),
   },
 
   // Balance Sheet

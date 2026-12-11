@@ -109,6 +109,7 @@ import {
 import { cn } from "@/lib/utils";
 import api from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
+import { EasyShipTab } from "@/components/amazon-easy-ship";
 import { format, subDays, startOfDay, endOfDay, isWithinInterval, parseISO } from "date-fns";
 
 export const Route = createFileRoute("/app/amazon-dashboard")({
@@ -297,6 +298,8 @@ interface AmazonInvoice {
   reportType?: string | null;
   isB2B?: boolean;
   notes?: string | null;
+  /** Invoice document, when Amazon provides one (its reports carry the invoice data, not the PDF). */
+  attachmentUrl?: string | null;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -463,6 +466,11 @@ function KpiSkeleton() {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export function AmazonDashboardPage() {
+  // The Action Centre links marketplace tasks to ?tab=easy-ship&order=<sales order id>.
+  const deepLink = useMemo(() => {
+    const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
+    return { tab: params.get("tab") === "easy-ship" ? "easy-ship" : "overview", order: params.get("order") };
+  }, []);
   const { user } = useAuth();
   const clientId = user?.id || "";
   const queryClient = useQueryClient();
@@ -1116,7 +1124,7 @@ export function AmazonDashboardPage() {
             </div>
           </div>
         ) : (
-          <Tabs defaultValue="overview" className="border-none">
+          <Tabs defaultValue={deepLink.tab} className="border-none">
             <TabsList className="inline-flex h-auto flex-wrap gap-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-1 mb-6 shadow-2xs">
               <TabsTrigger
                 value="overview"
@@ -1129,6 +1137,12 @@ export function AmazonDashboardPage() {
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors data-[state=active]:bg-slate-100 dark:data-[state=active]:bg-slate-800 data-[state=active]:font-semibold data-[state=active]:text-slate-900 dark:data-[state=active]:text-slate-100"
               >
                 <ShoppingBag className="w-3.5 h-3.5" /> Orders
+              </TabsTrigger>
+              <TabsTrigger
+                value="easy-ship"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors data-[state=active]:bg-slate-100 dark:data-[state=active]:bg-slate-800 data-[state=active]:font-semibold data-[state=active]:text-slate-900 dark:data-[state=active]:text-slate-100"
+              >
+                <Package className="w-3.5 h-3.5" /> Easy Ship
               </TabsTrigger>
               <TabsTrigger
                 value="inventory"
@@ -1480,6 +1494,11 @@ export function AmazonDashboardPage() {
                 loading={returnsQuery.isLoading}
                 onViewReturn={setOpenReturn}
               />
+            </TabsContent>
+
+            {/* ── Easy Ship Tab: order lifecycle, returns, finance, shared inventory ── */}
+            <TabsContent value="easy-ship" className="border-none p-0">
+              <EasyShipTab initialOrderId={deepLink.order} />
             </TabsContent>
 
             {/* ── Invoices Tab ── */}
@@ -2754,6 +2773,15 @@ function InvoicesSection({
 }) {
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<string>("all");
+  // WhizUnik's own invoice (IN- series) for the same Amazon Order ID. The two stay separate records.
+  const whizunikInvoices = useQuery({ queryKey: ["easy-ship-invoices"], queryFn: api.easyShip.invoices, retry: false });
+  const whizunikByOrder = useMemo(() => {
+    const byOrder = new Map<string, string>();
+    for (const inv of whizunikInvoices.data ?? []) {
+      if (inv.verification !== "cancelled") byOrder.set(inv.amazonOrderId, inv.invoiceNumber);
+    }
+    return byOrder;
+  }, [whizunikInvoices.data]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -2892,12 +2920,15 @@ function InvoicesSection({
                 <th className="p-3 text-left text-slate-500 font-medium">Invoice #</th>
                 <th className="p-3 text-left text-slate-500 font-medium">Date</th>
                 <th className="p-3 text-left text-slate-500 font-medium">Amazon Order ID</th>
+                <th className="p-3 text-left text-slate-500 font-medium">Customer / order ref</th>
                 <th className="p-3 text-left text-slate-500 font-medium">Type</th>
                 <th className="p-3 text-left text-slate-500 font-medium">SKU</th>
                 <th className="p-3 text-right text-slate-500 font-medium">Taxable</th>
                 <th className="p-3 text-right text-slate-500 font-medium">GST / Tax</th>
                 <th className="p-3 text-right text-slate-500 font-medium">Total</th>
-                <th className="p-3 text-left text-slate-500 font-medium">Status</th>
+                <th className="p-3 text-left text-slate-500 font-medium">Document</th>
+                <th className="p-3 text-left text-slate-500 font-medium">WhizUnik invoice</th>
+                <th className="p-3 text-left text-slate-500 font-medium">Sync status</th>
                 <th className="p-3 text-right text-slate-500 font-medium">Actions</th>
               </tr>
             </thead>
@@ -2913,6 +2944,12 @@ function InvoicesSection({
                   </td>
                   <td className="p-3 text-sm text-slate-500">{inv.invoiceIssueDate || "—"}</td>
                   <td className="p-3 font-mono text-sm">{inv.amazonOrderId}</td>
+                  <td className="p-3 text-xs text-slate-600 dark:text-slate-300">
+                    <div>{inv.buyerGstin ? `GSTIN ${inv.buyerGstin}` : "Amazon customer (B2C)"}</div>
+                    <div className="text-slate-500">
+                      {[inv.placeOfSupply, inv.shipmentId ? `Shipment ${inv.shipmentId}` : null].filter(Boolean).join(" · ") || "—"}
+                    </div>
+                  </td>
                   <td className="p-3 text-sm">
                     <span>{inv.transactionType || "Shipment"}</span>
                     {inv.isB2B && (
@@ -2933,12 +2970,35 @@ function InvoicesSection({
                   <td className="p-3 text-right text-sm font-semibold font-mono">
                     {inv.currency || "INR"} {(inv.grandTotal ?? inv.amount ?? 0).toFixed(2)}
                   </td>
+                  <td className="p-3 text-xs">
+                    {inv.attachmentUrl ? (
+                      <a
+                        href={inv.attachmentUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-primary underline"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        Download
+                      </a>
+                    ) : (
+                      <span className="text-slate-500" title="Amazon's invoice reports carry the invoice data, not the PDF. Open the row for the details; the PDF is in Seller Central.">
+                        Details only
+                      </span>
+                    )}
+                  </td>
+                  <td className="p-3 font-mono text-xs">
+                    {whizunikByOrder.get(inv.amazonOrderId) ?? <span className="font-sans text-slate-500">—</span>}
+                  </td>
                   <td className="p-3 text-sm">
                     <span
                       className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${statusColor(inv.status)}`}
                     >
                       {inv.status}
                     </span>
+                    {inv.updatedAt && (
+                      <div className="mt-0.5 text-[10px] text-slate-500">Synced {format(parseISO(inv.updatedAt), "dd MMM HH:mm")}</div>
+                    )}
                   </td>
                   <td className="p-3 text-right">
                     <Button

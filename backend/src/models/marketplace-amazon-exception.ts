@@ -19,7 +19,12 @@ export type ExceptionReason =
   | "APIFailure"
   | "DuplicateOrder"
   | "DuplicateReturn"
-  | "MissingTrackingNumber";
+  | "MissingTrackingNumber"
+  | "PickPackDiscrepancy"
+  | "PickupSchedulingFailure"
+  | "DeliveryException"
+  | "ReturnException"
+  | "CancellationReview";
 
 export interface MarketplaceAmazonException {
   pk: string;

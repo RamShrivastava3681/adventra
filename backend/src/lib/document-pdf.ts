@@ -1482,6 +1482,13 @@ export interface TallySOSeller {
   stateName: string;
   stateCode: string;
   email: string;
+  /** Seller PAN, printed on marketplace (IN- series) invoices. */
+  pan?: string;
+}
+
+/** The PAN is the 3rd to 12th character of a GSTIN (state code + PAN + entity + Z + check digit). */
+export function panFromGstin(gstin: string | null | undefined): string {
+  return /^\d{2}([A-Z]{5}\d{4}[A-Z])[A-Z\d]Z[A-Z\d]$/.exec(String(gstin ?? "").trim().toUpperCase())?.[1] ?? "";
 }
 
 export interface TallySOBank {
@@ -2225,11 +2232,28 @@ export function invoiceToTallyData(
   const sg = (camel: string, snake: string) =>
     (opts?.so?.[camel] ?? opts?.so?.[snake] ?? null) as any;
 
+  // A marketplace (IN- series) invoice is priced GST-inclusive by Amazon: its print shows the taxable
+  // value and the GST contained in each line, so the rows add up to the invoice total.
+  const marketplace = Boolean(inv.marketplace);
   const rawLines: any[] = inv.lines ?? inv.lineItems ?? [];
   const lines: TallyInvoiceLine[] = rawLines.map((l: any, i: number) => {
     const quantity = Number(l.quantity ?? l.qty ?? 0) || 0;
     const unitPrice = Number(l.unitPrice ?? l.unit_price ?? 0) || 0;
     const gstRate = Number(l.gstRate ?? l.gst_rate ?? 0) || 0;
+    if (marketplace) {
+      const inclusive = r2(Number(l.lineTotal ?? l.line_total ?? quantity * unitPrice) || 0);
+      const taxable = r2(inclusive / (1 + gstRate / 100));
+      return {
+        sno: i + 1,
+        description: l.name ?? l.description ?? "Item",
+        hsn: l.hsnCode ?? l.hsn_code ?? "",
+        quantity,
+        unit: l.unit ?? "unit",
+        rateInclTax: quantity ? r2(inclusive / quantity) : 0,
+        rate: quantity ? r2(taxable / quantity) : 0,
+        amount: taxable,
+      };
+    }
     const rateInclTax =
       l.rateInclTax ?? l.rate_incl_tax ?? r2(unitPrice * (1 + gstRate / 100));
     return {
@@ -2253,8 +2277,12 @@ export function invoiceToTallyData(
   const buyerStateCode = String(
     g("buyerStateCode", "buyer_state_code") ?? dg("stateCode", "state_code") ?? "",
   ).trim();
+  // For a marketplace invoice the place of supply is the delivery state, not the state of the billed party.
+  const supplyStateCode = marketplace
+    ? String(g("consigneeStateCode", "consignee_state_code") ?? "").trim() || buyerStateCode
+    : buyerStateCode;
   const intraState =
-    !!sellerStateCode && !!buyerStateCode && sellerStateCode === buyerStateCode;
+    !!sellerStateCode && !!supplyStateCode && sellerStateCode === supplyStateCode;
   const byRate = new Map<number, number>();
   const hsnGroups = new Map<string, { hsn: string; rate: number; taxable: number }>();
   rawLines.forEach((raw: any, i: number) => {
@@ -2278,6 +2306,8 @@ export function invoiceToTallyData(
   }
   const taxTotal = r2(taxRows.reduce((s, t) => s + t.amount, 0));
   const roundOff = r2(grandTotal - subtotal - freight - taxTotal);
+  // Shipping charged on the Amazon order, shown so the rows add up to the total.
+  if (marketplace && freight > 0) taxRows.push({ label: "Shipping Charges", rate: 0, amount: freight });
   const hsnRows: TallyInvoiceHsnRow[] = [...hsnGroups.values()].map((h) => {
     const amount = r2((h.taxable * h.rate) / 100);
     return { hsn: h.hsn, taxable: h.taxable, rate: h.rate, amount, total: amount };
@@ -2343,6 +2373,8 @@ export function invoiceToTallyData(
       stateName: s.stateName || "",
       stateCode: s.stateCode || "",
       email: s.email || "",
+      // Marketplace invoices carry the seller's PAN next to the GSTIN (plan v1.3 §7).
+      ...(inv.marketplace ? { pan: s.pan || panFromGstin(s.gstin) } : {}),
     },
     consignee: tallyParty({
       name: consigneeName,
@@ -2508,6 +2540,7 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData): Promise<Buffer> {
       leftRow(sel.name, { font: FB, size: 8.5, h: 13 });
       if (sel.address) leftRow(sel.address, { h: Math.max(22, Math.ceil(wrapH(sel.address, LW, 7.5) + 5)) });
       leftRow(`GSTIN/UIN: ${sel.gstin}`);
+      if (sel.pan) leftRow(`PAN/IT No : ${sel.pan}`);
       leftRow(`State Name : ${sel.stateName}, Code : ${sel.stateCode}`);
       if (sel.email) leftRow(`E-Mail : ${sel.email}`);
       leftRow("Consignee (Ship to)", { font: FB, size: 7.5, h: 12 });

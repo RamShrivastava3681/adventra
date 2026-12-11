@@ -30,6 +30,8 @@ import * as FlipkartOrder from "../models/marketplace-flipkart-order.js";
 import * as Myntra from "../models/marketplace-myntra.js";
 import * as Product from "../models/product.js";
 import { applyAmazonTerminalState } from "./marketplace-warehouse.service.js";
+import { applyEasyShipStatus, flagCancellationRequest, handleAmazonCancellation } from "./amazon-easy-ship.service.js";
+import { syncOrderTasks } from "./marketplace-action-center.js";
 
 export type MarketplaceChannel = "Amazon" | "Flipkart" | "Myntra";
 export type ChannelOrderState = "open" | "shipped" | "cancelled";
@@ -40,10 +42,22 @@ export interface ChannelOrderLine {
   quantity: number;
   /** Price per unit as charged by the marketplace (GST included). */
   unitPrice: number;
+  /** Promotion discount on the whole line, as reported by the marketplace. */
+  discount?: number;
+  /** Shipping charged to the buyer for this line, and any shipping discount. */
+  shipping?: number;
+  shippingDiscount?: number;
+  /** Item and shipping tax amounts reported by the marketplace (already inside the prices). */
+  tax?: number;
+  shippingTax?: number;
 }
 
 export interface ChannelOrder {
   itemsSyncedAt?: string | null;
+  /** Amazon EasyShipShipmentStatus, when the order is an Easy Ship order. */
+  easyShipStatus?: string | null;
+  /** The buyer asked Amazon to cancel an order that is still open. */
+  cancelRequest?: { reason: string | null } | null;
   channel: MarketplaceChannel;
   externalOrderId: string;
   orderDate: string | null;
@@ -72,6 +86,8 @@ const SO_PREFIX: Record<MarketplaceChannel, string> = { Amazon: "AMZ", Flipkart:
 
 interface SalesOrderRef {
   itemsSyncedAt?: string | null;
+  easyShipStatus?: string | null;
+  cancelRequested?: boolean;
   pk: string;
   sk: string;
   entityType: "MarketplaceSalesOrderRef";
@@ -109,14 +125,28 @@ export function soStatusFor(state: ChannelOrderState): GoodsSO.GoodsSalesOrderSt
 
 export function linesHash(order: Pick<ChannelOrder, "lines">): string {
   const canonical = order.lines
-    .map((l) => `${l.sku}|${l.quantity}|${Math.round(l.unitPrice * 100)}`)
+    .map((l) => {
+      const charges = [l.discount, l.shipping, l.shippingDiscount].map((n) => Math.round((Number(n) || 0) * 100));
+      // Orders without discounts or shipping keep their earlier hash.
+      return `${l.sku}|${l.quantity}|${Math.round(l.unitPrice * 100)}${charges.some(Boolean) ? `|${charges.join("|")}` : ""}`;
+    })
     .sort()
     .join(";");
   return createHash("sha256").update(canonical).digest("hex").slice(0, 16);
 }
 
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** Order-level charges reported by the marketplace; freight is shipping net of its discount. */
+export function orderCharges(lines: ChannelOrderLine[]) {
+  const sum = (pick: (l: ChannelOrderLine) => number | undefined) => round2(lines.reduce((s, l) => s + (Number(pick(l)) || 0), 0));
+  const charges = { promotionDiscount: sum((l) => l.discount), shippingCharge: sum((l) => l.shipping),
+    shippingDiscount: sum((l) => l.shippingDiscount), itemTax: sum((l) => l.tax), shippingTax: sum((l) => l.shippingTax) };
+  return { charges, freight: Math.max(0, round2(charges.shippingCharge - charges.shippingDiscount)) };
+}
+
 export interface ProductIndex {
-  bySku: Map<string, { id: string; sku: string | null; name: string; unit: string; hsnCode: string | null; mrp: number | null; color: string | null; size: string | null; model: string | null }>;
+  bySku: Map<string, { id: string; sku: string | null; name: string; unit: string; hsnCode: string | null; gstRate?: number | null; mrp: number | null; color: string | null; size: string | null; model: string | null }>;
   /** Marketplace SKU → WhizUnik SKU (Amazon SKU mappings). */
   mapped: Map<string, string>;
 }
@@ -132,6 +162,9 @@ export function buildSoLines(order: ChannelOrder, products: ProductIndex): Goods
   return order.lines.map((l) => {
     const p = resolveProduct(order.channel, l.sku, products);
     const qty = Math.max(0, Number(l.quantity) || 0);
+    const unitPrice = Math.round((Number(l.unitPrice) || 0) * 100) / 100;
+    const gross = qty * unitPrice;
+    const discount = Math.min(gross, Math.max(0, Number(l.discount) || 0));
     return {
       marketplaceSku: l.sku,
       productId: p?.id ?? "",
@@ -140,11 +173,12 @@ export function buildSoLines(order: ChannelOrder, products: ProductIndex): Goods
       unit: p?.unit ?? "piece",
       orderedQty: qty,
       dispatchedQty: shipped ? qty : 0,
-      unitPrice: Math.round((Number(l.unitPrice) || 0) * 100) / 100,
-      discountPct: null,
-      // Marketplace prices already include GST; leave the rate empty so the
-      // order total equals what the marketplace charged.
-      gstRate: null,
+      unitPrice,
+      // The marketplace reports the promotion discount as an amount on the line.
+      discountPct: discount > 0 && gross > 0 ? (discount / gross) * 100 : null,
+      // Marketplace prices already include GST. The catalogue rate only splits the
+      // tax out of that price, so the order total stays what the marketplace charged.
+      gstRate: p?.gstRate ?? null,
       color: p?.color ?? null,
       size: p?.size ?? null,
       productCode: p?.model ?? p?.sku ?? l.sku,
@@ -238,6 +272,30 @@ export async function syncChannelOrders(
     const usableLines = order.lines.filter((l) => l.sku && Number(l.quantity) > 0);
     const hash = linesHash({ lines: usableLines });
     const ref = refs.get(id);
+    const money = channel === "Amazon" ? orderCharges(usableLines) : null;
+
+    // Easy Ship shipment tracking follows Amazon's own shipment status. It runs before the
+    // order-status handling so a pickup reported by Amazon is never mistaken for a stock-out.
+    if (channel === "Amazon" && ref?.salesOrderId && order.easyShipStatus && ref.easyShipStatus !== order.easyShipStatus) {
+      try {
+        await applyEasyShipStatus(ref.salesOrderId, order.easyShipStatus, clientId);
+        await db.updateItem(refPk(channel), id, { easyShipStatus: order.easyShipStatus });
+        ref.easyShipStatus = order.easyShipStatus;
+      } catch (err: any) {
+        if (result.errors.length < 20) result.errors.push(`${channel} ${id} tracking: ${err?.message || err}`);
+      }
+    }
+
+    // A buyer's cancellation request on an open order holds dispatch until Ecommerce decides.
+    if (channel === "Amazon" && ref?.salesOrderId && order.state === "open" && order.cancelRequest && !ref.cancelRequested) {
+      try {
+        await flagCancellationRequest(ref.salesOrderId, clientId, order.cancelRequest.reason);
+        await db.updateItem(refPk(channel), id, { cancelRequested: true });
+        ref.cancelRequested = true;
+      } catch (err: any) {
+        if (result.errors.length < 20) result.errors.push(`${channel} ${id} cancellation request: ${err?.message || err}`);
+      }
+    }
 
     try {
       if (!ref || !ref.salesOrderId) {
@@ -287,9 +345,12 @@ export async function syncChannelOrders(
             buyerOrderNo: id,
             referenceNo: `${channel}${order.fulfilment ? ` · ${order.fulfilment}` : ""}`,
             paymentTerms: `Collected by ${channel}; paid in the marketplace settlement`,
-            notes: `${channel} order ${id}. Prices include GST as charged by ${channel}; the tax invoice is issued by ${channel}.`,
+            notes: channel === "Amazon"
+              ? `Amazon order ${id}. Prices include GST as charged by Amazon; WhizUnik issues the invoice (IN- series) on Amazon India.`
+              : `${channel} order ${id}. Prices include GST as charged by ${channel}; the tax invoice is issued by ${channel}.`,
             channel,
             externalOrderId: id,
+            ...(money ? { freight: money.freight, marketplaceCharges: money.charges } : {}),
             ...fields,
           });
         } catch (err) {
@@ -311,6 +372,8 @@ export async function syncChannelOrders(
         if (order.itemsSyncedAt) Object.assign(links, { itemsSyncedAt: order.itemsSyncedAt });
         await db.updateItem(refPk(channel), id, { salesOrderId: so.id, state: order.state, contentHash: hash, updatedAt: now(), ...links });
         refs.set(id, { ...(ref as SalesOrderRef), externalOrderId: id, salesOrderId: so.id, state: order.state, contentHash: hash, ...links } as SalesOrderRef);
+        // A new open order enters the warehouse approval queue of the Action Centre.
+        if (channel === "Amazon" && order.state === "open") await syncOrderTasks(so, null, { created: true });
         result.created += 1;
         continue;
       }
@@ -331,7 +394,12 @@ export async function syncChannelOrders(
           const { changed, links } = await refreshAmazonLinks(so, index);
           await db.updateItem(refPk(channel), id, { skuLinks: links, updatedAt: now() });
           ref.skuLinks = links;
-          if (changed) { result.updated += 1; continue; }
+          if (changed) {
+            const refreshed = await GoodsSO.get(ref.salesOrderId);
+            if (refreshed) await syncOrderTasks(refreshed);
+            result.updated += 1;
+            continue;
+          }
         }
         result.unchanged += 1;
         continue;
@@ -357,19 +425,26 @@ export async function syncChannelOrders(
       const untouched = ["draft", "warehouse_pending"].includes(so.status);
       if (linesChanged && (untouched || stateChanged)) {
         patch.lines = fields.lines;
+        if (money && untouched) Object.assign(patch, { freight: money.freight, marketplaceCharges: money.charges });
         if (channel === "Amazon" && order.state === "open") Object.assign(patch, warehouseHandoff(fields.lines));
       } else if (stateChanged && order.state === "shipped") {
         patch.lines = so.lines.map((l) => ({ ...l, dispatchedQty: l.orderedQty }));
       }
-      if (channel === "Amazon" && stateChanged && order.state !== "open") {
+      if (channel === "Amazon" && stateChanged && order.state === "cancelled") {
+        // Cancellation: reservation release or warehouse reversal, invoice reversal, or the return process after dispatch.
+        await handleAmazonCancellation(so.id, clientId, linesChanged ? fields.lines : undefined,
+          order.cancelRequest ? `Buyer requested cancellation${order.cancelRequest.reason ? `: ${order.cancelRequest.reason}` : ""}` : null);
+      } else if (channel === "Amazon" && stateChanged && order.state !== "open") {
         await applyAmazonTerminalState(so.id, order.state, clientId, linesChanged ? fields.lines : undefined);
       } else if (channel === "Amazon" && Object.keys(patch).length) {
         if (so.marketplaceHold) throw new Error("A held or released order cannot be reopened by a sync");
         const lines = patch.lines ? GoodsSO.computeLineTotals(patch.lines) : so.lines;
-        const saved = await db.transactReplacements([{ item: { ...so, ...patch, lines,
-          ...GoodsSO.computeTotals(lines, so.freight), manualStatus: patch.status ?? so.manualStatus, updatedAt: now() },
-          expected: { status: so.status, updatedAt: so.updatedAt } }]);
+        const next: GoodsSO.GoodsSalesOrder = { ...so, ...patch, lines,
+          ...GoodsSO.computeTotals(lines, patch.freight ?? so.freight),
+          manualStatus: (patch.status ?? so.manualStatus) as GoodsSO.GoodsSalesOrder["manualStatus"], updatedAt: now() };
+        const saved = await db.transactReplacements([{ item: next, expected: { status: so.status, updatedAt: so.updatedAt } }]);
         if (!saved) throw new Error("Order changed during sync; retry");
+        await syncOrderTasks(next);
       } else if (Object.keys(patch).length) await GoodsSO.update(ref.salesOrderId, patch);
       await db.updateItem(refPk(channel), id, {
         state: order.state,
@@ -401,6 +476,7 @@ export async function loadProductIndex(clientId: string): Promise<ProductIndex> 
       name: p.name,
       unit: p.unitOfMeasure || "piece",
       hsnCode: p.hsnCode ?? null,
+      gstRate: p.gstRate ?? null,
       mrp: p.mrp ?? null,
       color: p.color ?? null,
       size: p.size ?? null,
@@ -440,6 +516,8 @@ export async function amazonChannelOrders(clientId: string): Promise<ChannelOrde
     out.push({
       channel: "Amazon",
       itemsSyncedAt: o.itemsSyncedAt ?? null,
+      easyShipStatus: o.easyShipStatus ?? null,
+      cancelRequest: o.cancelRequest ?? null,
       externalOrderId: o.amazonOrderId,
       orderDate: o.orderDate ?? null,
       state: amazonState(o.amazonOrderStatus),
@@ -474,7 +552,9 @@ export async function amazonOrderLines(amazonOrderId: string): Promise<ChannelOr
     const qty = Number(i.quantity) || 0;
     if (!sku || qty <= 0) continue;
     const key = keyed.length ? String(i.orderItemId) : sku;
-    bySku.set(key, { sku, name: i.productName || sku, quantity: qty, unitPrice: Number(i.unitPrice) || 0 });
+    bySku.set(key, { sku, name: i.productName || sku, quantity: qty, unitPrice: Number(i.unitPrice) || 0,
+      discount: Number(i.promotionDiscount) || 0, shipping: Number(i.shippingPrice) || 0,
+      shippingDiscount: Number(i.shippingDiscount) || 0, tax: Number(i.productTax) || 0, shippingTax: Number(i.shippingTax) || 0 });
   }
   return [...bySku.values()];
 }

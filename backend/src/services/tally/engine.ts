@@ -214,9 +214,19 @@ async function selectedInvoiceRows(
   ids: Set<string> | null,
   request: TallyRequestContext,
 ): Promise<any[]> {
-  if (!ids) return request.invoices();
+  if (!ids) return (await request.invoices()).filter(readyForTally);
   const rows = await Promise.all([...ids].map((id) => Invoice.get(id)));
-  return rows.filter((row): row is any => !!row);
+  return rows.filter((row): row is any => !!row && readyForTally(row));
+}
+
+/** A marketplace (IN- series) invoice is posted to Tally only after Finance has finalized it. */
+function readyForTally(invoice: any): boolean {
+  return !invoice?.marketplace || invoice.marketplace.verification === "finalized";
+}
+
+/** An automatic marketplace Credit Note is posted to Tally only after Finance has reviewed it. */
+function noteReadyForTally(note: any): boolean {
+  return note?.source !== "marketplace_easy_ship" || note.status === "approved";
 }
 
 async function selectedPurchaseInvoiceRows(
@@ -800,6 +810,7 @@ export async function listSelectable(
       debtorById.set(d.id, d);
     }
     for (const i of rows as any[]) {
+      if (!readyForTally(i)) continue;
       const debtor = debtorById.get(i.debtorId);
       const customerName = debtor?.name || i.customerName || i.customer_name || null;
       const missing: string[] = [];
@@ -930,6 +941,7 @@ export async function listSelectable(
     for (const v of vendors as any[]) supplierById.set(v.id, { ...v, companyName: v.companyName || v.name });
     for (const n of rows as any[]) {
       if (String(n.kind || "").trim().toLowerCase() !== want) continue;
+      if (!noteReadyForTally(n)) continue;
       let party = n.counterparty || null;
       if (want === "credit") {
         const invRef = n.invoiceId || n.sourceInvoiceId || n.appliedInvoiceId || n.marketplaceLinks?.invoiceRecordId || null;

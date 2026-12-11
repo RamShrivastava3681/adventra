@@ -11,6 +11,7 @@ import * as Debtor from "../models/debtor.js";
 import * as Vendor from "../models/vendor.js";
 import * as Supplier from "../models/supplier.js";
 import * as BulkPayment from "../models/bulk-payment.js";
+import { BulkPaymentError, partyLedger, processCustomerPayment, reverseBulkPayment } from "../services/bulk-payment.service.js";
 
 const router = Router();
 
@@ -42,8 +43,6 @@ function fmtINR(n: number): string {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(Number(n) || 0);
 }
 
-// Sales (AR) invoices that bulk payments may touch — mirrors the funding queue.
-const AR_ELIGIBLE = new Set(["approved", "funded", "advanced", "overdue", "partially_paid"]);
 // Purchase (AP) invoices that bulk payments may touch — mirrors the funding queue.
 const AP_ELIGIBLE = new Set(["approved_for_payment", "partially_paid", "approved", "funded", "advanced", "overdue"]);
 
@@ -56,25 +55,6 @@ function computeLateDays(dueDate: string | null, closeDate: string): number {
 
 function outstandingPurchase(inv: { amount: number; amountPaid: number | null }): number {
   return inv.amountPaid != null ? Math.max(0, Number(inv.amount) - Number(inv.amountPaid)) : Number(inv.amount);
-}
-
-async function closeSalesInvoice(inv: Invoice.Invoice, closeDate: string) {
-  const balance = Invoice.balanceOutstanding(inv);
-  const lateDays = computeLateDays(inv.dueDate, closeDate);
-  return Invoice.update(inv.id, {
-    status: "paid",
-    amountReceived: (Number(inv.amountReceived) || 0) + balance,
-    paidDate: closeDate,
-    receiptDate: closeDate,
-    lateDays,
-  });
-}
-
-async function partiallyPaySalesInvoice(inv: Invoice.Invoice, amount: number) {
-  return Invoice.update(inv.id, {
-    status: "partially_paid",
-    amountReceived: (Number(inv.amountReceived) || 0) + amount,
-  });
 }
 
 async function closePurchaseInvoice(inv: PurchaseInvoice.PurchaseInvoice, closeDate: string) {
@@ -112,132 +92,39 @@ const processSchema = z.object({
   useBalance: z.boolean().optional().default(false),
   mode: z.enum(["manual", "fifo", "two_pass_fifo"]),
   selectedInvoiceIds: z.array(z.string()).optional().default([]),
+  // Manual mode: the amount allocated to each selected invoice.
+  allocations: z.array(z.object({ invoiceId: z.string().min(1), amount: z.number().positive() })).optional().default([]),
   settleCreditNoteIds: z.array(z.string()).optional().default([]),
+  reference: z.string().max(64).optional().nullable(),
 });
 
 router.post("/bulk-payments/process", requireBulkPayWrite, async (req: Request, res: Response) => {
   try {
     const parsed = processSchema.parse(req.body);
-    const scope = effectiveListScope(req);
-
-    // ── 1. Available amount (fresh cash + carried-forward leftovers) ──
-    let availableAmount = parsed.amount;
-    const consumedOld: BulkPayment.BulkPayment[] = [];
-    if (parsed.useBalance) {
-      const prev = (await BulkPayment.list(scope)).filter(
-        (p) => p.debtorId === parsed.debtorId && Number(p.remaining) > 0,
-      );
-      consumedOld.push(...prev);
-      availableAmount += prev.reduce((s, p) => s + Number(p.remaining), 0);
-    }
-
-    // ── 2. Open invoices for this debtor, oldest due first ──
-    const openInvoices = (await Invoice.list(scope))
-      .filter((i) => i.debtorId === parsed.debtorId && AR_ELIGIBLE.has(i.status))
-      .sort((a, b) => (a.dueDate ?? "9999-12-31").localeCompare(b.dueDate ?? "9999-12-31"));
-
-    // ── 3. Allocate by mode (strict FIFO never partially pays) ──
-    const closed: Closed[] = [];
-    const partiallyPaid: Partial[] = [];
-    const skipped: Skipped[] = [];
-    let remaining = availableAmount;
-
-    const fullClose = async (inv: Invoice.Invoice, closeDate: string) => {
-      const balance = Invoice.balanceOutstanding(inv);
-      await closeSalesInvoice(inv, closeDate);
-      closed.push({ id: inv.id, invoiceNumber: inv.invoiceNumber, amount: balance, latePaymentDays: computeLateDays(inv.dueDate, closeDate) });
-      remaining -= balance;
-    };
-
-    if (parsed.mode === "manual") {
-      const selected = openInvoices.filter((inv) => parsed.selectedInvoiceIds.includes(inv.id));
-      for (const inv of selected) {
-        if (remaining <= 0) break;
-        const balance = Invoice.balanceOutstanding(inv);
-        if (remaining >= balance) {
-          await fullClose(inv, parsed.paymentDate);
-        } else {
-          await partiallyPaySalesInvoice(inv, remaining);
-          partiallyPaid.push({ id: inv.id, invoiceNumber: inv.invoiceNumber, amountPaid: remaining, remaining: balance - remaining });
-          remaining = 0;
-        }
-      }
-      for (const inv of openInvoices) {
-        if (!parsed.selectedInvoiceIds.includes(inv.id)) {
-          skipped.push({ id: inv.id, invoiceNumber: inv.invoiceNumber, reason: "Not selected" });
-        }
-      }
-    } else {
-      const passes =
-        parsed.mode === "two_pass_fifo"
-          ? [
-              openInvoices.filter((inv) => inv.dueDate != null && inv.dueDate <= parsed.paymentDate),
-              openInvoices.filter((inv) => inv.dueDate == null || inv.dueDate > parsed.paymentDate),
-            ]
-          : [openInvoices];
-      for (let p = 0; p < passes.length; p++) {
-        for (const inv of passes[p]) {
-          if (remaining <= 0) break;
-          const balance = Invoice.balanceOutstanding(inv);
-          if (remaining >= balance) {
-            // Future invoices pre-close on their due date → late days stay 0.
-            const closeDate = parsed.mode === "two_pass_fifo" && p === 1 ? (inv.dueDate ?? parsed.paymentDate) : parsed.paymentDate;
-            await fullClose(inv, closeDate);
-          } else {
-            skipped.push({
-              id: inv.id,
-              invoiceNumber: inv.invoiceNumber,
-              reason: parsed.mode === "fifo" ? "Insufficient funds (FIFO strict)" : `Insufficient funds (Pass ${p + 1})`,
-            });
-          }
-        }
-      }
-    }
-
-    // ── 4. Settle credit notes ──
-    const settledCredits: string[] = [];
-    const creditErrors: Array<{ id: string; error: string }> = [];
-    for (const noteId of parsed.settleCreditNoteIds) {
-      const r = await settleCreditNote(noteId);
-      if (r.ok) settledCredits.push(noteId);
-      else creditErrors.push({ id: noteId, error: r.error ?? "Failed to settle" });
-    }
-
-    // ── 5. Persist the payment record + consume old leftovers ──
-    const record = await BulkPayment.create({
-      clientId: (req as any).user.userId,
-      debtorId: parsed.debtorId,
-      amount: parsed.amount,
-      paymentDate: parsed.paymentDate,
-      remaining,
-      invoicesClosed: closed.length,
-      closedInvoices: closed.map((c) => ({ id: c.id, invoiceNumber: c.invoiceNumber, amount: c.amount })),
-      partialInvoices: partiallyPaid.map((p) => ({ id: p.id, invoiceNumber: p.invoiceNumber, amountPaid: p.amountPaid })),
-      creditNoteIds: settledCredits,
-      mode: parsed.mode,
-    });
-    for (const old of consumedOld) await BulkPayment.consumeRemaining(old.id);
-
-    trackBulkPayAction(req, "bulk_payment.processed", record.id, {
+    const actor = (req as any).user;
+    const result = await processCustomerPayment({ ...parsed, clientId: actor.userId, scope: effectiveListScope(req),
+      actor: actor.email || actor.userId });
+    trackBulkPayAction(req, "bulk_payment.processed", result.paymentId, {
       partyKind: "debtor",
       partyId: parsed.debtorId,
-      closed: closed.length,
-      partial: partiallyPaid.length,
-      remaining,
+      closed: result.closed.length,
+      partial: result.partiallyPaid.length,
+      remaining: result.remaining,
+      reference: result.reference,
     });
-    res.status(201).json({
-      paymentId: record.id,
-      amount: parsed.amount,
-      remaining,
-      closed,
-      partiallyPaid,
-      skipped,
-      settledCredits,
-      creditErrors,
-    });
+    res.status(201).json(result);
   } catch (err: any) {
     if (err instanceof z.ZodError) return res.status(400).json({ error: err.errors[0].message });
-    res.status(400).json({ error: err.message });
+    res.status(err instanceof BulkPaymentError ? 409 : 400).json({ error: err.message });
+  }
+});
+
+// ── GET /bulk-payments/ledger/:debtorId — party ledger with payment-to-invoice references ──
+router.get("/bulk-payments/ledger/:debtorId", async (req: Request, res: Response) => {
+  try {
+    res.json(await partyLedger(req.params.debtorId, effectiveListScope(req)));
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
   }
 });
 
@@ -442,80 +329,15 @@ router.get("/bulk-payments/history", async (req: Request, res: Response) => {
 // ── POST /bulk-payments/reverse/:paymentId ──
 router.post("/bulk-payments/reverse/:paymentId", requireBulkPayWrite, async (req: Request, res: Response) => {
   try {
-    const payment = await BulkPayment.get(req.params.paymentId);
-    if (!payment) return res.status(404).json({ error: "Payment record not found" });
-
-    const isSupplierPayment = payment.debtorId.startsWith("supplier_") || payment.debtorId.startsWith("vendor_");
-    const today = db.todayDate();
-    const reversedInvoices: string[] = [];
-    const reversalErrors: Array<{ id: string; error: string }> = [];
-    const restoredCreditNotes: string[] = [];
-    const creditNoteErrors: Array<{ id: string; error: string }> = [];
-
-    const reverseOne = async (id: string, paidAmount: number): Promise<{ ok: boolean; error?: string }> => {
-      if (isSupplierPayment) {
-        const inv = await PurchaseInvoice.get(id);
-        if (!inv) return { ok: false, error: "Purchase invoice not found" };
-        const left = Math.max(0, (Number(inv.amountPaid) || 0) - paidAmount);
-        if (left <= 0) {
-          await PurchaseInvoice.update(id, { amountPaid: 0, status: "approved_for_payment", paidDate: null });
-        } else {
-          await PurchaseInvoice.update(id, { amountPaid: left });
-        }
-        return { ok: true };
-      }
-      const inv = await Invoice.get(id);
-      if (!inv) return { ok: false, error: "Invoice not found" };
-      const left = Math.max(0, (Number(inv.amountReceived) || 0) - paidAmount);
-      if (left <= 0) {
-        const overdue = inv.dueDate != null && inv.dueDate < today;
-        await Invoice.update(id, {
-          status: overdue ? "overdue" : "approved",
-          amountReceived: null,
-          paidDate: null,
-          receiptDate: null,
-          lateDays: null,
-        });
-      } else {
-        await Invoice.update(id, { status: "partially_paid", amountReceived: left });
-      }
-      return { ok: true };
-    };
-
-    for (const ci of payment.closedInvoices ?? []) {
-      const r = await reverseOne(ci.id, ci.amount);
-      if (r.ok) reversedInvoices.push(ci.id);
-      else reversalErrors.push({ id: ci.id, error: r.error ?? "Unknown error" });
-    }
-    for (const pi of payment.partialInvoices ?? []) {
-      const r = await reverseOne(pi.id, pi.amountPaid);
-      if (r.ok) reversedInvoices.push(pi.id);
-      else reversalErrors.push({ id: pi.id, error: r.error ?? "Unknown error" });
-    }
-    for (const noteId of payment.creditNoteIds ?? []) {
-      const note = await CDNote.get(noteId);
-      if (!note) {
-        creditNoteErrors.push({ id: noteId, error: "Credit note not found" });
-        continue;
-      }
-      await CDNote.update(noteId, { status: "approved" });
-      restoredCreditNotes.push(noteId);
-    }
-
-    await BulkPayment.remove(payment.id);
-    trackBulkPayAction(req, "bulk_payment.reversed", payment.id, {
-      reversed: reversedInvoices.length,
-      restoredCredits: restoredCreditNotes.length,
+    const actor = (req as any).user;
+    const result = await reverseBulkPayment(req.params.paymentId, actor?.email || actor?.userId || "system");
+    trackBulkPayAction(req, "bulk_payment.reversed", result.paymentId, {
+      reversed: result.reversedInvoices.length,
+      restoredCredits: result.restoredCreditNotes.length,
     });
-    res.json({
-      success: true,
-      paymentId: payment.id,
-      reversedInvoices,
-      reversalErrors,
-      restoredCreditNotes,
-      creditNoteErrors,
-    });
+    res.json(result);
   } catch (err: any) {
+    if (err instanceof BulkPaymentError) return res.status(404).json({ error: err.message });
     res.status(500).json({ error: err.message });
   }
 });

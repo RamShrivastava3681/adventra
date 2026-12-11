@@ -3781,6 +3781,17 @@ router.put("/invoices/:id", authMiddleware, async (req, res) => {
     const body = req.body || {};
     const current = await Invoice.get(req.params.id);
     if (!current) return res.status(404).json({ error: "Invoice not found" });
+    // A WhizUnik marketplace invoice (IN- series) keeps its number, party, amounts and Finance status:
+    // those change only through the Amazon Easy Ship workflow (finalization, cancellation, Credit Note).
+    if (current.marketplace) {
+      const locked = ["invoiceNumber", "status", "lines", "freight", "amount", "debtorId", "goodsSalesOrderId", "issueDate"]
+        .filter((key) => body[key] !== undefined && JSON.stringify(body[key]) !== JSON.stringify((current as any)[key]));
+      if (locked.length) {
+        return res.status(409).json({
+          error: `Marketplace invoice ${current.invoiceNumber} is changed only through the Amazon Easy Ship workflow (${locked.join(", ")})`,
+        });
+      }
+    }
     // Once an IRN is recorded, normal editing is blocked — use the
     // cancellation or credit-note workflow instead (PDF §7). Only status,
     // payment, NOA, EWB-link and print-reference fields stay editable.
@@ -4020,6 +4031,11 @@ router.put("/invoices/:id", authMiddleware, async (req, res) => {
 });
 router.delete("/invoices/:id", authMiddleware, async (req, res) => {
   try {
+    // A marketplace invoice is never deleted: a cancellation reverses it with a Credit Note (plan v1.3 §12).
+    const existing = await Invoice.get(req.params.id);
+    if (existing?.marketplace) {
+      return res.status(409).json({ error: `Marketplace invoice ${existing.invoiceNumber} cannot be deleted; a cancelled order reverses it with a Credit Note` });
+    }
     await Invoice.remove(req.params.id);
     res.json({ success: true });
   } catch (err: any) {
@@ -6966,8 +6982,15 @@ router.get("/goods-sales-orders/:id/marketplace-invoice", authMiddleware, async 
     if (!so || (so.clientId !== req.user!.userId && !isStaffAccount(req.user?.roles))) {
       return res.status(404).json({ error: "Sales order not found" });
     }
-    // A live marketplace order is invoiced by the marketplace; only simulated orders get one here.
-    if (!isDemoOrder(so)) return res.status(409).json({ error: "Invoices for live marketplace orders are issued by the marketplace" });
+    // A live Amazon order carries its WhizUnik invoice (IN- series, plan v1.3); a simulated order gets a demo invoice.
+    if (!isDemoOrder(so)) {
+      const linked = so.marketplaceInvoice && so.marketplaceInvoice.status !== "cancelled" ? await Invoice.get(so.marketplaceInvoice.id) : null;
+      if (!linked) return res.status(409).json({ error: "No WhizUnik invoice has been generated for this marketplace order yet" });
+      const built = await buildInvoiceTallyBuffer(linked, linked.clientId);
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", `attachment; filename="${linked.invoiceNumber.replace(/[^A-Za-z0-9-_]/g, "_")}.pdf"`);
+      return res.send(built.pdf);
+    }
     const { seller } = await resolveTallySellerParts(so.clientId);
     const { salesOrderToMarketplaceInvoiceData, demoInvoiceNumber } = await import("../lib/marketplace-documents.js");
     const { buildInvoicePdf } = await import("../lib/document-pdf.js");
@@ -11661,6 +11684,11 @@ import amazonSimulatorRoutes from "./amazon-simulator.js";
 router.use(amazonSimulatorRoutes);
 import amazonLiveWorkflowRoutes from "./amazon-live-workflow.js";
 router.use(amazonLiveWorkflowRoutes);
+// Amazon Easy Ship lifecycle (plan v1.3): pick & pack, packing slip, IN- invoices, pickup, returns, settlements.
+import { createAmazonEasyShipRouter } from "./amazon-easy-ship.js";
+router.use(createAmazonEasyShipRouter({
+  renderInvoicePdf: async (invoice) => (await buildInvoiceTallyBuffer(invoice, invoice.clientId)).pdf,
+}));
 
 // ===================== FLIPKART INTEGRATION =====================
 router.use(FlipkartIntegration);

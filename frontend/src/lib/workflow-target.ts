@@ -83,6 +83,17 @@ export function taskTarget(t: WorkflowTaskLike): TaskTarget {
       return { to: "/app/inventory", search: { productId: id } };
     case "marketplace_exception":
       return { to: "/app/amazon-exceptions", search: { exceptionId: id } };
+    // Amazon Easy Ship lifecycle: warehouse steps open the warehouse page, everything else the Easy Ship tab.
+    case "marketplace_order":
+      return stage === "sku_mapping" ? { to: "/app/amazon-sku-mappings" } : { to: "/app/warehouse" };
+    case "marketplace_packing_slip":
+    case "marketplace_invoice":
+    case "marketplace_dispatch":
+    case "marketplace_cancellation":
+      return { to: "/app/amazon-dashboard", search: { tab: "easy-ship", order: id } };
+    case "marketplace_return":
+    case "marketplace_credit_note":
+      return { to: "/app/amazon-dashboard", search: { tab: "easy-ship" } };
     default:
       return { to: "/app/dashboard" };
   }

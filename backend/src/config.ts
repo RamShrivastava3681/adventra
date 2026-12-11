@@ -194,6 +194,13 @@ export const config = {
   amazon: {
     shipmentWritesEnabled: process.env.AMAZON_ENABLE_SHIPMENT_CONFIRMATION === "true",
     deliveryReadsEnabled: process.env.AMAZON_ENABLE_DELIVERY_SYNC === "true",
+    // Orders are synchronized every five minutes (plan v1.3 §2). Heavier report modules run every third cycle.
+    syncIntervalMinutes: Math.max(1, parseInt(process.env.AMAZON_SYNC_INTERVAL_MINUTES || "5", 10) || 5),
+    // Easy Ship pickup scheduling through SP-API. Off until the seller's Easy Ship API access is verified;
+    // while off, scheduling is assigned to the Ecommerce employee as a manual Seller Central task.
+    easyShipSchedulingEnabled: process.env.AMAZON_ENABLE_EASY_SHIP_SCHEDULING === "true",
+    // Read Amazon's seller-fulfilled returns report to create Return Requests. Off until the report access is verified.
+    returnSyncEnabled: process.env.AMAZON_ENABLE_RETURN_SYNC === "true",
     settlementReadsEnabled: process.env.AMAZON_ENABLE_SETTLEMENT_READS === "true",
     clientId: process.env.AMAZON_CLIENT_ID || "",
     clientSecret: process.env.AMAZON_CLIENT_SECRET || "",
