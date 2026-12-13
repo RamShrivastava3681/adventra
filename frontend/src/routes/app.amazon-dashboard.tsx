@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   BarChart,
   Bar,
+  ComposedChart,
   LineChart,
   Line,
   PieChart,
@@ -104,7 +105,16 @@ import { cn } from "@/lib/utils";
 import api from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
 import { EasyShipTab } from "@/components/amazon-easy-ship";
-import { format, subDays, startOfDay, endOfDay, isWithinInterval, parseISO } from "date-fns";
+import {
+  format,
+  subDays,
+  startOfDay,
+  endOfDay,
+  startOfWeek,
+  differenceInCalendarDays,
+  isWithinInterval,
+  parseISO,
+} from "date-fns";
 
 export const Route = createFileRoute("/app/amazon-dashboard")({
   component: AmazonDashboardPage,
@@ -258,6 +268,7 @@ interface AmazonReturn {
   returnReason: string | null;
   refundStatus: string;
   refundAmount?: number;
+  sku?: string | null;
   createdAt: string;
 }
 
@@ -388,6 +399,25 @@ function statusColor(status: string) {
   return "bg-slate-100 dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-800";
 }
 
+/** Chart colour (an SVG fill) for an order status; statusColor() returns CSS classes, which a chart cannot use. */
+function statusFill(status: string) {
+  const s = (status || "").toLowerCase();
+  if (s.includes("delivered")) return "#10b981";
+  if (s.includes("shipped")) return "#3b82f6";
+  if (s.includes("pending") || s.includes("unshipped")) return "#f59e0b";
+  if (s.includes("cancel")) return "#94a3b8";
+  if (s.includes("return")) return "#f43f5e";
+  return "#6366f1";
+}
+
+const isCancelled = (o: AmazonOrder) => (o.amazonOrderStatus || "").toLowerCase().includes("cancel");
+
+function shortDate(value: string | null | undefined) {
+  if (!value) return "—";
+  const d = parseISO(value);
+  return Number.isNaN(d.getTime()) ? value : format(d, "d MMM yyyy");
+}
+
 function stockBadge(status: string) {
   const s = (status || "").toLowerCase();
   if (s === "outofstock") return "bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300";
@@ -483,8 +513,6 @@ export function AmazonDashboardPage() {
   >("Last 30 days");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
-  const [marketplace, setMarketplace] = useState("all");
-  const [store, setStore] = useState("all");
   const [rangeFrom, setRangeFrom] = useState<Date | null>(null);
   const [rangeTo, setRangeTo] = useState<Date | null>(null);
 
@@ -616,17 +644,20 @@ export function AmazonDashboardPage() {
   const relatedReturnsForOrder = (amazonOrderId: string) =>
     returns.filter((r) => r.amazonOrderId === amazonOrderId);
 
-  const filteredOrders = useMemo(() => {
-    return orders.filter((o) => {
-      const inMarketplace = marketplace === "all" || true; // single marketplace env
-      const inRangeFlag = inRange(o.orderDate, range);
-      return inRangeFlag;
-    });
-  }, [orders, marketplace, range]);
-
-  const filteredInventory = useMemo(() => {
-    return inventory.filter((i) => inRange(i.lastUpdated, range));
-  }, [inventory, range]);
+  // The date range applies to dated records: orders (order date), returns (raised on) and
+  // invoices (issue date). Inventory and listings are a current snapshot, so they are not filtered.
+  const filteredOrders = useMemo(() => orders.filter((o) => inRange(o.orderDate, range)), [orders, range]);
+  const filteredReturns = useMemo(() => returns.filter((r) => inRange(r.createdAt, range)), [returns, range]);
+  const filteredInvoices = useMemo(
+    // An invoice without any date is kept rather than hidden.
+    () =>
+      invoices.filter((inv) => {
+        const date = inv.invoiceIssueDate ?? inv.createdAt;
+        return !date || inRange(date, range);
+      }),
+    [invoices, range],
+  );
+  const filteredInventory = inventory;
 
   const filteredListings = useMemo(() => listings, [listings]);
 
@@ -646,11 +677,13 @@ export function AmazonDashboardPage() {
   const deliveredOrders = filteredOrders.filter((o) => o.amazonOrderStatus === "Delivered").length;
   const cancelledOrders = filteredOrders.filter((o) => o.amazonOrderStatus === "Cancelled").length;
 
-  const totalSales = filteredOrders.reduce((sum, o) => sum + o.sellingPrice * o.quantity, 0);
-  const todaysRevenue = filteredOrders
+  // Sales figures leave out cancelled orders.
+  const soldOrders = filteredOrders.filter((o) => !isCancelled(o));
+  const totalSales = soldOrders.reduce((sum, o) => sum + o.sellingPrice * o.quantity, 0);
+  const todaysRevenue = soldOrders
     .filter((o) => inRange(o.orderDate, { from: todayStart, to: todayEnd }))
     .reduce((sum, o) => sum + o.sellingPrice * o.quantity, 0);
-  const totalUnitsSold = filteredOrders.reduce((sum, o) => sum + o.quantity, 0);
+  const totalUnitsSold = soldOrders.reduce((sum, o) => sum + o.quantity, 0);
 
   const totalListings = listingsAgg.totalListings ?? listings.length;
   const activeListings =
@@ -980,7 +1013,7 @@ export function AmazonDashboardPage() {
                 </Badge>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                Live SP-API integration · {store === "all" ? "Adventra Sports (Amazon.in)" : store}
+                Live SP-API integration · Adventra Sports (Amazon.in)
               </p>
             </div>
 
@@ -1034,31 +1067,12 @@ export function AmazonDashboardPage() {
                 </div>
               )}
 
+              {/* One connected seller account on one marketplace: shown as a label, not a filter. */}
               <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
                 <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                <Select value={marketplace} onValueChange={setMarketplace}>
-                  <SelectTrigger className="text-[12px] h-8 w-[150px] bg-slate-50 dark:bg-slate-800/50">
-                    <SelectValue placeholder="Marketplace" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All Marketplaces</SelectItem>
-                    <SelectItem value="amazon.in">Amazon India (IN)</SelectItem>
-                    <SelectItem value="amazon.com">Amazon US (COM)</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
-                <Building2 className="w-3.5 h-3.5 text-slate-400" />
-                <Select value={store} onValueChange={setStore}>
-                  <SelectTrigger className="text-[12px] h-8 w-[160px] bg-slate-50 dark:bg-slate-800/50">
-                    <SelectValue placeholder="Store / Account" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All Stores</SelectItem>
-                    <SelectItem value="adventra">Adventra Sports</SelectItem>
-                  </SelectContent>
-                </Select>
+                <span>Amazon India (IN)</span>
+                <Building2 className="w-3.5 h-3.5 text-slate-400 ml-2" />
+                <span>Adventra Sports</span>
               </div>
             </div>
 
@@ -1365,38 +1379,7 @@ export function AmazonDashboardPage() {
                         }
                       />
                     ) : (
-                      <ResponsiveContainer width="100%" height="100%">
-                        <LineChart data={aggregateDaily(filteredOrders)}>
-                          <CartesianGrid
-                            strokeDasharray="3 3"
-                            vertical={false}
-                            className="stroke-slate-200 dark:stroke-slate-800"
-                          />
-                          <XAxis dataKey="date" tick={{ fontSize: 11 }} stroke="#94a3b8" />
-                          <YAxis
-                            tickFormatter={(v) => `₹${Math.round(v)}`}
-                            tick={{ fontSize: 11 }}
-                            width={55}
-                          />
-                          <Tooltip />
-                          <Legend />
-                          <Line
-                            type="monotone"
-                            dataKey="revenue"
-                            stroke="#0067c2"
-                            strokeWidth={2}
-                            dot={{ fill: "#0067c2", r: 3 }}
-                            name="Revenue (₹)"
-                          />
-                          <Bar
-                            dataKey="orders"
-                            stackId="a"
-                            fill="#2563eb"
-                            opacity={0.2}
-                            name="Orders Count"
-                          />
-                        </LineChart>
-                      </ResponsiveContainer>
+                      <RevenueOrdersChart orders={filteredOrders} range={range} />
                     )}
                   </div>
                 </div>
@@ -1433,7 +1416,7 @@ export function AmazonDashboardPage() {
                             label
                           >
                             {orderStatusPie(filteredOrders).map((entry, idx) => (
-                              <Cell key={`cell-${idx}`} fill={statusColor(entry.name)} />
+                              <Cell key={`cell-${idx}`} fill={statusFill(entry.name)} />
                             ))}
                           </Pie>
                           <Tooltip />
@@ -1478,7 +1461,8 @@ export function AmazonDashboardPage() {
             {/* ── Returns Tab ── */}
             <TabsContent value="returns" className="border-none p-0">
               <ReturnsSection
-                returns={returns}
+                returns={filteredReturns}
+                orders={orders}
                 loading={returnsQuery.isLoading}
                 onViewReturn={setOpenReturn}
               />
@@ -1492,7 +1476,7 @@ export function AmazonDashboardPage() {
             {/* ── Invoices Tab ── */}
             <TabsContent value="invoices" className="border-none p-0">
               <InvoicesSection
-                invoices={invoices}
+                invoices={filteredInvoices}
                 loading={invoicesQuery.isLoading}
                 invoiceSyncStatus={
                   syncStatuses.find((s) => s.module === "invoices") ??
@@ -1510,7 +1494,7 @@ export function AmazonDashboardPage() {
                 orders={filteredOrders}
                 inventory={inventory}
                 listings={listings}
-                returns={returns}
+                returns={filteredReturns}
                 range={range}
               />
             </TabsContent>
@@ -2585,13 +2569,17 @@ function ListingsSection({
 
 function ReturnsSection({
   returns,
+  orders,
   loading,
   onViewReturn,
 }: {
   returns: AmazonReturn[];
+  /** All synced orders, to show each return's order date and SKU. */
+  orders: AmazonOrder[];
   loading: boolean;
   onViewReturn?: (r: AmazonReturn) => void;
 }) {
+  const orderById = useMemo(() => new Map(orders.map((o) => [o.amazonOrderId, o])), [orders]);
   const totalRefund = returns.reduce((s, r) => s + (r.refundAmount || 0), 0);
   const pending = returns.filter((r) => r.returnStatus === "ReturnInitiated").length;
   const approved = returns.filter(
@@ -2680,9 +2668,9 @@ function ReturnsSection({
                   onClick={() => onViewReturn?.(r)}
                 >
                   <td className="p-3 font-mono text-sm">{r.amazonOrderId}</td>
-                  <td className="p-3 text-sm text-slate-500">{r.createdAt}</td>
-                  <td className="p-3 text-sm text-slate-500">{r.createdAt}</td>
-                  <td className="p-3 font-mono text-sm text-slate-500">—</td>
+                  <td className="p-3 text-sm text-slate-500">{shortDate(orderById.get(r.amazonOrderId)?.orderDate)}</td>
+                  <td className="p-3 text-sm text-slate-500">{shortDate(r.createdAt)}</td>
+                  <td className="p-3 font-mono text-sm text-slate-500">{r.sku || orderById.get(r.amazonOrderId)?.amazonSku || "—"}</td>
                   <td className="p-3 text-sm">{r.quantityReturned}</td>
                   <td className="p-3 text-sm">{r.returnReason || "—"}</td>
                   <td className="p-3 text-sm">
@@ -2987,10 +2975,6 @@ function AnalyticsSection({
   returns: AmazonReturn[];
   range: { from: Date; to: Date };
 }) {
-  // Revenue over time
-  const daily = aggregateDaily(orders);
-  const ordersSeries = daily.map((d) => ({ date: d.date, orders: d.count, revenue: d.revenue }));
-
   // Orders by status
   const statusCounts = orders.reduce(
     (acc, o) => {
@@ -3000,17 +2984,23 @@ function AnalyticsSection({
     {} as Record<string, number>,
   );
 
-  // Top products by units
+  // Top products by units (cancelled orders are not sales)
   const productUnits = orders.reduce(
     (acc, o) => {
-      acc[o.productName] = (acc[o.productName] || 0) + o.quantity;
+      if (isCancelled(o)) return acc;
+      const name = o.productName || o.amazonSku || "Unknown product";
+      acc[name] = (acc[name] || 0) + o.quantity;
       return acc;
     },
     {} as Record<string, number>,
   );
   const topProducts = Object.entries(productUnits)
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 10);
+    .slice(0, 10)
+    .map(([name, value]) => ({ name, value }));
+
+  const returnRate = weeklyReturnRate(orders, returns, range);
+  const hasReturnRate = returnRate.some((w) => w.rate !== null);
 
   // Inventory distribution by channel
   const fba = inventory
@@ -3036,37 +3026,7 @@ function AnalyticsSection({
           Revenue & Orders Over Time
         </h2>
         <div className="h-72 w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={ordersSeries}>
-              <CartesianGrid
-                strokeDasharray="3 3"
-                vertical={false}
-                className="stroke-slate-200 dark:stroke-slate-800"
-              />
-              <XAxis dataKey="date" tick={{ fontSize: 11 }} stroke="#94a3b8" />
-              <YAxis
-                tickFormatter={(v) => `₹${Math.round(v)}`}
-                tick={{ fontSize: 11 }}
-                width={50}
-              />
-              <Tooltip />
-              <Legend />
-              <Line
-                dataKey="revenue"
-                stroke="#0067c2"
-                strokeWidth={2}
-                dot={{ fill: "#0067c2" }}
-                name="Revenue"
-              />
-              <Line
-                dataKey="orders"
-                stroke="#10b981"
-                strokeWidth={2}
-                dot={{ fill: "#10b981" }}
-                name="Orders"
-              />
-            </LineChart>
-          </ResponsiveContainer>
+          <RevenueOrdersChart orders={orders} range={range} />
         </div>
       </div>
 
@@ -3086,7 +3046,7 @@ function AnalyticsSection({
                 label
               >
                 {Object.entries(statusCounts).map((_, idx) => (
-                  <Cell key={`s-${idx}`} fill={statusColor(Object.keys(statusCounts)[idx])} />
+                  <Cell key={`s-${idx}`} fill={statusFill(Object.keys(statusCounts)[idx])} />
                 ))}
               </Pie>
               <Tooltip />
@@ -3102,16 +3062,23 @@ function AnalyticsSection({
         </h2>
         <div className="h-72 w-full">
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={topProducts}>
+            {/* Horizontal bars: product names are long, so they sit on the Y axis (shortened; full name in the tooltip). */}
+            <BarChart data={topProducts} layout="vertical" margin={{ left: 8, right: 16 }}>
               <CartesianGrid
                 strokeDasharray="3 3"
                 horizontal={false}
                 className="stroke-slate-200 dark:stroke-slate-800"
               />
-              <XAxis dataKey="name" tick={{ fontSize: 11 }} stroke="#94a3b8" angle={-45} />
-              <YAxis tick={{ fontSize: 11 }} width={40} />
-              <Tooltip />
-              <Bar dataKey="value" fill="#0067c2" radius={[4, 4, 0, 0]} />
+              <XAxis type="number" allowDecimals={false} tick={{ fontSize: 11 }} stroke="#94a3b8" />
+              <YAxis
+                type="category"
+                dataKey="name"
+                width={170}
+                tick={{ fontSize: 11 }}
+                tickFormatter={(v: string) => (v.length > 26 ? `${v.slice(0, 25)}…` : v)}
+              />
+              <Tooltip formatter={(v) => [`${v} units`, "Units sold"]} />
+              <Bar dataKey="value" name="Units sold" fill="#0067c2" radius={[0, 4, 4, 0]} />
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -3168,12 +3135,70 @@ function AnalyticsSection({
 
       <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs mt-6 lg:mt-0">
         <h2 className="font-bold text-slate-900 dark:text-slate-100 mb-4">Return Rate Over Time</h2>
-        <div className="text-center pt-16 text-slate-500 dark:text-slate-400">
-          <AlertCircle className="w-8 h-8 mx-auto mb-2 opacity-40" />
-          <p>Return rate trend requires returns data synchronized from Amazon.</p>
-        </div>
+        <p className="-mt-3 mb-3 text-xs text-slate-500 dark:text-slate-400">
+          Returns raised each week as a share of that week's orders (cancelled orders excluded).
+        </p>
+        {hasReturnRate ? (
+          <div className="h-56 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={returnRate}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} className="stroke-slate-200 dark:stroke-slate-800" />
+                <XAxis
+                  dataKey="week"
+                  tick={{ fontSize: 11 }}
+                  stroke="#94a3b8"
+                  tickFormatter={(v: string) => format(parseISO(v), "d MMM")}
+                />
+                <YAxis tick={{ fontSize: 11 }} width={40} tickFormatter={(v) => `${v}%`} />
+                <Tooltip
+                  labelFormatter={(v) => `Week of ${format(parseISO(String(v)), "d MMM yyyy")}`}
+                  formatter={(value, _name, item) => [
+                    `${value}% (${item.payload.returns} returns / ${item.payload.orders} orders)`,
+                    "Return rate",
+                  ]}
+                />
+                <Line dataKey="rate" name="Return rate" stroke="#dc2626" strokeWidth={2} connectNulls dot={{ r: 3 }} />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        ) : (
+          <div className="text-center pt-12 text-slate-500 dark:text-slate-400">
+            <AlertCircle className="w-8 h-8 mx-auto mb-2 opacity-40" />
+            <p>No orders in the selected range to compare returns against.</p>
+          </div>
+        )}
       </div>
     </div>
+  );
+}
+
+/** Order value (₹, left axis) and order count (right axis) over the selected range, cancelled orders excluded. */
+function RevenueOrdersChart({ orders, range }: { orders: AmazonOrder[]; range: { from: Date; to: Date } }) {
+  const data = useMemo(() => (range.from && range.to ? aggregateDaily(orders, range) : []), [orders, range]);
+  const weekly = range.from && range.to ? differenceInCalendarDays(range.to, range.from) > 92 : false;
+  const inr = (v: number) => `₹${Math.round(v).toLocaleString("en-IN")}`;
+  return (
+    <ResponsiveContainer width="100%" height="100%">
+      <ComposedChart data={data}>
+        <CartesianGrid strokeDasharray="3 3" vertical={false} className="stroke-slate-200 dark:stroke-slate-800" />
+        <XAxis
+          dataKey="date"
+          tick={{ fontSize: 11 }}
+          stroke="#94a3b8"
+          tickFormatter={(v: string) => format(parseISO(v), "d MMM")}
+          minTickGap={16}
+        />
+        <YAxis yAxisId="revenue" tickFormatter={inr} tick={{ fontSize: 11 }} width={70} />
+        <YAxis yAxisId="orders" orientation="right" allowDecimals={false} tick={{ fontSize: 11 }} width={36} />
+        <Tooltip
+          labelFormatter={(v) => (weekly ? `Week of ${format(parseISO(String(v)), "d MMM yyyy")}` : format(parseISO(String(v)), "d MMM yyyy"))}
+          formatter={(value, name) => (name === "Order value" ? [inr(Number(value)), name] : [value, name])}
+        />
+        <Legend />
+        <Bar yAxisId="orders" dataKey="count" name="Orders" fill="#10b981" opacity={0.35} radius={[3, 3, 0, 0]} />
+        <Line yAxisId="revenue" type="monotone" dataKey="revenue" name="Order value" stroke="#0067c2" strokeWidth={2} dot={false} />
+      </ComposedChart>
+    </ResponsiveContainer>
   );
 }
 
@@ -3517,23 +3542,50 @@ function AggregateIcon() {
 // Chart series helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
-function aggregateDaily(orders: AmazonOrder[]) {
-  const map: Record<string, { count: number; revenue: number }> = {};
-  const from = subDays(new Date(), 29);
-  const to = new Date();
-  for (let i = 29; i >= 0; i--) {
-    const key = format(subDays(new Date(), i), "yyyy-MM-dd");
-    map[key] = { count: 0, revenue: 0 };
+/**
+ * Order value and order count per day across the selected range (per week when the range is
+ * longer than 92 days). Cancelled orders are left out: they are not sales.
+ */
+function aggregateDaily(orders: AmazonOrder[], range: { from: Date; to: Date }) {
+  const weekly = differenceInCalendarDays(range.to, range.from) > 92;
+  const keyOf = (d: Date) => format(weekly ? startOfWeek(d, { weekStartsOn: 1 }) : d, "yyyy-MM-dd");
+  const map = new Map<string, { count: number; revenue: number }>();
+  for (let d = startOfDay(range.from); d <= range.to; d = addDays(d, weekly ? 7 : 1)) {
+    map.set(keyOf(d), { count: 0, revenue: 0 });
   }
   for (const o of orders) {
-    const d = parseISO(o.orderDate);
-    if (!isWithinInterval(d, { start: from, end: to })) continue;
-    const key = format(d, "yyyy-MM-dd");
-    if (!map[key]) map[key] = { count: 0, revenue: 0 };
-    map[key].count += 1;
-    map[key].revenue += o.sellingPrice * o.quantity;
+    if (isCancelled(o) || !inRange(o.orderDate, range)) continue;
+    const key = keyOf(parseISO(o.orderDate));
+    const bucket = map.get(key) ?? { count: 0, revenue: 0 };
+    bucket.count += 1;
+    bucket.revenue += o.sellingPrice * o.quantity;
+    map.set(key, bucket);
   }
-  return Object.entries(map).map(([date, v]) => ({ date, ...v }));
+  return [...map.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, v]) => ({ date, ...v }));
+}
+
+/** Returns raised in each week as a share of that week's (non-cancelled) orders. */
+function weeklyReturnRate(orders: AmazonOrder[], returns: AmazonReturn[], range: { from: Date; to: Date }) {
+  const keyOf = (value: string) => format(startOfWeek(parseISO(value), { weekStartsOn: 1 }), "yyyy-MM-dd");
+  const map = new Map<string, { orders: number; returns: number }>();
+  for (let d = startOfWeek(range.from, { weekStartsOn: 1 }); d <= range.to; d = addDays(d, 7)) {
+    map.set(format(d, "yyyy-MM-dd"), { orders: 0, returns: 0 });
+  }
+  for (const o of orders) {
+    if (isCancelled(o) || !inRange(o.orderDate, range)) continue;
+    const bucket = map.get(keyOf(o.orderDate));
+    if (bucket) bucket.orders += 1;
+  }
+  for (const r of returns) {
+    if (!inRange(r.createdAt, range)) continue;
+    const bucket = map.get(keyOf(r.createdAt));
+    if (bucket) bucket.returns += 1;
+  }
+  return [...map.entries()].map(([week, v]) => ({
+    week,
+    ...v,
+    rate: v.orders ? Math.round((v.returns / v.orders) * 1000) / 10 : null,
+  }));
 }
 
 function orderStatusPie(orders: AmazonOrder[]) {
