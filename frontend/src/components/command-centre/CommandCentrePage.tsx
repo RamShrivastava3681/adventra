@@ -5,7 +5,6 @@ import {
   AlertTriangle,
   ArrowRight,
   Banknote,
-  Calendar,
   ChevronDown,
   CheckCircle2,
   Clock,
@@ -19,7 +18,6 @@ import {
   ShoppingCart,
   Store,
   TrendingUp,
-  Wallet,
 } from "lucide-react";
 import { fmtCompact, fmtFull } from "@/components/command-overview/cards";
 import { useCommandSummary } from "@/hooks/useCommandSummary";
@@ -129,30 +127,7 @@ const KPI_CATALOG: KpiDef[] = [
     default: true,
     description: "Total payables with overdue amount and open bill count",
   },
-  {
-    key: "available-cash",
-    name: "Available Cash",
-    category: "Cash & Liquidity",
-    title: "Available Cash",
-    subtitle: "+4.8% vs last month",
-    valueFormatter: (v) => "₹" + Number(v ?? 0).toLocaleString("en-IN", { maximumFractionDigits: 0 }),
-    subtextFormatter: (data) => "Current liquid cash balance",
-    icon: <Wallet className="h-4 w-4" />,
-    default: false,
-    description: "Current liquid cash balance vs last month",
-  },
-  {
-    key: "cash-forecast",
-    name: "Cash Flow Command (30-Day Forecast)",
-    category: "Cash & Liquidity",
-    title: "Cash Flow Command",
-    subtitle: "Today · +15d · +30d",
-    valueFormatter: (v) => "₹" + Number(v ?? 0).toLocaleString("en-IN", { maximumFractionDigits: 0 }),
-    subtextFormatter: (data) => "View cash forecast trajectory",
-    icon: <Calendar className="h-4 w-4" />,
-    default: false,
-    description: "30-day cash position forecast with near-term trajectory",
-  },
+
   {
     key: "purchases-mtd",
     name: "Purchases MTD",
@@ -372,22 +347,6 @@ function useKpiData(
         value: fmtFull(total),
         subtext: fmtCompact(overdueTotal) + " overdue · " + overdueCount + " open bills",
         alert: overdueCount > 0,
-      };
-    }
-    case "available-cash": {
-      const availableCash = cd.availableCash;
-      const value = availableCash ?? 1000000;
-      return {
-        value: fmtFull(value),
-        subtext: "+4.8% vs last month",
-        alert: false,
-      };
-    }
-    case "cash-forecast": {
-      return {
-        value: fmtFull(1000000),
-        subtext: "Today · +15d · +30d",
-        alert: false,
       };
     }
     case "purchases-mtd": {

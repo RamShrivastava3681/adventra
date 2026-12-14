@@ -106,15 +106,6 @@ function buildNavSections(roles: string[]): NavSection[] {
     to: "/app/tasks",
   };
 
-  // Marketplace exceptions - top-level so failed imports/orders are one click
-  // away instead of being buried inside the Marketplace Hub group.
-  const exceptionsSection: NavSection = {
-    type: "single",
-    label: "Exceptions",
-    icon: AlertTriangle,
-    to: "/app/amazon-exceptions",
-  };
-
   // Checker — visible to checker + admin
   const checkerSection: NavSection | null =
     (isChecker || isAdmin)
@@ -265,7 +256,6 @@ function buildNavSections(roles: string[]): NavSection[] {
   const sections = [
     dashboardSection,
     myQueueSection,
-    exceptionsSection,
     workspaceSection,
     checkerSection,
     financeSection,

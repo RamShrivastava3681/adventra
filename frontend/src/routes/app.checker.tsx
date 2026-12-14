@@ -333,6 +333,33 @@ function CheckerPage() {
       };
     }),
   ];
+  /* ── Creator-name resolution (admin only — /admin/users is admin-gated) ── */
+  const usersQ = useQuery({
+    queryKey: ["checker-users"],
+    enabled: !!isAdmin,
+    retry: false,
+    queryFn: async () => {
+      try {
+        return await api.admin.users();
+      } catch {
+        return [];
+      }
+    },
+  });
+  const userMap = useMemo(() => {
+    const m: Record<string, string> = {};
+    for (const u of usersQ.data ?? []) {
+      m[u.id] = u.contact_name ?? u.contactName ?? u.name ?? u.email;
+    }
+    return m;
+  }, [usersQ.data]);
+
+  function creatorFor(direct: string | null | undefined, clientId?: string | null) {
+    if (direct) return direct;
+    if (isAdmin) return userMap[clientId ?? ""] ?? null;
+    return null;
+  }
+
   /* ── Unified queue across all document types ── */
   const items: QueueItem[] = useMemo(() => {
     const out: QueueItem[] = [];
@@ -1007,11 +1034,4 @@ function CheckerPage() {
 }
 
 /* ── Helper: creator name resolution (admin only — /admin/users is admin-gated) ── */
-function creatorFor(direct: string | null | undefined, clientId?: string | null) {
-  if (direct) return direct;
-  if (isAdmin) {
-    // @ts-expect-error — userMap may be undefined at runtime
-    return userMap[clientId ?? ""] ?? null;
-  }
-  return null;
-}
+/* defined inside component below so it can access userMap and isAdmin */
