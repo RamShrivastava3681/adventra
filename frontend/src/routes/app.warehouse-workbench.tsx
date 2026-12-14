@@ -776,7 +776,7 @@ function WarehouseWorkbenchPage() {
           )}
           {section === "stock" && <StockPanel />}
           {section === "samples" && <SamplesPanel />}
-          {section === "tasks" && <WarehouseTasksPanel />}
+          {section === "tasks" && <WarehouseTasksPanel embedded />}
           {section === "inventory" && (
             <PanelErrorBoundary label="Inventory">
               <InventoryPanel initialViewMode="detailed" />

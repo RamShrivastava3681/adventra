@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import api from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
 import {
@@ -496,7 +496,7 @@ function CheckerPage() {
         action: string;
         detail: string | null;
         reviewed_at: string;
-        side: "po" | "proforma" | "po" | "note";
+        side: "sale" | "purchase" | "proforma" | "po" | "note";
       }> = [];
       for (const p of purchases) {
         if ((p as any).reviewed_by === uid && (p as any).reviewed_at) {
@@ -1033,5 +1033,64 @@ function CheckerPage() {
   );
 }
 
-/* ── Helper: creator name resolution (admin only — /admin/users is admin-gated) ── */
-/* defined inside component below so it can access userMap and isAdmin */
+function KpiCard({
+  label,
+  value,
+  sub,
+  icon,
+  tone = "neutral",
+}: {
+  label: string;
+  value: number;
+  sub: string;
+  icon: ReactNode;
+  tone?: "neutral" | "amber";
+}) {
+  return (
+    <div
+      className={`rounded-xl border bg-card p-5 shadow-sm ${
+        tone === "amber" ? "border-sem-attention/30" : "border-border"
+      }`}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+          {label}
+        </p>
+        <span className="flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-muted/40 text-primary">
+          {icon}
+        </span>
+      </div>
+      <div className="num mt-2 text-3xl font-semibold tracking-tight text-foreground">{value}</div>
+      <p className="mt-1 text-xs text-muted-foreground">{sub}</p>
+    </div>
+  );
+}
+
+function AgeRow({
+  label,
+  count,
+  sub,
+  tone,
+}: {
+  label: string;
+  count: number;
+  sub: string;
+  tone: "red" | "amber" | "blue";
+}) {
+  const toneClass = {
+    red: "border-sem-critical/20 bg-sem-critical/5 text-sem-critical",
+    amber: "border-sem-attention/20 bg-sem-attention/5 text-sem-attention",
+    blue: "border-primary/20 bg-primary/5 text-primary",
+  }[tone];
+  return (
+    <div
+      className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5 ${toneClass}`}
+    >
+      <div>
+        <div className="text-sm font-semibold">{label}</div>
+        <div className="text-[11px] text-muted-foreground">{sub}</div>
+      </div>
+      <span className="num text-lg font-semibold">{count}</span>
+    </div>
+  );
+}

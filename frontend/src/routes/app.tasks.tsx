@@ -1,184 +1,567 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect } from "react";
-import { useState } from "react";
+import {
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  Clock3,
+  Inbox,
+  ListChecks,
+  RefreshCw,
+  Search,
+} from "lucide-react";
+import { PageHeader, Card, EmptyState, fmtDate, fmtMoney } from "@/components/ledger-ui";
 import { useAuth } from "@/lib/auth-context";
-import { Inbox, ListTodo, Clock, AlertTriangle, CheckCircle2, Send, RefreshCw, Search } from "lucide-react";
-import { KpiCard } from "@/components/ui/kpi-card";
+import api from "@/lib/api-client";
+import { taskTarget } from "@/lib/workflow-target";
 
 export const Route = createFileRoute("/app/tasks")({
-  component: function TasksPage() {
-    var _user = useAuth();
-    var _filter = "pending";
-    var _search = "";
-    var _wfType = "all";
-    var _roleQueue = "all";
-    var _area = "all";
-    var _priority = "all";
-    var _page = 1;
-    var pageSize = 20;
+  component: TasksPage,
+});
 
-    useEffect(function () {
-      localStorage.setItem("action-centre-filters", JSON.stringify({ _filter, _search, _wfType, _roleQueue, _area, _priority, _page }));
-    }, [_filter, _search, _wfType, _roleQueue, _area, _priority, _page]);
+type WorkflowTask = {
+  id: string;
+  workflow_type?: string | null;
+  doc_type?: string | null;
+  doc_id?: string | null;
+  stage?: string | null;
+  linked_docs?: Array<{ type: string; id: string; number: string | null }>;
+  doc_number?: string | null;
+  counterparty?: string | null;
+  doc_status?: string | null;
+  owner_role?: string | null;
+  assigned_user?: string | null;
+  required_action?: string | null;
+  next_action?: string | null;
+  priority?: string | null;
+  due_date?: string | null;
+  amount?: number | null;
+  status?: string | null;
+  created_at?: string | null;
+  overdue?: boolean;
+};
 
-    useEffect(function () {
-      var stored = localStorage.getItem("action-centre-filters");
-      if (stored) {
-        var parsed = JSON.parse(stored);
-        _filter = parsed._filter || "pending";
-        _search = parsed._search || "";
-        _wfType = parsed._wfType || "all";
-        _roleQueue = parsed._roleQueue || "all";
-        _area = parsed._area || "all";
-        _priority = parsed._priority || "all";
-        _page = parsed._page || 1;
-      }
-    }, []);
+type QueueTab = "open" | "mine" | "due_today" | "overdue" | "completed";
+type Area = "Sales" | "Procurement" | "Warehouse" | "Finance" | "Tally" | "Marketplace" | "Other";
 
-    var _openQ = useQuery({
-      queryKey: ["workflow-tasks", "open"],
-      queryFn: function () { return { items: [], total: 0 }; },
-      refetchInterval: 60000,
+const PAGE_SIZE = 15;
+const AREA_BY_TYPE: Record<string, Area> = {
+  sales_order: "Sales",
+  sales_invoice: "Sales",
+  proforma: "Sales",
+  purchase_order: "Procurement",
+  purchase_invoice: "Procurement",
+  payment: "Finance",
+  grn: "Warehouse",
+  dispatch: "Warehouse",
+  tally: "Tally",
+  marketplace_exception: "Marketplace",
+};
+const TABS: Array<{ key: QueueTab; label: string }> = [
+  { key: "open", label: "All open" },
+  { key: "mine", label: "Assigned to me" },
+  { key: "due_today", label: "Due today" },
+  { key: "overdue", label: "Overdue" },
+  { key: "completed", label: "Completed" },
+];
+
+function localToday(): string {
+  const today = new Date();
+  const month = String(today.getMonth() + 1).padStart(2, "0");
+  const day = String(today.getDate()).padStart(2, "0");
+  return `${today.getFullYear()}-${month}-${day}`;
+}
+
+function dueDay(task: WorkflowTask): string | null {
+  return task.due_date ? String(task.due_date).slice(0, 10) : null;
+}
+
+function isOverdue(task: WorkflowTask): boolean {
+  const due = dueDay(task);
+  return !!task.overdue || (!!due && due < localToday() && task.status !== "done");
+}
+
+function taskType(task: WorkflowTask): string {
+  return String(task.doc_type ?? task.workflow_type ?? "workflow task");
+}
+
+function taskTitle(task: WorkflowTask): string {
+  const type = taskType(task).replace(/_/g, " ");
+  const label = type.replace(/\b\w/g, (letter) => letter.toUpperCase());
+  return task.doc_number ? `${label} ${task.doc_number}` : label;
+}
+
+function taskOwner(task: WorkflowTask): string {
+  return String(task.owner_role ?? "Unassigned")
+    .replace(/_/g, " ")
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function taskArea(task: WorkflowTask): Area {
+  const role = String(task.owner_role ?? "").toLowerCase();
+  const stage = String(task.stage ?? "").toLowerCase();
+  if (role.includes("tally") || stage.includes("tally")) return "Tally";
+  if (role.includes("marketplace") || stage.includes("marketplace")) return "Marketplace";
+  if (role.includes("warehouse")) return "Warehouse";
+  if (role.includes("procurement")) return "Procurement";
+  if (role.includes("finance") || role.includes("treasury")) return "Finance";
+  return AREA_BY_TYPE[taskType(task)] ?? "Other";
+}
+
+function taskPriority(task: WorkflowTask): string {
+  return String(task.priority ?? "normal").replace(/^\w/, (letter) => letter.toUpperCase());
+}
+
+function KpiTile({
+  label,
+  value,
+  detail,
+  icon,
+  active,
+  onClick,
+}: {
+  label: string;
+  value: number;
+  detail: string;
+  icon: ReactNode;
+  active?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`rounded-2xl border bg-card p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md ${
+        active
+          ? "border-primary/40 ring-1 ring-primary/15"
+          : "border-border hover:border-primary/25"
+      }`}
+    >
+      <span className="flex items-center justify-between gap-3">
+        <span className="text-xs font-medium text-muted-foreground">{label}</span>
+        <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-background text-primary">
+          {icon}
+        </span>
+      </span>
+      <span className="num mt-3 block text-2xl font-semibold tracking-tight">{value}</span>
+      <span className="mt-1 block text-xs text-muted-foreground">{detail}</span>
+    </button>
+  );
+}
+
+export function TasksPage({ embedded = false }: { embedded?: boolean } = {}) {
+  const { user } = useAuth();
+  const navigate = useNavigate();
+  const [tab, setTab] = useState<QueueTab>("open");
+  const [search, setSearch] = useState("");
+  const [area, setArea] = useState("all");
+  const [priority, setPriority] = useState("all");
+  const [workflow, setWorkflow] = useState("all");
+  const [page, setPage] = useState(1);
+
+  const openQuery = useQuery({
+    queryKey: ["workflow-tasks", "open"],
+    queryFn: () => api.workflowTasks.list({ status: "open" }),
+    staleTime: 15_000,
+    refetchInterval: 30_000,
+  });
+  const completedQuery = useQuery({
+    queryKey: ["workflow-tasks", "done"],
+    queryFn: () => api.workflowTasks.list({ status: "done" }),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+  });
+
+  const openTasks = useMemo(() => (openQuery.data ?? []) as WorkflowTask[], [openQuery.data]);
+  const completedTasks = useMemo(
+    () => (completedQuery.data ?? []) as WorkflowTask[],
+    [completedQuery.data],
+  );
+  const today = localToday();
+  const mineCount = openTasks.filter((task) => task.assigned_user === user?.id).length;
+  const dueTodayCount = openTasks.filter((task) => dueDay(task) === today).length;
+  const overdueCount = openTasks.filter(isOverdue).length;
+
+  const source = tab === "completed" ? completedTasks : openTasks;
+  const filteredTasks = useMemo(() => {
+    let rows = source;
+    if (tab === "mine") rows = rows.filter((task) => task.assigned_user === user?.id);
+    if (tab === "due_today") rows = rows.filter((task) => dueDay(task) === today);
+    if (tab === "overdue") rows = rows.filter(isOverdue);
+    if (area !== "all") rows = rows.filter((task) => taskArea(task) === area);
+    if (priority !== "all")
+      rows = rows.filter((task) => String(task.priority ?? "normal").toLowerCase() === priority);
+    if (workflow !== "all") rows = rows.filter((task) => taskType(task) === workflow);
+    const term = search.trim().toLowerCase();
+    if (term) {
+      rows = rows.filter((task) =>
+        [
+          taskTitle(task),
+          task.counterparty,
+          task.required_action,
+          task.next_action,
+          task.doc_status,
+          taskOwner(task),
+        ]
+          .filter(Boolean)
+          .some((value) => String(value).toLowerCase().includes(term)),
+      );
+    }
+    return [...rows].sort(
+      (a, b) =>
+        Number(isOverdue(b)) - Number(isOverdue(a)) ||
+        String(a.due_date ?? "9999").localeCompare(String(b.due_date ?? "9999")) ||
+        String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")),
+    );
+  }, [area, priority, search, source, tab, today, user?.id, workflow]);
+
+  const areaOptions = useMemo(() => [...new Set(openTasks.map(taskArea))].sort(), [openTasks]);
+  const workflowOptions = useMemo(() => [...new Set(openTasks.map(taskType))].sort(), [openTasks]);
+  const totalPages = Math.max(1, Math.ceil(filteredTasks.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const pageItems = filteredTasks.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+  const activeQuery = tab === "completed" ? completedQuery : openQuery;
+
+  function changeTab(nextTab: QueueTab) {
+    setTab(nextTab);
+    setPage(1);
+  }
+
+  function clearFilters() {
+    setSearch("");
+    setArea("all");
+    setPriority("all");
+    setWorkflow("all");
+    setPage(1);
+  }
+
+  function openTask(task: WorkflowTask) {
+    const target = taskTarget({
+      docType: task.doc_type ?? task.workflow_type,
+      docId: task.doc_id,
+      stage: task.stage,
+      linkedDocs: task.linked_docs,
     });
+    if (target.modal === "record_irn_ewb") {
+      void navigate({ to: "/app/invoices", search: { irnFor: target.id ?? task.doc_id ?? "" } });
+      return;
+    }
+    if (target.modal === "tally_create_confirm") {
+      void navigate({ to: "/app/tally-connector" });
+      return;
+    }
+    if (target.to) {
+      void navigate({
+        to: target.to as never,
+        search: (target.search ?? {}) as never,
+      });
+      return;
+    }
+    void navigate({ to: "/app/dashboard" });
+  }
 
-    var _rows = _openQ.data?.items ?? [];
-    var _total = _openQ.data?.total ?? 0;
-    var _totalPages = Math.max(1, Math.ceil(_total / pageSize));
+  const content = (
+    <main className="mx-auto w-full max-w-[1600px] space-y-6 px-4 py-6 md:px-8 md:py-8">
+      <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <KpiTile
+          label="Open actions"
+          value={openTasks.length}
+          detail="Across visible workflow queues"
+          icon={<Inbox className="h-4 w-4" />}
+          active={tab === "open"}
+          onClick={() => changeTab("open")}
+        />
+        <KpiTile
+          label="Assigned to me"
+          value={mineCount}
+          detail="Assigned to your user"
+          icon={<ListChecks className="h-4 w-4" />}
+          active={tab === "mine"}
+          onClick={() => changeTab("mine")}
+        />
+        <KpiTile
+          label="Due today"
+          value={dueTodayCount}
+          detail="Tasks due today"
+          icon={<Clock3 className="h-4 w-4" />}
+          active={tab === "due_today"}
+          onClick={() => changeTab("due_today")}
+        />
+        <KpiTile
+          label="Overdue"
+          value={overdueCount}
+          detail="Past due or marked overdue"
+          icon={<AlertTriangle className="h-4 w-4" />}
+          active={tab === "overdue"}
+          onClick={() => changeTab("overdue")}
+        />
+      </section>
 
-    return (
-      <div className="min-h-screen bg-background pb-20">
-        <section className="grid grid-cols-1 md:grid-cols-6 gap-4 mb-6">
-          <KpiCard title="Mine" subtitle="3 active" value={3} icon={<Inbox className="h-4 w-4" />} />
-          <KpiCard title="Pending" subtitle="5 open" value={5} icon={<ListTodo className="h-4 w-4" />} />
-          <KpiCard title="Due Today" subtitle="2 SLA due" value={2} icon={<Clock className="h-4 w-4" />} />
-          <KpiCard title="Overdue" subtitle="1 past SLA" value={1} icon={<AlertTriangle className="h-4 w-4" />} />
-          <KpiCard title="Rejected" subtitle="0 rejected" value={0} icon={<Send className="h-4 w-4" />} />
-          <KpiCard title="Completed" subtitle="4 resolved" value={4} icon={<CheckCircle2 className="h-4 w-4" />} />
-        </section>
+      <Card>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <nav className="flex flex-wrap gap-1" aria-label="Action Centre filters">
+            {TABS.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => changeTab(item.key)}
+                aria-current={tab === item.key ? "page" : undefined}
+                className={`rounded-lg px-3 py-2 text-sm font-medium transition ${
+                  tab === item.key
+                    ? "bg-primary/10 text-primary"
+                    : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"
+                }`}
+              >
+                {item.label}
+                {item.key === "completed" && (
+                  <span className="ml-1.5 rounded-full bg-muted px-1.5 py-0.5 text-[10px]">
+                    {completedTasks.length}
+                  </span>
+                )}
+              </button>
+            ))}
+          </nav>
+          <button
+            type="button"
+            onClick={() => {
+              void openQuery.refetch();
+              void completedQuery.refetch();
+            }}
+            disabled={openQuery.isFetching || completedQuery.isFetching}
+            className="inline-flex h-9 items-center gap-2 rounded-lg border border-border px-3 text-sm font-medium transition hover:border-primary/40 hover:text-primary disabled:opacity-60"
+          >
+            <RefreshCw
+              className={`h-4 w-4 ${openQuery.isFetching || completedQuery.isFetching ? "animate-spin" : ""}`}
+            />
+            Refresh
+          </button>
+        </div>
 
-        <section className="rounded-xl border border-border bg-card p-6 mb-8">
-          <div className="flex flex-wrap items-center gap-4">
-            <div className="flex gap-1 bg-muted/30 rounded-xl p-2">
-              <span className="rounded-full border px-3 py-1.5 text-xs font-medium transition-colors"
-                onClick={() => { _filter = "mine"; _page = 1; }} style={{ marginRight: 8 }}>
-                Mine
-                <span className="ml-0.5 rounded-full px-1.5 text-[10px]">3</span>
-              </span>
-              <span className="rounded-full border px-3 py-1.5 text-xs font-medium transition-colors"
-                onClick={() => { _filter = "pending"; _page = 1; }} style={{ marginRight: 8 }}>
-                Pending
-                <span className="ml-0.5 rounded-full px-1.5 text-[10px]">5</span>
-              </span>
-              <span className="rounded-full border px-3 py-1.5 text-xs font-medium transition-colors"
-                onClick={() => { _filter = "due_today"; _page = 1; }} style={{ marginRight: 8 }}>
-                Due today
-                <span className="ml-0.5 rounded-full px-1.5 text-[10px]">2</span>
-              </span>
-              <span className="rounded-full border px-3 py-1.5 text-xs font-medium transition-colors"
-                onClick={() => { _filter = "overdue"; _page = 1; }} style={{ marginRight: 8 }}>
-                Overdue
-                <span className="ml-0.5 rounded-full px-1.5 text-[10px]">1</span>
-              </span>
-              <span className="rounded-full border px-3 py-1.5 text-xs font-medium transition-colors"
-                onClick={() => { _filter = "rejected"; _page = 1; }} style={{ marginRight: 8 }}>
-                Rejected
-                <span className="ml-0.5 rounded-full px-1.5 text-[10px]">0</span>
-              </span>
-              <span className="rounded-full border px-3 py-1.5 text-xs font-medium transition-colors"
-                onClick={() => { _filter = "completed"; _page = 1; }} style={{ marginRight: 8 }}>
-                Completed
-                <span className="ml-0.5 rounded-full px-1.5 text-[10px]">4</span>
-              </span>
-            </div>
+        <div className="mt-5 grid gap-3 border-t border-border/70 pt-5 md:grid-cols-2 xl:grid-cols-5">
+          <label className="relative xl:col-span-2">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <input
+              value={search}
+              onChange={(event) => {
+                setSearch(event.target.value);
+                setPage(1);
+              }}
+              placeholder="Search document, customer, or action"
+              className="h-10 w-full rounded-lg border border-border bg-background pl-9 pr-3 text-sm outline-none transition focus:border-primary"
+            />
+          </label>
+          <select
+            value={area}
+            onChange={(event) => {
+              setArea(event.target.value);
+              setPage(1);
+            }}
+            className="h-10 rounded-lg border border-border bg-background px-3 text-sm"
+          >
+            <option value="all">All areas</option>
+            {areaOptions.map((option) => (
+              <option key={option} value={option}>
+                {option}
+              </option>
+            ))}
+          </select>
+          <select
+            value={priority}
+            onChange={(event) => {
+              setPriority(event.target.value);
+              setPage(1);
+            }}
+            className="h-10 rounded-lg border border-border bg-background px-3 text-sm"
+          >
+            <option value="all">All priorities</option>
+            {["urgent", "high", "normal", "low"].map((option) => (
+              <option key={option} value={option}>
+                {option[0].toUpperCase() + option.slice(1)}
+              </option>
+            ))}
+          </select>
+          <select
+            value={workflow}
+            onChange={(event) => {
+              setWorkflow(event.target.value);
+              setPage(1);
+            }}
+            className="h-10 rounded-lg border border-border bg-background px-3 text-sm"
+          >
+            <option value="all">All workflows</option>
+            {workflowOptions.map((option) => (
+              <option key={option} value={option}>
+                {option.replace(/_/g, " ")}
+              </option>
+            ))}
+          </select>
+        </div>
+      </Card>
 
-            <select value={_area} className="rounded-md border border-border bg-card px-3 py-2 text-sm">
-              <option value="all">All areas</option>
-              <option value="Sales">Sales</option>
-              <option value="Procurement">Procurement</option>
-              <option value="Warehouse">Warehouse</option>
-              <option value="Finance">Finance</option>
-              <option value="Tally">Tally</option>
-              <option value="Marketplace">Marketplace</option>
-            </select>
-
-            <select value={_priority} className="rounded-md border border-border bg-card px-3 py-2 text-sm">
-              <option value="all">All priorities</option>
-              <option value="urgent">Urgent</option>
-              <option value="high">High</option>
-              <option value="normal">Normal</option>
-              <option value="low">Low</option>
-            </select>
-
-            <select value={_wfType} className="rounded-md border border-border bg-card px-3 py-2 text-sm">
-              <option value="all">All workflows</option>
-              <option value="sales_order">Sales Order</option>
-              <option value="purchase_order">Purchase Order</option>
-              <option value="purchase_invoice">Purchase Invoice</option>
-              <option value="sales_invoice">Sales Invoice</option>
-            </select>
-
-            <select value={_roleQueue} className="rounded-md border border-border bg-card px-3 py-2 text-sm">
-              <option value="all">All queues</option>
-              <option value="operator">Operator queue</option>
-              <option value="manager">Manager queue</option>
-              <option value="finance">Finance queue</option>
-            </select>
-
-            <div className="relative">
-              <Search className="absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-              <input value={_search} placeholder="Search doc no., customer, action…"
-                className="w-full rounded-md border border-border bg-card py-2.5 pl-10 pr-3 text-sm outline-none focus:border-primary" />
-            </div>
-
-            <button onClick={() => { _filter = "pending"; _search = ""; _area = "all"; _priority = "all"; _wfType = "all"; _roleQueue = "all"; _page = 1; }}
-              className="ml-3 rounded-md border border-transparent bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary/20 transition-colors">
-              Clear filters
+      <Card
+        title={tab === "completed" ? "Completed workflow actions" : "Current workflow actions"}
+        action={
+          <span className="text-xs text-muted-foreground">
+            {filteredTasks.length} {filteredTasks.length === 1 ? "item" : "items"}
+          </span>
+        }
+      >
+        {activeQuery.isLoading ? (
+          <div className="flex items-center justify-center gap-2 py-14 text-sm text-muted-foreground">
+            <RefreshCw className="h-4 w-4 animate-spin" /> Loading live workflow tasks…
+          </div>
+        ) : activeQuery.isError ? (
+          <div className="rounded-xl border border-sem-critical/20 bg-sem-critical/5 px-4 py-8 text-center">
+            <AlertTriangle className="mx-auto h-6 w-6 text-sem-critical" />
+            <p className="mt-2 text-sm font-semibold">Could not load workflow tasks</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {activeQuery.error instanceof Error ? activeQuery.error.message : "Please try again."}
+            </p>
+            <button
+              onClick={() => void activeQuery.refetch()}
+              className="mt-4 rounded-lg border border-border px-3 py-2 text-xs font-semibold hover:border-primary/40 hover:text-primary"
+            >
+              Retry
             </button>
           </div>
-        </section>
+        ) : pageItems.length === 0 ? (
+          <EmptyState
+            icon={<CheckCircle2 className="h-6 w-6" />}
+            title={
+              tab === "completed" ? "No completed tasks found" : "No tasks match these filters"
+            }
+            description={
+              tab === "completed"
+                ? "Completed workflow tasks will appear here."
+                : "Your live queue is clear for this view."
+            }
+            action={
+              search || area !== "all" || priority !== "all" || workflow !== "all" ? (
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  className="rounded-lg border border-border px-3 py-2 text-xs font-semibold hover:border-primary/40 hover:text-primary"
+                >
+                  Clear filters
+                </button>
+              ) : undefined
+            }
+          />
+        ) : (
+          <>
+            <div className="-mx-5 overflow-x-auto table-wrap">
+              <table className="table-premium w-full min-w-[850px] text-sm">
+                <thead className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                  <tr className="border-b border-border bg-muted/30">
+                    <th className="px-5 py-3 text-left font-semibold">Document</th>
+                    <th className="px-4 py-3 text-left font-semibold">Area</th>
+                    <th className="px-4 py-3 text-left font-semibold">Next action</th>
+                    <th className="px-4 py-3 text-left font-semibold">Owner</th>
+                    <th className="px-4 py-3 text-left font-semibold">Due</th>
+                    <th className="px-4 py-3 text-right font-semibold">Open</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pageItems.map((task) => (
+                    <tr
+                      key={task.id}
+                      className="border-b border-border/60 transition hover:bg-muted/30"
+                    >
+                      <td className="px-5 py-3">
+                        <div className="font-medium">{taskTitle(task)}</div>
+                        <div className="text-xs text-muted-foreground">
+                          {task.counterparty ?? task.doc_status ?? "Workflow task"}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-muted-foreground">{taskArea(task)}</td>
+                      <td className="px-4 py-3">
+                        <div>{task.required_action ?? task.next_action ?? "Review document"}</div>
+                        <div
+                          className={`mt-0.5 text-[10px] font-semibold ${
+                            taskPriority(task).toLowerCase() === "urgent" ||
+                            taskPriority(task).toLowerCase() === "high"
+                              ? "text-sem-attention"
+                              : "text-muted-foreground"
+                          }`}
+                        >
+                          {taskPriority(task)}
+                          {task.amount != null ? ` · ${fmtMoney(task.amount)}` : ""}
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-muted-foreground">{taskOwner(task)}</td>
+                      <td className="px-4 py-3">
+                        {task.due_date ? (
+                          <span className={isOverdue(task) ? "font-medium text-sem-critical" : ""}>
+                            {isOverdue(task) ? "Overdue · " : ""}
+                            {fmtDate(task.due_date)}
+                          </span>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => openTask(task)}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground transition hover:-translate-y-px hover:shadow-sm"
+                        >
+                          Open <ArrowRight className="h-3.5 w-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
 
-        <section className="space-y-6">
-          {_openQ.isLoading ? (
-            <div className="rounded-xl border border-border bg-card p-12 text-center">
-              <RefreshCw className="h-6 w-6 animate-spin mx-auto mb-3" />
-              <p>Loading queue…</p>
-            </div>
-          ) : _rows.length === 0 ? (
-            <div className="rounded-xl border border-border bg-card p-12 text-center">
-              <CheckCircle2 className="h-8 w-8 text-sem-success mx-auto mb-2" />
-              <p>No tasks match this filter — the queue is clear.</p>
-            </div>
-          ) : (
-            <div>
-              <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
-                <div className="rounded-xl border border-border bg-card p-5 shadow-sm">
-                  <p>Task 1: Sales Order SO-2024-001</p>
-                  <p>Approve payment $5,000</p>
-                </div>
-                <div className="rounded-xl border border-border bg-card p-5 shadow-sm">
-                  <p>Task 2: Purchase Invoice PI-2024-015</p>
-                  <p>Record GRN for PQ-2024-088</p>
-                </div>
-                <div className="rounded-xl border border-border bg-card p-5 shadow-sm">
-                  <p>Task 3: Sales Invoice SI-2024-112</p>
-                  <p>Tally entry required</p>
+            {totalPages > 1 && (
+              <div className="mt-4 flex items-center justify-between border-t border-border/70 pt-4 text-xs text-muted-foreground">
+                <span>
+                  Showing {(currentPage - 1) * PAGE_SIZE + 1}–
+                  {Math.min(currentPage * PAGE_SIZE, filteredTasks.length)} of{" "}
+                  {filteredTasks.length}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPage((current) => Math.max(1, current - 1))}
+                    disabled={currentPage === 1}
+                    className="rounded-lg border border-border px-3 py-1.5 disabled:opacity-40"
+                  >
+                    Previous
+                  </button>
+                  <span>
+                    {currentPage} / {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPage((current) => Math.min(totalPages, current + 1))}
+                    disabled={currentPage === totalPages}
+                    className="rounded-lg border border-border px-3 py-1.5 disabled:opacity-40"
+                  >
+                    Next
+                  </button>
                 </div>
               </div>
-              {_total > pageSize && (
-                <div className="flex items-center justify-between py-4 pt-6 border-t border-border/60">
-                  <span className="text-xs text-muted-foreground">Showing 1-3 of 15</span>
-                  <div className="flex items-center gap-2">
-                    <button className="rounded-md border border-border px-3 py-1.5 text-sm font-medium disabled:opacity-40">Previous</button>
-                    <span>Page 1 of 3</span>
-                    <button className="rounded-md border border-border px-3 py-1.5 text-sm font-medium disabled:opacity-40">Next</button>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-        </section>
-      </div>
-    );
-  },
-});
+            )}
+          </>
+        )}
+      </Card>
+    </main>
+  );
+
+  return (
+    <div>
+      {!embedded && (
+        <PageHeader
+          eyebrow="Workflow"
+          title="Action Centre"
+          description="Live work queues with direct links to the documents and actions already in your workflow."
+          icon={<ListChecks className="h-5 w-5" />}
+        />
+      )}
+      {content}
+    </div>
+  );
+}

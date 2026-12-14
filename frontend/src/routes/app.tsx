@@ -20,7 +20,6 @@ import {
   Menu,
   Mail,
   ShoppingBag,
-  Briefcase,
   PackageCheck,
   BarChart3,
   AlertTriangle,
@@ -164,12 +163,6 @@ function buildNavSections(roles: string[]): NavSection[] {
         }
       : null;
 
-  // CRM is also available directly from the sidebar for sales reps and admins.
-  const crmSection: NavSection | null =
-    (isSalesRep || isAdmin)
-      ? { type: "single", label: "CRM", icon: Users, to: "/app/crm" }
-      : null;
-
   // Sales reps keep their standalone Naughty List entry — the workbench
   // replaces the document tabs, not their own tools.
   const salesRepExtras: NavSection[] = isSalesRep
@@ -226,12 +219,6 @@ function buildNavSections(roles: string[]): NavSection[] {
         }
       : null;
 
-  // My Workspace — present for checker, treasury, operations, sales rep
-  const workspaceSection: NavSection | null =
-    (isChecker || isTreasury || isOperations || isSalesRep)
-      ? { type: "single", label: "My Workspace", icon: Briefcase, to: "/app/workspace" }
-      : null;
-
   // E-Commerce / Marketplace Hub — Demo & PoC Flow
   const marketplaceSection: NavSection = {
     type: "group",
@@ -256,13 +243,11 @@ function buildNavSections(roles: string[]): NavSection[] {
   const sections = [
     dashboardSection,
     myQueueSection,
-    workspaceSection,
     checkerSection,
     financeSection,
     tallySection,
     procurementSection,
     salesSection,
-    crmSection,
     marketplaceSection,
     ...salesRepExtras,
     catalogueSection,

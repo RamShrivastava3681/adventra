@@ -58,10 +58,10 @@ const ACTIVITY_TYPES = ["call", "email", "meeting", "note", "task"];
 
 type Tab = "pipeline" | "leads" | "opportunities" | "activities";
 
-function CRMPage() {
+export function CRMPage({ initialTab = "pipeline" }: { initialTab?: Tab } = {}) {
   const { user, isSalesRep, isAdmin, isClient } = useAuth();
   const readOnly = !!useViewAsUserId(); // reporting manager viewing a team member
-  const [tab, setTab] = useState<Tab>("pipeline");
+  const [tab, setTab] = useState<Tab>(initialTab);
   const [newLead, setNewLead] = useState(false);
   const [newOpp, setNewOpp] = useState(false);
   const [newAct, setNewAct] = useState(false);

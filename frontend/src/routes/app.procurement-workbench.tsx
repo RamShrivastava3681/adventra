@@ -898,7 +898,7 @@ function ProcurementWorkbenchPage() {
               onOpenHandled={clearPendingDoc}
             />
           )}
-          {section === "tasks" && <ProcTasksPanel />}
+          {section === "tasks" && <ProcTasksPanel embedded />}
         </Suspense>
       )}
     </div>
