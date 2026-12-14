@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState, useMemo } from "react";
+import { usePagination, TablePagination } from "@/components/ui/table-pagination";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   BarChart,
@@ -476,6 +477,12 @@ export function FlipkartDashboardPage() {
     });
     return Object.entries(counts).map(([name, value]) => ({ name, value }));
   }, [orders]);
+
+  // Client-side pagination for the list tabs
+  const ordersPg = usePagination(filteredOrders, 20, { dateRange, selectedStatus, selectedFulfilment, searchQuery });
+  const inventoryPg = usePagination(inventory, 20);
+  const listingsPg = usePagination(listings, 20);
+  const returnsPg = usePagination(returns, 20);
 
   const copyEnvSnippet = () => {
     const snippet = `FLIPKART_APP_ID=your_flipkart_app_id\nFLIPKART_APP_SECRET=your_flipkart_app_secret\nFLIPKART_SELLER_ID=your_seller_id\nFLIPKART_API_ENDPOINT=https://api.flipkart.net/sellers\nFLIPKART_SANDBOX=false`;
@@ -979,7 +986,7 @@ export function FlipkartDashboardPage() {
                       </TableCell>
                     </TableRow>
                   ) : (
-                    filteredOrders.map((o) => (
+                    ordersPg.pageRows.map((o) => (
                       <TableRow
                         key={o.id}
                         className="cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/50"
@@ -1029,6 +1036,7 @@ export function FlipkartDashboardPage() {
                 </TableBody>
               </Table>
             </div>
+            {!loadingOrders && <TablePagination pagination={ordersPg} label="orders" className="px-4 border-t border-slate-200 dark:border-slate-800" />}
           </div>
         </TabsContent>
 
@@ -1075,7 +1083,7 @@ export function FlipkartDashboardPage() {
                       </TableCell>
                     </TableRow>
                   ) : (
-                    inventory.map((item) => (
+                    inventoryPg.pageRows.map((item) => (
                       <TableRow key={item.id}>
                         <TableCell className="text-xs font-medium text-slate-800 dark:text-slate-200 max-w-sm truncate">
                           {item.title}
@@ -1110,6 +1118,7 @@ export function FlipkartDashboardPage() {
                 </TableBody>
               </Table>
             </div>
+            {!loadingInventory && <TablePagination pagination={inventoryPg} label="SKUs" className="px-4 border-t border-slate-200 dark:border-slate-800" />}
           </div>
         </TabsContent>
 
@@ -1156,7 +1165,7 @@ export function FlipkartDashboardPage() {
                       </TableCell>
                     </TableRow>
                   ) : (
-                    listings.map((item) => (
+                    listingsPg.pageRows.map((item) => (
                       <TableRow key={item.id}>
                         <TableCell className="text-xs">
                           <span className="font-mono text-blue-600 dark:text-blue-400 font-semibold block">{item.fsn}</span>
@@ -1199,6 +1208,7 @@ export function FlipkartDashboardPage() {
                 </TableBody>
               </Table>
             </div>
+            {!loadingListings && <TablePagination pagination={listingsPg} label="listings" className="px-4 border-t border-slate-200 dark:border-slate-800" />}
           </div>
         </TabsContent>
 
@@ -1244,7 +1254,7 @@ export function FlipkartDashboardPage() {
                       </TableCell>
                     </TableRow>
                   ) : (
-                    returns.map((r) => (
+                    returnsPg.pageRows.map((r) => (
                       <TableRow key={r.id}>
                         <TableCell className="text-xs font-mono">
                           <span className="font-semibold text-slate-900 dark:text-slate-100 block">{r.returnId}</span>
@@ -1274,6 +1284,7 @@ export function FlipkartDashboardPage() {
                 </TableBody>
               </Table>
             </div>
+            {!loadingReturns && <TablePagination pagination={returnsPg} label="returns" className="px-4 border-t border-slate-200 dark:border-slate-800" />}
           </div>
         </TabsContent>
 

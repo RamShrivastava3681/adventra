@@ -66,10 +66,6 @@ import {
   TableHead,
   TableRow,
   TableCell,
-  Pagination,
-  PaginationContent,
-  PaginationItem,
-  PaginationEllipsis,
   Skeleton,
   Button,
   Dialog,
@@ -102,10 +98,8 @@ import {
   TabsList,
   TabsTrigger,
   TabsContent,
-  PaginationLink,
-  PaginationPrevious,
-  PaginationNext,
 } from "@/components/ui";
+import { TablePagination, usePagination } from "@/components/ui/table-pagination";
 import { cn } from "@/lib/utils";
 import api from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
@@ -887,10 +881,6 @@ export function AmazonDashboardPage() {
     }
   };
 
-  // ── Pagination for orders table ──
-  const [ordersPage, setOrdersPage] = useState(1);
-  const ORDERS_PAGE_SIZE = 20;
-
   const loading =
     ordersQuery.isLoading ||
     inventoryQuery.isLoading ||
@@ -1460,8 +1450,6 @@ export function AmazonDashboardPage() {
             <TabsContent value="orders" className="border-none p-0">
               <OrdersSection
                 orders={filteredOrders}
-                setOrdersPage={setOrdersPage}
-                ordersPage={ordersPage}
                 viewOrder={viewOrder}
                 loading={ordersQuery.isLoading}
                 invoicesByOrder={invoicesByOrder}
@@ -2071,26 +2059,15 @@ export function AmazonDashboardPage() {
 
 function OrdersSection({
   orders,
-  setOrdersPage,
-  ordersPage,
   viewOrder,
   loading,
   invoicesByOrder,
 }: {
   orders: AmazonOrder[];
-  setOrdersPage: (p: number) => void;
-  ordersPage: number;
   viewOrder: (o: AmazonOrder) => void;
   loading: boolean;
   invoicesByOrder?: Map<string, AmazonInvoice[]>;
 }) {
-  const PAGE = 20;
-  const total = orders.length;
-  const totalPages = Math.max(1, Math.ceil(total / PAGE));
-  const page = Math.min(Math.max(ordersPage, 1), totalPages);
-  const start = (page - 1) * PAGE;
-  const pageOrders = orders.slice(start, start + PAGE);
-
   const statuses = [
     "Pending",
     "Unshipped",
@@ -2104,7 +2081,7 @@ function OrdersSection({
   const [search, setSearch] = useState("");
 
   const filtered = useMemo(() => {
-    return pageOrders.filter((o) => {
+    return orders.filter((o) => {
       const matchStatus = statusFilter === "all" || o.amazonOrderStatus === statusFilter;
       const q = search.toLowerCase();
       const matchSearch =
@@ -2113,7 +2090,8 @@ function OrdersSection({
         o.amazonSku.toLowerCase().includes(q);
       return matchStatus && matchSearch;
     });
-  }, [pageOrders, statusFilter, search]);
+  }, [orders, statusFilter, search]);
+  const pg = usePagination(filtered, 20, { statusFilter, search });
 
   return (
     <div className="space-y-4">
@@ -2172,7 +2150,7 @@ function OrdersSection({
               </tr>
             </thead>
             <tbody>
-              {filtered.map((o) => {
+              {pg.pageRows.map((o) => {
                 const matchedInvoices = invoicesByOrder?.get(o.amazonOrderId) ?? [];
                 const primaryInvoice = matchedInvoices[0];
                 return (
@@ -2227,41 +2205,7 @@ function OrdersSection({
           </table>
         </TableContainer>
       )}
-
-      <div className="flex items-center justify-between">
-        <p className="text-xs text-slate-500 dark:text-slate-400">
-          Showing {start + 1}-{Math.min(start + pageOrders.length, total)} of {total} orders
-        </p>
-        <Pagination className="flex w-auto justify-center mx-0">
-          <PaginationContent>
-            <PaginationPrevious onClick={() => setOrdersPage(Math.max(page - 1, 1))} />
-            {[1, 2, 3].map((p) => (
-              <PaginationItem key={p}>
-                <PaginationLink
-                  isActive={page === p}
-                  onClick={() => setOrdersPage(p)}
-                  aria-label={`Page ${p}`}
-                >
-                  {p}
-                </PaginationLink>
-              </PaginationItem>
-            ))}
-            {totalPages > 3 && <PaginationEllipsis />}
-            {totalPages > 3 && (
-              <PaginationItem>
-                <PaginationLink
-                  isActive={page === totalPages}
-                  onClick={() => setOrdersPage(totalPages)}
-                  aria-label={`Page ${totalPages}`}
-                >
-                  {totalPages}
-                </PaginationLink>
-              </PaginationItem>
-            )}
-            <PaginationNext onClick={() => setOrdersPage(Math.min(page + 1, totalPages))} />
-          </PaginationContent>
-        </Pagination>
-      </div>
+      {!loading && <TablePagination pagination={pg} label="orders" />}
     </div>
   );
 }
@@ -2291,6 +2235,7 @@ function InventorySection({
       return matchSearch && matchStock && matchChannel;
     });
   }, [items, search, stockFilter, channelFilter]);
+  const pg = usePagination(filtered, 20, { search, stockFilter, channelFilter });
 
   return (
     <div className="space-y-4">
@@ -2422,7 +2367,7 @@ function InventorySection({
               </tr>
             </thead>
             <tbody>
-              {filtered.map((i) => (
+              {pg.pageRows.map((i) => (
                 <tr key={i.id} className="border-b border-slate-100 dark:border-slate-800">
                   <td className="p-3">
                     {i.productImage ? (
@@ -2460,6 +2405,7 @@ function InventorySection({
           </table>
         </TableContainer>
       )}
+      {!loading && <TablePagination pagination={pg} label="SKUs" />}
     </div>
   );
 }
@@ -2489,6 +2435,7 @@ function ListingsSection({
       return matchSearch && matchStatus;
     });
   }, [items, search, statusFilter]);
+  const pg = usePagination(filtered, 20, { search, statusFilter });
 
   return (
     <div className="space-y-4">
@@ -2582,7 +2529,7 @@ function ListingsSection({
               </tr>
             </thead>
             <tbody>
-              {filtered.map((l) => (
+              {pg.pageRows.map((l) => (
                 <tr
                   key={l.id}
                   className="border-b border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer group"
@@ -2631,6 +2578,7 @@ function ListingsSection({
           </table>
         </TableContainer>
       )}
+      {!loading && <TablePagination pagination={pg} label="listings" />}
     </div>
   );
 }
@@ -2652,6 +2600,7 @@ function ReturnsSection({
   const completed = returns.filter(
     (r) => r.returnStatus === "RefundConfirmed" || r.returnStatus === "Completed",
   ).length;
+  const pg = usePagination(returns, 20);
 
   return (
     <div className="space-y-4">
@@ -2724,7 +2673,7 @@ function ReturnsSection({
               </tr>
             </thead>
             <tbody>
-              {returns.map((r) => (
+              {pg.pageRows.map((r) => (
                 <tr
                   key={r.id}
                   className="border-b border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer group"
@@ -2752,6 +2701,7 @@ function ReturnsSection({
           </table>
         </TableContainer>
       )}
+      {!loading && <TablePagination pagination={pg} label="returns" />}
     </div>
   );
 }
@@ -2799,6 +2749,7 @@ function InvoicesSection({
       );
     });
   }, [invoices, search, typeFilter]);
+  const pg = usePagination(filtered, 20, { search, typeFilter });
 
   const totalAmount = useMemo(
     () => filtered.reduce((sum, inv) => sum + (Number(inv.grandTotal ?? inv.amount) || 0), 0),
@@ -2933,7 +2884,7 @@ function InvoicesSection({
               </tr>
             </thead>
             <tbody>
-              {filtered.map((inv) => (
+              {pg.pageRows.map((inv) => (
                 <tr
                   key={inv.id}
                   className="border-b border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer"
@@ -3018,6 +2969,7 @@ function InvoicesSection({
           </table>
         </TableContainer>
       )}
+      {!loading && <TablePagination pagination={pg} label="invoices" />}
     </div>
   );
 }

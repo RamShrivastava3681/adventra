@@ -62,6 +62,7 @@ import {
   TabsList,
   TabsTrigger,
 } from "@/components/ui";
+import { TablePagination, usePagination } from "@/components/ui/table-pagination";
 import { cn } from "@/lib/utils";
 import api from "@/lib/api-client";
 
@@ -757,6 +758,7 @@ function OrdersSection({ orders, connected }: { orders: ChannelOrder[]; connecte
           .some((v) => String(v).toLowerCase().includes(q)),
     )
     .sort((a, b) => b.orderDate.localeCompare(a.orderDate));
+  const pg = usePagination(shown, 20, { stage, q });
 
   return (
     <div className={card}>
@@ -821,7 +823,7 @@ function OrdersSection({ orders, connected }: { orders: ChannelOrder[]; connecte
                 </TableCell>
               </TableRow>
             ) : (
-              shown.map((o) => (
+              pg.pageRows.map((o) => (
                 <TableRow key={o.orderId} className="cursor-pointer" onClick={() => setView(o)}>
                   <TableCell className="font-medium">{o.orderNumber}</TableCell>
                   <TableCell className="whitespace-nowrap text-xs">
@@ -866,6 +868,7 @@ function OrdersSection({ orders, connected }: { orders: ChannelOrder[]; connecte
           </TableBody>
         </Table>
       </TableContainer>
+      <TablePagination pagination={pg} label="orders" className="px-4" />
 
       <Dialog open={!!view} onOpenChange={(v) => !v && setView(null)}>
         <DialogContent className="max-w-2xl">
@@ -945,6 +948,7 @@ function InventorySection({ rows }: { rows: ChannelInventory[] }) {
   const shown = rows.filter(
     (r) => !q || r.sku.toLowerCase().includes(q) || r.title.toLowerCase().includes(q),
   );
+  const pg = usePagination(shown, 20, q);
 
   return (
     <div className="space-y-6">
@@ -1015,7 +1019,7 @@ function InventorySection({ rows }: { rows: ChannelInventory[] }) {
                   </TableCell>
                 </TableRow>
               ) : (
-                shown.map((r) => {
+                pg.pageRows.map((r) => {
                   const qn = r.quantity ?? 0;
                   return (
                     <TableRow key={`${r.itemId}-${r.location}`}>
@@ -1052,6 +1056,7 @@ function InventorySection({ rows }: { rows: ChannelInventory[] }) {
             </TableBody>
           </Table>
         </TableContainer>
+        <TablePagination pagination={pg} label="SKUs" className="px-4" />
       </div>
     </div>
   );
@@ -1066,6 +1071,7 @@ function ReturnsSection({ rows }: { rows: ChannelReturn[] }) {
     (r) => !/REFUNDED|CLOSED|DECLINED|CANCELED|CANCELLED/i.test(r.status),
   ).length;
   const sorted = [...rows].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const pg = usePagination(sorted, 20);
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -1126,7 +1132,7 @@ function ReturnsSection({ rows }: { rows: ChannelReturn[] }) {
                   </TableCell>
                 </TableRow>
               ) : (
-                sorted.map((r) => (
+                pg.pageRows.map((r) => (
                   <TableRow key={r.returnId}>
                     <TableCell className="font-medium">{r.orderNumber}</TableCell>
                     <TableCell>
@@ -1148,6 +1154,7 @@ function ReturnsSection({ rows }: { rows: ChannelReturn[] }) {
             </TableBody>
           </Table>
         </TableContainer>
+        <TablePagination pagination={pg} label="returns" className="px-4" />
       </div>
     </div>
   );
