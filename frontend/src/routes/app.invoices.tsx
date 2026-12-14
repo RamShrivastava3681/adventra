@@ -48,7 +48,11 @@ import {
 } from "@/components/payment-terms";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import { ProductVariantPicker } from "@/components/product-variant-picker";
-import { TransactionFilters, type TxFiltersConfig } from "@/components/transaction-filters";
+import {
+  TransactionFilters,
+  TransactionPagination,
+  type TxFiltersConfig,
+} from "@/components/transaction-filters";
 import { SalesReturnModal } from "@/components/sales-return-modal";
 import {
   Dialog,
@@ -475,44 +479,34 @@ function InvoicesPageContent({
           {(filtered) => (
             <Card>
               {invoicesQ.isLoading ? (
-                <TableSkeleton rows={7} cols={11} />
+                <TableSkeleton rows={7} cols={6} />
               ) : filtered.length === 0 ? (
                 <div className="py-10 text-center text-sm text-muted-foreground">No invoices.</div>
               ) : (
-                <div className="-mx-5 overflow-x-auto table-wrap">
-                  <table className="table-premium w-full text-sm">
-                    <thead className="text-xs uppercase tracking-widest text-muted-foreground">
-                      <tr className="border-b border-border">
-                        <th className="px-5 py-2 text-left font-normal">Invoice</th>
-                        <th className="px-5 py-2 text-left font-normal">Customer</th>
-                        <th className="px-5 py-2 text-right font-normal">Grand total</th>
-                        <th className="px-5 py-2 text-right font-normal">Received</th>
-                        <th className="px-5 py-2 text-right font-normal">Balance remaining</th>
-                        <th className="px-5 py-2 text-left font-normal">Due</th>
-                        <th className="px-5 py-2 text-left font-normal">Expected Dispatch</th>
-                        <th className="px-5 py-2 text-left font-normal">Status</th>
-                        <th className="px-5 py-2 text-left font-normal">NOA</th>
-                        <th className="px-5 py-2 text-left font-normal">UTR</th>
-                        <th className="px-5 py-2 text-right font-normal">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filtered.map((i: any) => {
-                        const grandTotal = Number(i.grand_total ?? i.amount ?? 0);
-                        const advance = Number(i.advance_deducted ?? 0);
-                        const netAmount = Number(i.amount ?? Math.max(0, grandTotal - advance));
-                        const received = Number(i.amount_received ?? 0);
-                        const balance = Math.max(0, netAmount - received);
-                        const dpd = i.due_date && i.status !== "paid" ? daysBetween(i.due_date) : 0;
-                        const lateDays =
-                          i.status === "paid"
-                            ? i.late_days != null
-                              ? Number(i.late_days)
-                              : 0
-                            : Math.max(0, dpd);
-                        return (
+                <TransactionPagination data={filtered} getKey={(invoice) => invoice.id}>
+                  {(pageInvoices) => (
+                    <div className="-mx-5 overflow-x-auto table-wrap">
+                      <table className="table-premium w-full text-sm">
+                        <thead className="text-xs uppercase tracking-widest text-muted-foreground">
+                          <tr className="border-b border-border">
+                            <th className="px-4 py-2 text-left font-normal">Invoice</th>
+                            <th className="px-4 py-2 text-left font-normal">Customer</th>
+                            <th className="px-4 py-2 text-right font-normal">Amounts</th>
+                            <th className="px-4 py-2 text-left font-normal">Dates</th>
+                            <th className="px-4 py-2 text-left font-normal">Status / NOA</th>
+                            <th className="px-4 py-2 text-right font-normal">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {pageInvoices.map((i: any) => {
+                            const grandTotal = Number(i.grand_total ?? i.amount ?? 0);
+                            const advance = Number(i.advance_deducted ?? 0);
+                            const netAmount = Number(i.amount ?? Math.max(0, grandTotal - advance));
+                            const received = Number(i.amount_received ?? 0);
+                            const balance = Math.max(0, netAmount - received);
+                            return (
                           <tr key={i.id} className="border-b border-border/60 hover:bg-muted/30">
-                            <td className="px-5 py-3">
+                            <td className="max-w-[250px] px-4 py-3">
                               <div className="font-mono text-xs">{i.invoice_number}</div>
                               {i.goods_sales_order_number && (
                                 <div className="text-[10px] text-muted-foreground">
@@ -547,44 +541,65 @@ function InvoicesPageContent({
                               ) : null}
                               {i.tally_voucher_ref ? (
                                 <div
-                                  className="text-[10px] text-muted-foreground"
+                                  className="max-w-[210px] truncate text-[10px] text-muted-foreground"
                                   title={`Tally voucher: ${i.tally_voucher_ref}`}
                                 >
                                   Tally Voucher {i.tally_voucher_ref}
                                 </div>
                               ) : null}
                               {i.po_number && (
-                                <div className="text-[10px] text-muted-foreground">
+                                <div className="max-w-[210px] truncate text-[10px] text-muted-foreground">
                                   PO {i.po_number}
                                   {i.po_date ? ` · ${fmtDate(i.po_date)}` : ""}
                                   {i.po_amount ? ` · ${fmtMoney(i.po_amount)}` : ""}
                                 </div>
                               )}
+                              {i.utr_reference && (
+                                <div
+                                  className="max-w-[210px] truncate font-mono text-[10px] text-muted-foreground"
+                                  title={`UTR: ${i.utr_reference}`}
+                                >
+                                  UTR {i.utr_reference}
+                                  {i.payment_amount != null
+                                    ? ` · ${fmtMoney(i.payment_amount)}`
+                                    : ""}
+                                </div>
+                              )}
                             </td>
-                            <td className="px-5 py-3">
-                              <div className="font-medium text-base">
+                            <td className="max-w-[220px] px-4 py-3">
+                              <div
+                                className="max-w-[200px] truncate font-medium"
+                                title={i.debtor?.name ?? debtorName(i.debtor_id) ?? "—"}
+                              >
                                 {i.debtor?.name ?? debtorName(i.debtor_id) ?? "—"}
                               </div>
                               {i.debtor?.billing_address && (
-                                <div className="text-[10px] text-muted-foreground">
+                                <div
+                                  className="max-w-[200px] truncate text-[10px] text-muted-foreground"
+                                  title={i.debtor.billing_address}
+                                >
                                   {i.debtor.billing_address}
                                 </div>
                               )}
                             </td>
-                            <td className="px-5 py-3 text-right num">{fmtMoney(grandTotal)}</td>
-                            <td className="px-5 py-3 text-right num text-sem-success">
-                              {received > 0 ? fmtMoney(received) : "—"}
+                            <td className="whitespace-nowrap px-4 py-3 text-right">
+                              <div className="num font-medium">{fmtMoney(grandTotal)}</div>
+                              <div className="num text-[10px] text-sem-success">
+                                Received {received > 0 ? fmtMoney(received) : "—"}
+                              </div>
+                              <div
+                                className={`num text-[10px] ${balance > 0 ? "text-sem-attention" : "text-muted-foreground"}`}
+                              >
+                                Balance {fmtMoney(balance)}
+                              </div>
                             </td>
-                            <td
-                              className={`px-5 py-3 text-right num ${balance > 0 ? "text-sem-attention" : "text-muted-foreground"}`}
-                            >
-                              {fmtMoney(balance)}
-                            </td>
-                            <td className="px-5 py-3 text-sm">{fmtDate(i.due_date)}</td>
-                            <td className="px-5 py-3 text-sm">
+                            <td className="whitespace-nowrap px-4 py-3 text-xs">
+                              <div>Due {fmtDate(i.due_date)}</div>
                               {i.expected_dispatch_date ? (
                                 <div className="flex flex-col">
-                                  <div className="text-xs">{fmtDate(i.expected_dispatch_date)}</div>
+                                  <div className="text-[10px] text-muted-foreground">
+                                    Dispatch {fmtDate(i.expected_dispatch_date)}
+                                  </div>
                                   {i.status !== "paid" &&
                                     i.status !== "cancelled" &&
                                     i.status !== "rejected" &&
@@ -599,7 +614,7 @@ function InvoicesPageContent({
                                 <span className="text-muted-foreground">—</span>
                               )}
                             </td>
-                            <td className="px-5 py-3">
+                            <td className="px-4 py-3">
                               <div className="flex flex-col items-start gap-1">
                                 <StatusPill status={i.status} label={DOC_LABELS[i.status]} />
                                 {i.status === "pending" && i.noa_status === "not_sent" && (
@@ -607,40 +622,21 @@ function InvoicesPageContent({
                                     NOA before review
                                   </span>
                                 )}
-                              </div>
-                            </td>
-                            <td className="px-5 py-3">
-                              <NoaBadge status={i.noa_status} />
+                                <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+                                  NOA <NoaBadge status={i.noa_status} />
+                                </div>
                               {i.noa_comments && (
                                 <div
-                                  className="mt-1 max-w-[160px] truncate text-[10px] text-muted-foreground"
+                                  className="max-w-[170px] truncate text-[10px] text-muted-foreground"
                                   title={i.noa_comments}
                                 >
                                   “{i.noa_comments}”
                                 </div>
                               )}
+                              </div>
                             </td>
-                            <td className="px-5 py-3">
-                              {i.utr_reference ? (
-                                <div className="flex flex-col items-start gap-0.5">
-                                  <span
-                                    className="max-w-[140px] truncate font-mono text-xs text-foreground"
-                                    title={i.utr_reference}
-                                  >
-                                    {i.utr_reference}
-                                  </span>
-                                  {i.payment_amount != null && (
-                                    <span className="num text-[10px] text-muted-foreground">
-                                      {fmtMoney(i.payment_amount)}
-                                    </span>
-                                  )}
-                                </div>
-                              ) : (
-                                <span className="text-muted-foreground">—</span>
-                              )}
-                            </td>
-                            <td className="px-5 py-3 text-right">
-                              <div className="inline-flex flex-wrap justify-end gap-1">
+                            <td className="px-4 py-3">
+                              <div className="ml-auto flex max-w-[250px] flex-wrap justify-end gap-1">
                                 <button
                                   onClick={() => setViewing(i)}
                                   className="rounded-md border border-border px-2 py-1 text-[10px] hover:border-primary hover:text-primary"
@@ -734,12 +730,14 @@ function InvoicesPageContent({
                                   )}
                               </div>
                             </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </TransactionPagination>
               )}
             </Card>
           )}

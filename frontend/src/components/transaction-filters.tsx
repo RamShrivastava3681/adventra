@@ -11,8 +11,8 @@
 // result to `children` so pages keep rendering their own table.
 // ===========================================================================
 
-import { useState, type ReactNode } from "react";
-import { Search, X } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { ChevronLeft, ChevronRight, Search, X } from "lucide-react";
 
 export type TxSortField<T> = {
   /** Stable id, e.g. "created" — combined with "-asc"/"-desc" for the select. */
@@ -207,6 +207,79 @@ export function TransactionFilters<T>({
       </div>
       <div className="mt-4">{children(filtered)}</div>
     </div>
+  );
+}
+
+export function TransactionPagination<T>({
+  data,
+  getKey,
+  children,
+}: {
+  data: T[];
+  getKey: (item: T) => string;
+  children: (pageData: T[]) => ReactNode;
+}) {
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const dataKey = JSON.stringify(data.map(getKey));
+  const totalPages = Math.max(1, Math.ceil(data.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pageData = data.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+  useEffect(() => {
+    setPage(1);
+  }, [dataKey, pageSize]);
+
+  return (
+    <>
+      {children(pageData)}
+      <div className="mt-4 flex flex-col gap-3 border-t border-border pt-4 text-sm sm:flex-row sm:items-center sm:justify-between">
+        <span className="text-muted-foreground">
+          Showing {(safePage - 1) * pageSize + 1}–
+          {Math.min(safePage * pageSize, data.length)} of {data.length}
+        </span>
+        <div className="flex items-center justify-between gap-3 sm:justify-end">
+          <label className="flex items-center gap-2 text-muted-foreground">
+            Rows
+            <select
+              value={pageSize}
+              onChange={(event) => setPageSize(Number(event.target.value))}
+              aria-label="Rows per page"
+              className="rounded-md border border-border bg-card px-2 py-1 text-sm text-foreground"
+            >
+              {[10, 25, 50].map((size) => (
+                <option key={size} value={size}>
+                  {size}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setPage((current) => Math.max(1, current - 1))}
+              disabled={safePage <= 1}
+              aria-label="Previous page"
+              className="rounded-md border border-border p-1.5 text-muted-foreground transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <span className="min-w-16 text-center text-xs text-muted-foreground">
+              Page {safePage} of {totalPages}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPage((current) => Math.min(totalPages, current + 1))}
+              disabled={safePage >= totalPages}
+              aria-label="Next page"
+              className="rounded-md border border-border p-1.5 text-muted-foreground transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </>
   );
 }
 

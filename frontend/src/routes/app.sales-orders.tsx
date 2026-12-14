@@ -52,7 +52,11 @@ import {
   lineInputCls,
 } from "@/components/doc-lines";
 import { TableSkeleton } from "@/components/skeletons";
-import { TransactionFilters, type TxFiltersConfig } from "@/components/transaction-filters";
+import {
+  TransactionFilters,
+  TransactionPagination,
+  type TxFiltersConfig,
+} from "@/components/transaction-filters";
 import { OrderSourceFilter } from "@/components/order-source-filter";
 import { matchesOrderSource, type OrderSource } from "@/lib/order-source";
 import { useFormDraft, DraftResumeBanner } from "@/lib/form-draft";
@@ -691,186 +695,202 @@ export function SalesOrdersPage(
           {(filtered) => (
             <Card>
               {sosQ.isLoading ? (
-                <TableSkeleton rows={6} cols={8} />
+                <TableSkeleton rows={6} cols={6} />
               ) : filtered.length === 0 ? (
                 <div className="py-10 text-center text-sm text-muted-foreground">
                   <ClipboardList className="mx-auto mb-2 h-8 w-8 opacity-40" />
                   No sales orders yet.
                 </div>
               ) : (
-                <div className="-mx-5 overflow-x-auto table-wrap">
-                  <table className="table-premium w-full text-sm">
-                    <thead className="text-xs uppercase tracking-widest text-muted-foreground">
-                      <tr className="border-b border-border">
-                        <th className="px-5 py-2 text-left font-normal">SO</th>
-                        <th className="px-5 py-2 text-left font-normal">Customer</th>
-                        <th className="px-5 py-2 text-left font-normal">Dispatch</th>
-                        <th className="px-5 py-2 text-right font-normal">Qty</th>
-                        <th className="px-5 py-2 text-right font-normal">Grand total</th>
-                        <th className="px-5 py-2 text-left font-normal">Dispatched</th>
-                        <th className="px-5 py-2 text-left font-normal">Status</th>
-                        <th className="px-5 py-2 text-right font-normal">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filtered.map((s) => {
-                        const totalQty = (s.lines ?? []).reduce((sum, l) => sum + l.ordered_qty, 0);
-                        const dispatchedQty = (s.lines ?? []).reduce(
-                          (sum, l) => sum + (l.dispatched_qty ?? 0),
-                          0,
-                        );
-                        const pct =
-                          totalQty > 0
-                            ? Math.min(100, Math.round((dispatchedQty / totalQty) * 100))
-                            : 0;
-                        return (
-                          <tr key={s.id} className="border-b border-border/60 hover:bg-muted/30">
-
-                            <td className="px-5 py-3 font-mono text-xs">
-                              {s.so_number}
-                              {s.channel && (
-                                <span
-                                  className="ml-2 rounded border border-border px-1.5 py-0.5 font-sans text-[10px] font-medium text-muted-foreground"
-                                  title={`Imported from ${s.channel}`}
-                                >
-                                  {s.channel}
-                                </span>
-                              )}
-                              {s.demo && <DemoBadge />}
-                              <div className="text-[10px] text-muted-foreground">
-                                {fmtDate(s.order_date)}
-                              </div>
-                            </td>
-                            <td className="px-5 py-3">
-                              <div className="flex items-center gap-2">
-                                <span className="font-medium text-foreground">
-                                  {s.customer_name ?? customerName(s.customer_id) ?? "—"}
-                                </span>
-                                {((s as any).customer_type ?? (s as any).customerType) && (
-                                  <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[9px] font-semibold text-primary">
-                                    {(s as any).customer_type ?? (s as any).customerType}
-                                  </span>
-                                )}
-                              </div>
-                              {((s as any).ship_customer_name ?? (s as any).shipCustomerName) &&
-                              ((s as any).ship_customer_name ?? (s as any).shipCustomerName) !== (s.customer_name ?? customerName(s.customer_id)) ? (
-                                <div className="text-[10px] text-muted-foreground">
-                                  Ship: {(s as any).ship_customer_name ?? (s as any).shipCustomerName}
-                                </div>
-                              ) : null}
-                              {s.contact_person ? (
-                                <div className="text-[10px] text-muted-foreground">
-                                  {s.contact_person}
-                                </div>
-                              ) : null}
-                            </td>
-                            <td className="px-5 py-3 text-xs text-muted-foreground">
-                              {s.expected_dispatch_date ? (
-                                <>
-                                  from {fmtDate(s.expected_dispatch_date)}
-                                  {s.expected_delivery_date ? (
-                                    <div className="text-[10px]">
-                                      to {fmtDate(s.expected_delivery_date)}
-                                    </div>
-                                  ) : null}
-                                </>
-                              ) : (
-                                "—"
-                              )}
-                            </td>
-                            <td className="px-5 py-3 text-right num">
-                              {totalQty.toLocaleString()}
-                            </td>
-                            <td className="px-5 py-3 text-right num font-medium">
-                              {fmtMoney(s.grand_total)}
-                            </td>
-                            <td className="px-5 py-3">
-                              <div className="flex items-center gap-2">
-                                <div className="h-1.5 w-16 overflow-hidden rounded-full bg-muted">
-                                  <div
-                                    className={`h-full rounded-full ${pct >= 100 ? "bg-sem-success" : "bg-primary"}`}
-                                    style={{ width: `${pct}%` }}
-                                  />
-                                </div>
-                                <span className="text-[10px] tabular-nums text-muted-foreground">
-                                  {dispatchedQty}/{totalQty}
-                                </span>
-                              </div>
-                            </td>
-                            <td className="px-5 py-3">
-                              <StatusPill
-                                status={s.status}
-                                label={marketplaceStatusLabel(s) ?? SO_STATUS_LABELS[s.status] ?? s.status}
-                                tone={SO_STATUS_TONES[s.status]}
-                              />
-                              {s.debtor_approval_status && (
-                                <div className="mt-1">
-                                  <StatusPill
-                                    status={s.debtor_approval_status}
-                                    label={
-                                      SO_DEBTOR_LABELS[s.debtor_approval_status] ??
-                                      s.debtor_approval_status
-                                    }
-                                    tone={SO_DEBTOR_TONES[s.debtor_approval_status]}
-                                  />
-                                </div>
-                              )}
-                            </td>
-                            <td className="px-5 py-3 text-right">
-                              <div className="flex justify-end gap-1">
-                                <button
-                                  onClick={() => {
-                                    setEditing(s);
-                                    setOpen(true);
-                                  }}
-                                  className="rounded-md border border-border px-2 py-1 text-[10px] hover:border-primary hover:text-primary"
-                                >
-                                  View
-                                </button>
-                                <button
-                                  onClick={() => downloadRowPdf(s)}
-                                  disabled={pdfId === s.id}
-                                  title="Download sales order PDF"
-                                  className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[10px] hover:border-primary hover:text-primary disabled:opacity-60"
-                                >
-                                  {pdfId === s.id ? (
-                                    "…"
-                                  ) : (
-                                    <>
-                                      <FileDown className="h-3 w-3" /> PDF
-                                    </>
-                                  )}
-                                </button>
-                                {canWrite && ["draft", "confirmed"].includes(s.status) && (
-                                  <button
-                                    onClick={() => {
-                                      setEditing(s);
-                                      setOpen(true);
-                                    }}
-                                    className="rounded-md border border-border px-2 py-1 text-[10px] hover:border-primary hover:text-primary"
-                                    title="Edit"
-                                  >
-                                    <Pencil className="h-3 w-3" />
-                                  </button>
-                                )}
-                                {canWrite && !["cancelled", "fully_dispatched"].includes(s.status) && (
-                                  <button
-                                    onClick={() => cancel.mutate(s.id)}
-                                    disabled={cancel.isPending}
-                                    className="rounded-md border border-border px-2 py-1 text-[10px] text-muted-foreground hover:border-destructive hover:text-destructive"
-                                    title="Cancel"
-                                  >
-                                    Cancel
-                                  </button>
-                                )}
-                              </div>
-                            </td>
+                <TransactionPagination data={filtered} getKey={(order) => order.id}>
+                  {(pageOrders) => (
+                    <div className="-mx-5 overflow-x-auto table-wrap">
+                      <table className="table-premium w-full text-sm">
+                        <thead className="text-xs uppercase tracking-widest text-muted-foreground">
+                          <tr className="border-b border-border">
+                            <th className="px-4 py-2 text-left font-normal">Order</th>
+                            <th className="px-4 py-2 text-left font-normal">Customer</th>
+                            <th className="px-4 py-2 text-left font-normal">Qty / dispatch</th>
+                            <th className="px-4 py-2 text-right font-normal">Total</th>
+                            <th className="px-4 py-2 text-left font-normal">Status</th>
+                            <th className="px-4 py-2 text-right font-normal">Actions</th>
                           </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                        </thead>
+                        <tbody>
+                          {pageOrders.map((s) => {
+                            const totalQty = (s.lines ?? []).reduce(
+                              (sum, line) => sum + line.ordered_qty,
+                              0,
+                            );
+                            const dispatchedQty = (s.lines ?? []).reduce(
+                              (sum, line) => sum + (line.dispatched_qty ?? 0),
+                              0,
+                            );
+                            const pct =
+                              totalQty > 0
+                                ? Math.min(100, Math.round((dispatchedQty / totalQty) * 100))
+                                : 0;
+                            const customer =
+                              s.customer_name ?? customerName(s.customer_id) ?? "—";
+                            const shipCustomer =
+                              (s as any).ship_customer_name ?? (s as any).shipCustomerName;
+                            return (
+                              <tr
+                                key={s.id}
+                                className="border-b border-border/60 hover:bg-muted/30"
+                              >
+                                <td className="max-w-[200px] px-4 py-3">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-mono text-xs">{s.so_number}</span>
+                                    {s.channel && (
+                                      <span
+                                        className="rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                                        title={`Imported from ${s.channel}`}
+                                      >
+                                        {s.channel}
+                                      </span>
+                                    )}
+                                    {s.demo && <DemoBadge />}
+                                  </div>
+                                  <div className="text-[10px] text-muted-foreground">
+                                    Ordered {fmtDate(s.order_date)}
+                                  </div>
+                                  {s.expected_dispatch_date && (
+                                    <div
+                                      className="text-[10px] text-muted-foreground"
+                                      title={
+                                        s.expected_delivery_date
+                                          ? `Expected delivery ${fmtDate(s.expected_delivery_date)}`
+                                          : undefined
+                                      }
+                                    >
+                                      Dispatch {fmtDate(s.expected_dispatch_date)}
+                                      {s.expected_delivery_date
+                                        ? ` – ${fmtDate(s.expected_delivery_date)}`
+                                        : ""}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="max-w-[220px] px-4 py-3">
+                                  <div className="flex items-center gap-2">
+                                    <span className="max-w-[170px] truncate font-medium text-foreground" title={customer}>
+                                      {customer}
+                                    </span>
+                                    {((s as any).customer_type ?? (s as any).customerType) && (
+                                      <span className="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[9px] font-semibold text-primary">
+                                        {(s as any).customer_type ?? (s as any).customerType}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {shipCustomer && shipCustomer !== customer && (
+                                    <div className="max-w-[190px] truncate text-[10px] text-muted-foreground">
+                                      Ship: {shipCustomer}
+                                    </div>
+                                  )}
+                                  {s.contact_person && (
+                                    <div className="max-w-[190px] truncate text-[10px] text-muted-foreground">
+                                      {s.contact_person}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="min-w-[140px] px-4 py-3">
+                                  <div className="flex items-center justify-between gap-2 text-xs">
+                                    <span className="num font-medium">{totalQty.toLocaleString()}</span>
+                                    <span className="text-[10px] text-muted-foreground">
+                                      {dispatchedQty}/{totalQty} dispatched
+                                    </span>
+                                  </div>
+                                  <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
+                                    <div
+                                      className={`h-full rounded-full ${pct >= 100 ? "bg-sem-success" : "bg-primary"}`}
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </div>
+                                </td>
+                                <td className="whitespace-nowrap px-4 py-3 text-right num font-medium">
+                                  {fmtMoney(s.grand_total)}
+                                </td>
+                                <td className="px-4 py-3">
+                                  <StatusPill
+                                    status={s.status}
+                                    label={
+                                      marketplaceStatusLabel(s) ??
+                                      SO_STATUS_LABELS[s.status] ??
+                                      s.status
+                                    }
+                                    tone={SO_STATUS_TONES[s.status]}
+                                  />
+                                  {s.debtor_approval_status && (
+                                    <div className="mt-1">
+                                      <StatusPill
+                                        status={s.debtor_approval_status}
+                                        label={
+                                          SO_DEBTOR_LABELS[s.debtor_approval_status] ??
+                                          s.debtor_approval_status
+                                        }
+                                        tone={SO_DEBTOR_TONES[s.debtor_approval_status]}
+                                      />
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="px-4 py-3">
+                                  <div className="ml-auto flex max-w-[190px] flex-wrap justify-end gap-1">
+                                    <button
+                                      onClick={() => {
+                                        setEditing(s);
+                                        setOpen(true);
+                                      }}
+                                      className="rounded-md border border-border px-2 py-1 text-[10px] hover:border-primary hover:text-primary"
+                                    >
+                                      View
+                                    </button>
+                                    <button
+                                      onClick={() => downloadRowPdf(s)}
+                                      disabled={pdfId === s.id}
+                                      title="Download sales order PDF"
+                                      className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[10px] hover:border-primary hover:text-primary disabled:opacity-60"
+                                    >
+                                      {pdfId === s.id ? (
+                                        "…"
+                                      ) : (
+                                        <>
+                                          <FileDown className="h-3 w-3" /> PDF
+                                        </>
+                                      )}
+                                    </button>
+                                    {canWrite && ["draft", "confirmed"].includes(s.status) && (
+                                      <button
+                                        onClick={() => {
+                                          setEditing(s);
+                                          setOpen(true);
+                                        }}
+                                        className="rounded-md border border-border px-2 py-1 text-[10px] hover:border-primary hover:text-primary"
+                                        title="Edit"
+                                      >
+                                        <Pencil className="h-3 w-3" />
+                                      </button>
+                                    )}
+                                    {canWrite &&
+                                      !["cancelled", "fully_dispatched"].includes(s.status) && (
+                                        <button
+                                          onClick={() => cancel.mutate(s.id)}
+                                          disabled={cancel.isPending}
+                                          className="rounded-md border border-border px-2 py-1 text-[10px] text-muted-foreground hover:border-destructive hover:text-destructive"
+                                          title="Cancel"
+                                        >
+                                          Cancel
+                                        </button>
+                                      )}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </TransactionPagination>
               )}
             </Card>
           )}

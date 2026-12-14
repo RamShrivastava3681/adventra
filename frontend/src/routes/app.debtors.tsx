@@ -19,17 +19,41 @@ import { LineHeaders, AddLineButton } from "@/components/dialog/LineRow";
 import { CustomerTermsManager } from "@/components/customer-terms";
 import { CascadeDeleteDialog, summarizeDeleted } from "@/components/cascade-delete-dialog";
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import api from "@/lib/api-client";
 import { resolveStandardState, stateForCity } from "@/lib/india-city-state";
 import { StateSelect, CitySelect } from "@/components/state-city-select";
 import { useAuth } from "@/lib/auth-context";
 import { PageHeader, Card, fmtMoney } from "@/components/ledger-ui";
-import { Plus, X, Loader2, ShieldAlert, Building2, Trash2 } from "lucide-react";
+import {
+  Plus,
+  X,
+  Loader2,
+  ShieldAlert,
+  Building2,
+  Trash2,
+  Search,
+  ChevronLeft,
+  ChevronRight,
+} from "lucide-react";
 import { toast } from "sonner";
 import { DocumentUploader, DocumentList, type DocMeta } from "@/components/document-uploader";
 import { useFormDraft, DraftResumeBanner } from "@/lib/form-draft";
 import { PRICE_TIERS } from "./app.sales-orders";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Line,
+  LineChart,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 
 export const Route = createFileRoute("/app/debtors")({
   component: DebtorsPage,
@@ -53,6 +77,36 @@ const DEFAULT_COUNTRY = "India";
 const countryValue = (v: unknown): string =>
   typeof v === "string" && (COUNTRIES as readonly string[]).includes(v) ? v : DEFAULT_COUNTRY;
 
+type CustomerInvoiceSummary = {
+  debtor_id: string | null;
+  amount: number;
+  status: string;
+  due_date: string | null;
+  activity_date: string | null;
+};
+
+type CustomerOrderSummary = {
+  order_date: string | null;
+  created_at: string | null;
+};
+
+const EMPTY_CUSTOMERS: never[] = [];
+const EMPTY_CUSTOMER_INVOICES: CustomerInvoiceSummary[] = [];
+
+function isInvoiceOverdue(invoice: CustomerInvoiceSummary) {
+  if (invoice.status === "overdue") return true;
+  if (!invoice.due_date || invoice.status === "paid" || invoice.status === "rejected") return false;
+  const datePart = invoice.due_date.slice(0, 10);
+  const dueDate = new Date(
+    /^\d{4}-\d{2}-\d{2}$/.test(datePart) ? `${datePart}T00:00:00` : invoice.due_date,
+  );
+  if (Number.isNaN(dueDate.getTime())) return false;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  dueDate.setHours(0, 0, 0, 0);
+  return dueDate < today;
+}
+
 // Customer master edits (new billing/shipping addresses, terms, contacts)
 // feed every order form — invalidate all derived lists, not just this page.
 export function invalidateCustomerQueries(qc: QueryClient) {
@@ -75,6 +129,9 @@ export function DebtorsPage() {
   const [editing, setEditing] = useState<any | null>(null);
   const [viewing, setViewing] = useState<any | null>(null);
   const [deleting, setDeleting] = useState<any | null>(null);
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   const remove = useMutation({
     mutationFn: async (id: string) => api.debtors.delete(id),
@@ -98,26 +155,167 @@ export function DebtorsPage() {
   const invoicesQ = useQuery({
     queryKey: ["invoices-for-debtors"],
     queryFn: async () => {
-      const data = await api.invoices.list();
-      return data.map((i: any) => ({
-        debtor_id: i.debtorId ?? i.debtor_id,
-        amount: i.amount,
-        status: i.status,
+      const data = (await api.invoices.list()) as Array<Record<string, unknown>>;
+      return data.map((invoice) => ({
+        debtor_id: String(invoice.debtorId ?? invoice.debtor_id ?? "") || null,
+        amount: Number(invoice.amount ?? 0),
+        status: String(invoice.status ?? "").toLowerCase(),
+        due_date: String(invoice.dueDate ?? invoice.due_date ?? "") || null,
+        activity_date:
+          String(
+            invoice.issueDate ??
+              invoice.issue_date ??
+              invoice.created_at ??
+              invoice.createdAt ??
+              "",
+          ) || null,
       }));
     },
   });
 
-  const exposureFor = (id: string) =>
-    (invoicesQ.data ?? [])
-      .filter((i) => i.debtor_id === id && i.status !== "paid" && i.status !== "rejected")
-      .reduce((s, i) => s + Number(i.amount), 0);
+  const ordersQ = useQuery({
+    queryKey: ["goods-sos"],
+    queryFn: async () => {
+      const data = (await api.goodsSalesOrders.list()) as CustomerOrderSummary[];
+      return data.sort((a, b) => (b.order_date ?? "").localeCompare(a.order_date ?? ""));
+    },
+    staleTime: 60_000,
+  });
+
+  const customers = debtorsQ.data ?? EMPTY_CUSTOMERS;
+  const invoices = invoicesQ.data ?? EMPTY_CUSTOMER_INVOICES;
+  const openInvoices = useMemo(
+    () => invoices.filter((invoice) => invoice.status !== "paid" && invoice.status !== "rejected"),
+    [invoices],
+  );
+  const exposureByCustomer = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const invoice of openInvoices) {
+      if (!invoice.debtor_id) continue;
+      totals.set(invoice.debtor_id, (totals.get(invoice.debtor_id) ?? 0) + invoice.amount);
+    }
+    return totals;
+  }, [openInvoices]);
+  const exposureFor = (id: string) => exposureByCustomer.get(id) ?? 0;
+  const overdueExposure = openInvoices
+    .filter(isInvoiceOverdue)
+    .reduce((total, invoice) => total + invoice.amount, 0);
+
+  const filteredCustomers = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    if (!query) return customers;
+    return customers.filter((customer) =>
+      [
+        customer.name,
+        customer.industry,
+        customer.phone,
+        customer.email,
+        customer.mobile,
+        customer.contact_person,
+        customer.salesman_name,
+        customer.salesman_phone,
+        customer.salesman_email,
+        customer.panCardNo,
+        customer.pan_card_no,
+        customer.gstin,
+      ].some((value) =>
+        String(value ?? "")
+          .toLowerCase()
+          .includes(query),
+      ),
+    );
+  }, [customers, search]);
+  const totalPages = Math.max(1, Math.ceil(filteredCustomers.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const pageCustomers = filteredCustomers.slice(
+    (currentPage - 1) * pageSize,
+    currentPage * pageSize,
+  );
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, pageSize]);
+
+  const industryData = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const customer of customers as Array<Record<string, unknown>>) {
+      const industry = String(customer.industry ?? "").trim() || "Not specified";
+      counts.set(industry, (counts.get(industry) ?? 0) + 1);
+    }
+    return [...counts.entries()]
+      .map(([industry, count]) => ({ industry, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 6);
+  }, [customers]);
+
+  const exposureData = useMemo(() => {
+    const names = new Map(
+      (customers as Array<Record<string, unknown>>).map((customer) => [
+        String(customer.id),
+        String(customer.name ?? "Customer"),
+      ]),
+    );
+    return [...exposureByCustomer.entries()]
+      .map(([id, amount]) => ({ name: names.get(id) ?? "Customer", amount }))
+      .sort((a, b) => b.amount - a.amount)
+      .slice(0, 6);
+  }, [customers, exposureByCustomer]);
+
+  const invoiceStatusData = useMemo(() => {
+    const counts = [
+      { name: "Paid", value: invoices.filter((invoice) => invoice.status === "paid").length },
+      { name: "Overdue", value: invoices.filter(isInvoiceOverdue).length },
+      {
+        name: "Open",
+        value: openInvoices.filter((invoice) => !isInvoiceOverdue(invoice)).length,
+      },
+    ];
+    return counts.filter((item) => item.value > 0);
+  }, [invoices, openInvoices]);
+
+  const activityData = useMemo(() => {
+    const now = new Date();
+    const months = Array.from({ length: 6 }, (_, index) => {
+      const date = new Date(now.getFullYear(), now.getMonth() - 5 + index, 1);
+      const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+      return {
+        key,
+        month: date.toLocaleDateString("en-IN", { month: "short" }),
+        orders: 0,
+        invoices: 0,
+      };
+    });
+    const monthMap = new Map(months.map((month) => [month.key, month]));
+    const countInMonth = (dateValue: string | null | undefined, field: "orders" | "invoices") => {
+      if (!dateValue) return;
+      const isoMonth = /^(\d{4}-\d{2})/.exec(dateValue)?.[1];
+      if (isoMonth && monthMap.has(isoMonth)) {
+        const month = monthMap.get(isoMonth);
+        if (month) month[field] += 1;
+        return;
+      }
+      const date = new Date(dateValue);
+      if (Number.isNaN(date.getTime())) return;
+      const month = monthMap.get(
+        `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`,
+      );
+      if (month) month[field] += 1;
+    };
+    for (const order of (ordersQ.data ?? []) as CustomerOrderSummary[]) {
+      countInMonth(order.order_date ?? order.created_at, "orders");
+    }
+    for (const invoice of invoices) countInMonth(invoice.activity_date, "invoices");
+    return months;
+  }, [invoices, ordersQ.data]);
+
+  const chartColors = ["var(--color-primary)", "#18a999", "#f59e0b"];
 
   return (
     <div>
       <PageHeader
         eyebrow="Sales"
         title="Customers"
-        description="Customer details, billing and delivery addresses, contacts and approved payment terms."
+        description="Customer portfolio, receivables, and activity at a glance."
         icon={<Building2 className="h-5 w-5" />}
         actions={
           isAdmin && (
@@ -131,9 +329,336 @@ export function DebtorsPage() {
         }
       />
 
-      <div className="p-6 md:p-10">
-        <Card>
-          {(debtorsQ.data ?? []).length === 0 ? (
+      <div className="space-y-6 p-6 md:p-10">
+        <section
+          aria-label="Customer portfolio summary"
+          className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"
+        >
+          {[
+            {
+              label: "Total customers",
+              value: debtorsQ.isLoading
+                ? "—"
+                : debtorsQ.isError
+                  ? "Unavailable"
+                  : customers.length.toLocaleString("en-IN"),
+            },
+            {
+              label: "Customers with exposure",
+              value: invoicesQ.isError
+                ? "Unavailable"
+                : exposureByCustomer.size.toLocaleString("en-IN"),
+            },
+            {
+              label: "Open exposure",
+              value: invoicesQ.isError
+                ? "Unavailable"
+                : fmtMoney(
+                    [...exposureByCustomer.values()].reduce((sum, amount) => sum + amount, 0),
+                  ),
+            },
+            {
+              label: "Overdue exposure",
+              value: invoicesQ.isError ? "Unavailable" : fmtMoney(overdueExposure),
+            },
+          ].map((metric) => (
+            <Card key={metric.label} className="p-5">
+              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                {metric.label}
+              </p>
+              <p className="mt-2 text-2xl font-semibold tracking-tight">{metric.value}</p>
+            </Card>
+          ))}
+        </section>
+
+        <section aria-label="Customer analytics" className="grid gap-4 xl:grid-cols-3">
+          <Card className="p-5 xl:col-span-2">
+            <div className="mb-4">
+              <h2 className="font-semibold">Customer activity</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Sales orders and invoices created over the last six months
+              </p>
+            </div>
+            {ordersQ.isError || invoicesQ.isError ? (
+              <div className="flex h-64 items-center justify-center rounded-lg border border-destructive/20 bg-destructive/5 px-4 text-center text-sm text-destructive">
+                Customer activity could not be loaded. Refresh the page to try again.
+              </div>
+            ) : ordersQ.isLoading || invoicesQ.isLoading ? (
+              <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
+                Loading activity…
+              </div>
+            ) : activityData.every((month) => month.orders === 0 && month.invoices === 0) ? (
+              <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
+                No order or invoice activity for this period.
+              </div>
+            ) : (
+              <div className="h-64">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart
+                    data={activityData}
+                    margin={{ top: 8, right: 12, bottom: 0, left: -18 }}
+                  >
+                    <CartesianGrid
+                      stroke="var(--color-border)"
+                      strokeDasharray="3 3"
+                      vertical={false}
+                    />
+                    <XAxis
+                      dataKey="month"
+                      axisLine={false}
+                      tickLine={false}
+                      tick={{ fill: "var(--color-muted-foreground)", fontSize: 12 }}
+                    />
+                    <YAxis
+                      allowDecimals={false}
+                      axisLine={false}
+                      tickLine={false}
+                      tick={{ fill: "var(--color-muted-foreground)", fontSize: 12 }}
+                    />
+                    <Tooltip
+                      contentStyle={{
+                        background: "var(--color-card)",
+                        borderColor: "var(--color-border)",
+                        borderRadius: 12,
+                      }}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="orders"
+                      name="Sales orders"
+                      stroke="var(--color-primary)"
+                      strokeWidth={2.5}
+                      dot={{ r: 3 }}
+                      activeDot={{ r: 5 }}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="invoices"
+                      name="Invoices"
+                      stroke="#18a999"
+                      strokeWidth={2.5}
+                      dot={{ r: 3 }}
+                      activeDot={{ r: 5 }}
+                    />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </Card>
+
+          <Card className="p-5">
+            <div className="mb-4">
+              <h2 className="font-semibold">Invoice status</h2>
+              <p className="mt-1 text-sm text-muted-foreground">Paid, open, and overdue invoices</p>
+            </div>
+            {invoicesQ.isError ? (
+              <div className="flex h-64 items-center justify-center rounded-lg border border-destructive/20 bg-destructive/5 px-4 text-center text-sm text-destructive">
+                Invoice status could not be loaded.
+              </div>
+            ) : invoicesQ.isLoading ? (
+              <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
+                Loading invoices…
+              </div>
+            ) : invoiceStatusData.length === 0 ? (
+              <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
+                No invoices to display.
+              </div>
+            ) : (
+              <div className="h-64">
+                <ResponsiveContainer width="100%" height="100%">
+                  <PieChart>
+                    <Pie
+                      data={invoiceStatusData}
+                      dataKey="value"
+                      nameKey="name"
+                      innerRadius={58}
+                      outerRadius={88}
+                      paddingAngle={3}
+                    >
+                      {invoiceStatusData.map((item, index) => (
+                        <Cell key={item.name} fill={chartColors[index % chartColors.length]} />
+                      ))}
+                    </Pie>
+                    <Tooltip
+                      contentStyle={{
+                        background: "var(--color-card)",
+                        borderColor: "var(--color-border)",
+                        borderRadius: 12,
+                      }}
+                    />
+                  </PieChart>
+                </ResponsiveContainer>
+                <div className="flex flex-wrap justify-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
+                  {invoiceStatusData.map((item, index) => (
+                    <span key={item.name} className="inline-flex items-center gap-1.5">
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: chartColors[index % chartColors.length] }}
+                      />
+                      {item.name} <strong className="text-foreground">{item.value}</strong>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </Card>
+
+          <Card className="p-5">
+            <div className="mb-4">
+              <h2 className="font-semibold">Top customer exposure</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Customers with the highest unpaid balances
+              </p>
+            </div>
+            {invoicesQ.isError ? (
+              <div className="flex h-64 items-center justify-center rounded-lg border border-destructive/20 bg-destructive/5 px-4 text-center text-sm text-destructive">
+                Exposure data could not be loaded.
+              </div>
+            ) : invoicesQ.isLoading ? (
+              <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
+                Loading exposure…
+              </div>
+            ) : exposureData.length === 0 ? (
+              <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
+                No open customer balances.
+              </div>
+            ) : (
+              <div className="h-64">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={exposureData}
+                    layout="vertical"
+                    margin={{ top: 4, right: 12, bottom: 4, left: 8 }}
+                  >
+                    <CartesianGrid
+                      stroke="var(--color-border)"
+                      strokeDasharray="3 3"
+                      horizontal={false}
+                    />
+                    <XAxis type="number" hide />
+                    <YAxis
+                      type="category"
+                      dataKey="name"
+                      width={105}
+                      axisLine={false}
+                      tickLine={false}
+                      tick={{ fill: "var(--color-muted-foreground)", fontSize: 11 }}
+                    />
+                    <Tooltip
+                      formatter={(value) => fmtMoney(Number(value))}
+                      contentStyle={{
+                        background: "var(--color-card)",
+                        borderColor: "var(--color-border)",
+                        borderRadius: 12,
+                      }}
+                    />
+                    <Bar
+                      dataKey="amount"
+                      name="Open exposure"
+                      fill="var(--color-primary)"
+                      radius={[0, 5, 5, 0]}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </Card>
+
+          <Card className="p-5">
+            <div className="mb-4">
+              <h2 className="font-semibold">Customer industries</h2>
+              <p className="mt-1 text-sm text-muted-foreground">Portfolio split by industry</p>
+            </div>
+            {debtorsQ.isError ? (
+              <div className="flex h-64 items-center justify-center rounded-lg border border-destructive/20 bg-destructive/5 px-4 text-center text-sm text-destructive">
+                Customer portfolio could not be loaded.
+              </div>
+            ) : debtorsQ.isLoading ? (
+              <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
+                Loading customers…
+              </div>
+            ) : industryData.length === 0 ? (
+              <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
+                No customer industries to display.
+              </div>
+            ) : (
+              <div className="h-64">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={industryData}
+                    layout="vertical"
+                    margin={{ top: 4, right: 12, bottom: 4, left: 8 }}
+                  >
+                    <CartesianGrid
+                      stroke="var(--color-border)"
+                      strokeDasharray="3 3"
+                      horizontal={false}
+                    />
+                    <XAxis type="number" allowDecimals={false} hide />
+                    <YAxis
+                      type="category"
+                      dataKey="industry"
+                      width={105}
+                      axisLine={false}
+                      tickLine={false}
+                      tick={{ fill: "var(--color-muted-foreground)", fontSize: 11 }}
+                    />
+                    <Tooltip
+                      contentStyle={{
+                        background: "var(--color-card)",
+                        borderColor: "var(--color-border)",
+                        borderRadius: 12,
+                      }}
+                    />
+                    <Bar dataKey="count" name="Customers" fill="#18a999" radius={[0, 5, 5, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </Card>
+        </section>
+
+        <Card className="p-5">
+          <div className="mb-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+            <div>
+              <h2 className="font-semibold">Customer directory</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Search, review, and manage customer records
+              </p>
+            </div>
+            <label className="relative block w-full md:max-w-sm">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <input
+                type="search"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Search customers, industry, PAN, GSTIN…"
+                aria-label="Search customers"
+                className={`${inputBase} pl-9 pr-9`}
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch("")}
+                  aria-label="Clear customer search"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </label>
+          </div>
+
+          {debtorsQ.isError ? (
+            <div className="flex items-center gap-2 rounded-lg border border-destructive/20 bg-destructive/5 px-4 py-8 text-sm text-destructive">
+              <ShieldAlert className="h-5 w-5 shrink-0" />
+              Customers could not be loaded. Refresh the page to try again.
+            </div>
+          ) : debtorsQ.isLoading ? (
+            <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" /> Loading customers…
+            </div>
+          ) : customers.length === 0 ? (
             <div className="py-12 text-center text-sm text-muted-foreground">
               <ShieldAlert className="mx-auto mb-3 h-6 w-6" />
               No customers yet.
@@ -145,81 +670,142 @@ export function DebtorsPage() {
                 </div>
               )}
             </div>
-          ) : (
-            <div className="-mx-5 overflow-x-auto table-wrap">
-              <table className="table-premium w-full text-sm">                  <thead className="text-xs uppercase tracking-widest text-muted-foreground">
-                  <tr className="border-b border-border">
-                    <th className="px-5 py-2 text-left font-normal">Name</th>
-                    <th className="px-5 py-2 text-left font-normal">Salesman</th>
-                    <th className="px-5 py-2 text-left font-normal">Industry</th>
-                    <th className="px-5 py-2 text-left font-normal">PAN</th>
-                    <th className="px-5 py-2 text-left font-normal">GSTIN</th>
-                    <th className="px-5 py-2 text-right font-normal">Exposure</th>
-                    <th className="px-5 py-2 text-right font-normal">Terms</th>
-                    <th className="px-5 py-2 text-right font-normal" />
-                  </tr>
-                </thead>
-                <tbody>                      {(debtorsQ.data ?? []).map((d) => {
-                    const exposure = exposureFor(d.id);
-                    return (
-                      <tr key={d.id} className="border-b border-border/60">
-                        <td className="px-5 py-3 font-medium">{d.name}</td>
-                        <td className="px-5 py-3 text-muted-foreground">
-                          {(d.salesman_name || d.salesman_phone || d.salesman_email) ? (
-                            <div className="text-xs">
-                              {d.salesman_name && <div>{d.salesman_name}</div>}
-                              {(d.salesman_phone || d.salesman_email) && (
-                                <div className="text-muted-foreground">
-                                  {d.salesman_phone && <span>{d.salesman_phone} </span>}
-                                  {d.salesman_email && <span>{d.salesman_email}</span>}
-                                </div>
-                              )}
-                            </div>
-                          ) : ("\u2014")}
-                        </td>
-                        <td className="px-5 py-3 text-muted-foreground">{d.industry ?? "—"}</td>
-                        <td className="px-5 py-3 text-xs font-mono text-muted-foreground">{d.panCardNo ?? d.pan_card_no ?? "—"}</td>
-                        <td className="px-5 py-3 text-xs font-mono text-muted-foreground">{d.gstin ?? "—"}</td>
-                        <td className="px-5 py-3 text-right num">{fmtMoney(exposure)}</td>
-                        <td className="px-5 py-3 text-right text-muted-foreground">
-                          {formatPaymentTerms({
-                            paymentTermsType: d.paymentTermsType ?? d.payment_terms_type,
-                            advancePct: d.advancePct ?? d.advance_pct,
-                            paymentTermsDays: d.payment_terms_days ?? d.paymentTermsDays,
-                            paymentTerms: d.payment_terms ?? d.paymentTerms,
-                          })}
-                        </td>
-                        <td className="px-5 py-3 text-right whitespace-nowrap">
-                          <button
-                            onClick={() => setViewing(d)}
-                            className="rounded-md border border-border px-3 py-1 text-xs hover:border-primary hover:text-primary"
-                          >
-                            View
-                          </button>
-                          {isAdmin && (
-                            <button
-                              onClick={() => setEditing(d)}
-                              className="ml-2 rounded-md border border-border px-3 py-1 text-xs hover:border-primary hover:text-primary"
-                            >
-                              Edit
-                            </button>
-                          )}
-                          {isAdmin && (
-                            <button
-                              onClick={() => setDeleting(d)}
-                              className="ml-2 rounded-md border border-border px-2 py-1 text-xs text-muted-foreground hover:border-destructive hover:text-destructive"
-                              aria-label={`Delete ${d.name}`}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+          ) : filteredCustomers.length === 0 ? (
+            <div className="py-12 text-center text-sm text-muted-foreground">
+              No customers match “{search}”.
             </div>
+          ) : (
+            <>
+              <div className="-mx-5 overflow-x-auto table-wrap">
+                <table className="table-premium w-full text-sm">
+                  <thead className="text-xs uppercase tracking-widest text-muted-foreground">
+                    <tr className="border-b border-border">
+                      <th className="px-5 py-2 text-left font-normal">Name</th>
+                      <th className="px-5 py-2 text-left font-normal">Salesman</th>
+                      <th className="px-5 py-2 text-left font-normal">Industry</th>
+                      <th className="px-5 py-2 text-left font-normal">PAN</th>
+                      <th className="px-5 py-2 text-left font-normal">GSTIN</th>
+                      <th className="px-5 py-2 text-right font-normal">Exposure</th>
+                      <th className="px-5 py-2 text-right font-normal">Terms</th>
+                      <th className="px-5 py-2 text-right font-normal" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pageCustomers.map((d) => {
+                      const exposure = exposureFor(d.id);
+                      return (
+                        <tr key={d.id} className="border-b border-border/60">
+                          <td className="px-5 py-3 font-medium">{d.name}</td>
+                          <td className="px-5 py-3 text-muted-foreground">
+                            {d.salesman_name || d.salesman_phone || d.salesman_email ? (
+                              <div className="text-xs">
+                                {d.salesman_name && <div>{d.salesman_name}</div>}
+                                {(d.salesman_phone || d.salesman_email) && (
+                                  <div className="text-muted-foreground">
+                                    {d.salesman_phone && <span>{d.salesman_phone} </span>}
+                                    {d.salesman_email && <span>{d.salesman_email}</span>}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              "\u2014"
+                            )}
+                          </td>
+                          <td className="px-5 py-3 text-muted-foreground">{d.industry ?? "—"}</td>
+                          <td className="px-5 py-3 text-xs font-mono text-muted-foreground">
+                            {d.panCardNo ?? d.pan_card_no ?? "—"}
+                          </td>
+                          <td className="px-5 py-3 text-xs font-mono text-muted-foreground">
+                            {d.gstin ?? "—"}
+                          </td>
+                          <td className="px-5 py-3 text-right num">{fmtMoney(exposure)}</td>
+                          <td className="px-5 py-3 text-right text-muted-foreground">
+                            {formatPaymentTerms({
+                              paymentTermsType: d.paymentTermsType ?? d.payment_terms_type,
+                              advancePct: d.advancePct ?? d.advance_pct,
+                              paymentTermsDays: d.payment_terms_days ?? d.paymentTermsDays,
+                              paymentTerms: d.payment_terms ?? d.paymentTerms,
+                            })}
+                          </td>
+                          <td className="px-5 py-3 text-right whitespace-nowrap">
+                            <button
+                              onClick={() => setViewing(d)}
+                              className="rounded-md border border-border px-3 py-1 text-xs hover:border-primary hover:text-primary"
+                            >
+                              View
+                            </button>
+                            {isAdmin && (
+                              <button
+                                onClick={() => setEditing(d)}
+                                className="ml-2 rounded-md border border-border px-3 py-1 text-xs hover:border-primary hover:text-primary"
+                              >
+                                Edit
+                              </button>
+                            )}
+                            {isAdmin && (
+                              <button
+                                onClick={() => setDeleting(d)}
+                                className="ml-2 rounded-md border border-border px-2 py-1 text-xs text-muted-foreground hover:border-destructive hover:text-destructive"
+                                aria-label={`Delete ${d.name}`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <div className="mt-4 flex flex-col gap-3 border-t border-border pt-4 text-sm sm:flex-row sm:items-center sm:justify-between">
+                <div className="text-muted-foreground">
+                  Showing {(currentPage - 1) * pageSize + 1}–
+                  {Math.min(currentPage * pageSize, filteredCustomers.length)} of{" "}
+                  {filteredCustomers.length}
+                </div>
+                <div className="flex items-center justify-between gap-3 sm:justify-end">
+                  <label className="flex items-center gap-2 text-muted-foreground">
+                    Rows
+                    <select
+                      value={pageSize}
+                      onChange={(event) => setPageSize(Number(event.target.value))}
+                      className={`${selectBase} w-auto py-1`}
+                      aria-label="Rows per page"
+                    >
+                      {[10, 25, 50].map((size) => (
+                        <option key={size} value={size}>
+                          {size}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setPage(Math.max(1, currentPage - 1))}
+                      disabled={currentPage <= 1}
+                      aria-label="Previous page"
+                      className="rounded-md border border-border p-1.5 text-muted-foreground transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                    </button>
+                    <span className="min-w-16 text-center text-xs text-muted-foreground">
+                      Page {currentPage} of {totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPage(Math.min(totalPages, currentPage + 1))}
+                      disabled={currentPage >= totalPages}
+                      aria-label="Next page"
+                      className="rounded-md border border-border p-1.5 text-muted-foreground transition-colors hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <ChevronRight className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </>
           )}
         </Card>
       </div>
@@ -312,7 +898,13 @@ function addressesFromDebtor(debtor: any, kind: "billing" | "shipping"): Custome
       const c = debtor.city ?? "";
       const s = debtor.country ?? "";
       const p = debtor.postal_code ?? debtor.postalCode ?? "";
-      if (c || s || p) norm[0] = { ...norm[0], city: String(c ?? ""), state: String(s ?? ""), pin: String(p ?? "") };
+      if (c || s || p)
+        norm[0] = {
+          ...norm[0],
+          city: String(c ?? ""),
+          state: String(s ?? ""),
+          pin: String(p ?? ""),
+        };
     }
     return norm;
   }
@@ -325,7 +917,15 @@ function addressesFromDebtor(debtor: any, kind: "billing" | "shipping"): Custome
   const state = kind === "billing" ? (debtor.country ?? "") : "";
   const pin = kind === "billing" ? (debtor.postal_code ?? debtor.postalCode ?? "") : "";
   if (single || city || state || pin)
-    return [{ label: "", address: String(single ?? ""), city: String(city ?? ""), state: String(state ?? ""), pin: String(pin ?? "") }];
+    return [
+      {
+        label: "",
+        address: String(single ?? ""),
+        city: String(city ?? ""),
+        state: String(state ?? ""),
+        pin: String(pin ?? ""),
+      },
+    ];
   return [emptyAddr()];
 }
 
@@ -377,7 +977,7 @@ function DebtorModal({
     salesman_email: debtor?.salesman_email ?? "",
   });
   const [gstDocs, setGstDocs] = useState<DocMeta[]>(() => {
-    const all = ((debtor?.documents ?? []) as DocMeta[]);
+    const all = (debtor?.documents ?? []) as DocMeta[];
     // Backward compat: old combined uploads have no category — keep them under GST
     // so they stay visible; re-saving tags them correctly.
     return all.filter((d: any) => {
@@ -391,7 +991,7 @@ function DebtorModal({
     });
   });
   const [panDocs, setPanDocs] = useState<DocMeta[]>(() => {
-    const all = ((debtor?.documents ?? []) as DocMeta[]);
+    const all = (debtor?.documents ?? []) as DocMeta[];
     return all.filter((d: any) => {
       const c = (d as any)?.category;
       if (c === "pan") return true;
@@ -413,94 +1013,111 @@ function DebtorModal({
   // Payload builder shared by manual save and auto-save drafts: throws while
   // the form is not yet submittable (auto-save treats that as "browser only").
   const buildDebtorPayload = () => {
-      if (!form.name.trim()) throw new Error("Name is required");
-      if (!form.industry.trim()) throw new Error("Industry is required");
-      if (!form.customer_type) throw new Error("Customer type is required");
-      if (!form.website.trim()) throw new Error("Website is required");
-      if (form.website.length > 255) throw new Error("Website too long");
-      if (!form.phone.trim()) throw new Error("Phone is required");
-      if (!form.gstin.trim()) throw new Error("GSTIN is required");
-      if (!form.panCardNo.trim()) throw new Error("PAN card number is required");
-      if (!String(form.credit_limit ?? "").trim()) throw new Error("Credit limit is required");
-      const creditN = Number(form.credit_limit);
-      if (!Number.isFinite(creditN) || creditN < 0) throw new Error("Credit limit must be zero or more");
-      const creditLimit = creditN;
-      if (!form.contact_name.trim()) throw new Error("Contact name is required");
-      if (!form.contact_email.trim()) throw new Error("Contact email is required");
-      if (!/^\S+@\S+\.\S+$/.test(form.contact_email)) throw new Error("Invalid contact email");
-      if (!form.contact_designation.trim()) throw new Error("Contact designation is required");
-      if (!form.contact_phone.trim()) throw new Error("Contact phone is required");
-      if (!form.salesman_name.trim()) throw new Error("Salesman name is required");
-      if (!form.salesman_phone.trim()) throw new Error("Salesman phone is required");
-      if (!form.salesman_email.trim()) throw new Error("Salesman email is required");
-      if (!/^\S+@\S+\.\S+$/.test(form.salesman_email)) throw new Error("Invalid salesman email");
-      const cleanBilling = form.billing_addresses
-        .map((a) => ({
-          label: a.label.trim() || null,
-          address: a.address.trim(),
-          city: a.city.trim() || null,
-          state: resolveStandardState(a.state.trim()) ?? (a.state.trim() || null),
-          postalCode: a.pin.trim() || null,
-        }))
-        .filter((a) => a.address && a.city && a.state && a.postalCode);
-      const cleanShipping = sameAsBilling
-        ? cleanBilling.map((a) => ({ ...a }))
-        : form.shipping_addresses
-        .map((a) => ({
-          label: a.label.trim() || null,
-          address: a.address.trim(),
-          city: a.city.trim() || null,
-          state: resolveStandardState(a.state.trim()) ?? (a.state.trim() || null),
-          postalCode: a.pin.trim() || null,
-        }))
-        .filter((a) => a.address && a.city && a.state && a.postalCode);
-       if (cleanBilling.length === 0) throw new Error("At least one complete billing address is required");
-       if (!sameAsBilling && cleanShipping.length === 0) throw new Error("At least one complete shipping address is required");
-       const termsPayload = toTermsPayload(form);
-      // Delivery-based terms always carry 0 balance days (toPayload enforces
-      // it) — the due date is the invoice date entered by the user.
-      const CUSTOMER_TYPE_MAP: Record<string, string | null> = {
-        "": null,
-        mrp: null,
-        ecommerce: null,
-        retailer: "Retailer",
-        distributor: "Distributor",
-        flexible: null,
-      };
-      const payload = {
-        name: form.name.trim(),
-        industry: form.industry || null,
-        customerType: CUSTOMER_TYPE_MAP[form.customer_type] ?? null,
-        ...termsPayload,
-        gstin: form.gstin || null,
-        panCardNo: form.panCardNo || null,
-        billingAddress: cleanBilling.length
-          ? [cleanBilling[0].address, cleanBilling[0].city, cleanBilling[0].state, cleanBilling[0].postalCode].filter(Boolean).join(", ")
-          : null,
-        shippingAddress: cleanShipping.length
-          ? [cleanShipping[0].address, cleanShipping[0].city, cleanShipping[0].state, cleanShipping[0].postalCode].filter(Boolean).join(", ")
-          : null,
-        billingAddresses: cleanBilling.length ? cleanBilling : null,
-        shippingAddresses: cleanShipping.length ? cleanShipping : null,
-        city: cleanBilling[0]?.city || null,
-        country: form.country || DEFAULT_COUNTRY,
-        postalCode: cleanBilling[0]?.postalCode || null,
-        creditLimit,
-        enforceCreditLimit: !!form.enforce_credit_limit,
-        phone: form.phone || null,
-        website: form.website || null,
-        contactName: form.contact_name || null,
-        contactEmail: form.contact_email || null,
-        contactDesignation: form.contact_designation || null,
-        contactPhone: form.contact_phone || null,
-        salesmanName: form.salesman_name || null,
-        salesmanPhone: form.salesman_phone || null,
-        salesmanEmail: form.salesman_email || null,
-        documents: [
-          ...gstDocs.map((d) => ({ ...d, category: "gst" })),
-          ...panDocs.map((d) => ({ ...d, category: "pan" })),
-        ],
-      };
+    if (!form.name.trim()) throw new Error("Name is required");
+    if (!form.industry.trim()) throw new Error("Industry is required");
+    if (!form.customer_type) throw new Error("Customer type is required");
+    if (!form.website.trim()) throw new Error("Website is required");
+    if (form.website.length > 255) throw new Error("Website too long");
+    if (!form.phone.trim()) throw new Error("Phone is required");
+    if (!form.gstin.trim()) throw new Error("GSTIN is required");
+    if (!form.panCardNo.trim()) throw new Error("PAN card number is required");
+    if (!String(form.credit_limit ?? "").trim()) throw new Error("Credit limit is required");
+    const creditN = Number(form.credit_limit);
+    if (!Number.isFinite(creditN) || creditN < 0)
+      throw new Error("Credit limit must be zero or more");
+    const creditLimit = creditN;
+    if (!form.contact_name.trim()) throw new Error("Contact name is required");
+    if (!form.contact_email.trim()) throw new Error("Contact email is required");
+    if (!/^\S+@\S+\.\S+$/.test(form.contact_email)) throw new Error("Invalid contact email");
+    if (!form.contact_designation.trim()) throw new Error("Contact designation is required");
+    if (!form.contact_phone.trim()) throw new Error("Contact phone is required");
+    if (!form.salesman_name.trim()) throw new Error("Salesman name is required");
+    if (!form.salesman_phone.trim()) throw new Error("Salesman phone is required");
+    if (!form.salesman_email.trim()) throw new Error("Salesman email is required");
+    if (!/^\S+@\S+\.\S+$/.test(form.salesman_email)) throw new Error("Invalid salesman email");
+    const cleanBilling = form.billing_addresses
+      .map((a) => ({
+        label: a.label.trim() || null,
+        address: a.address.trim(),
+        city: a.city.trim() || null,
+        state: resolveStandardState(a.state.trim()) ?? (a.state.trim() || null),
+        postalCode: a.pin.trim() || null,
+      }))
+      .filter((a) => a.address && a.city && a.state && a.postalCode);
+    const cleanShipping = sameAsBilling
+      ? cleanBilling.map((a) => ({ ...a }))
+      : form.shipping_addresses
+          .map((a) => ({
+            label: a.label.trim() || null,
+            address: a.address.trim(),
+            city: a.city.trim() || null,
+            state: resolveStandardState(a.state.trim()) ?? (a.state.trim() || null),
+            postalCode: a.pin.trim() || null,
+          }))
+          .filter((a) => a.address && a.city && a.state && a.postalCode);
+    if (cleanBilling.length === 0)
+      throw new Error("At least one complete billing address is required");
+    if (!sameAsBilling && cleanShipping.length === 0)
+      throw new Error("At least one complete shipping address is required");
+    const termsPayload = toTermsPayload(form);
+    // Delivery-based terms always carry 0 balance days (toPayload enforces
+    // it) — the due date is the invoice date entered by the user.
+    const CUSTOMER_TYPE_MAP: Record<string, string | null> = {
+      "": null,
+      mrp: null,
+      ecommerce: null,
+      retailer: "Retailer",
+      distributor: "Distributor",
+      flexible: null,
+    };
+    const payload = {
+      name: form.name.trim(),
+      industry: form.industry || null,
+      customerType: CUSTOMER_TYPE_MAP[form.customer_type] ?? null,
+      ...termsPayload,
+      gstin: form.gstin || null,
+      panCardNo: form.panCardNo || null,
+      billingAddress: cleanBilling.length
+        ? [
+            cleanBilling[0].address,
+            cleanBilling[0].city,
+            cleanBilling[0].state,
+            cleanBilling[0].postalCode,
+          ]
+            .filter(Boolean)
+            .join(", ")
+        : null,
+      shippingAddress: cleanShipping.length
+        ? [
+            cleanShipping[0].address,
+            cleanShipping[0].city,
+            cleanShipping[0].state,
+            cleanShipping[0].postalCode,
+          ]
+            .filter(Boolean)
+            .join(", ")
+        : null,
+      billingAddresses: cleanBilling.length ? cleanBilling : null,
+      shippingAddresses: cleanShipping.length ? cleanShipping : null,
+      city: cleanBilling[0]?.city || null,
+      country: form.country || DEFAULT_COUNTRY,
+      postalCode: cleanBilling[0]?.postalCode || null,
+      creditLimit,
+      enforceCreditLimit: !!form.enforce_credit_limit,
+      phone: form.phone || null,
+      website: form.website || null,
+      contactName: form.contact_name || null,
+      contactEmail: form.contact_email || null,
+      contactDesignation: form.contact_designation || null,
+      contactPhone: form.contact_phone || null,
+      salesmanName: form.salesman_name || null,
+      salesmanPhone: form.salesman_phone || null,
+      salesmanEmail: form.salesman_email || null,
+      documents: [
+        ...gstDocs.map((d) => ({ ...d, category: "gst" })),
+        ...panDocs.map((d) => ({ ...d, category: "pan" })),
+      ],
+    };
     return payload;
   };
 
@@ -621,7 +1238,12 @@ function DebtorModal({
                 />
               </L>
               <L label="Phone">
-                <input maxLength={40} className={inputBase} value={form.phone} onChange={set("phone")} />
+                <input
+                  maxLength={40}
+                  className={inputBase}
+                  value={form.phone}
+                  onChange={set("phone")}
+                />
               </L>
               <L label="Country">
                 <select
@@ -766,7 +1388,11 @@ function DebtorModal({
                           };
                           setForm({ ...form, billing_addresses: next });
                         }}
-                        placeholder={(resolveStandardState(a.state) ?? a.state) ? "Select city…" : "Select a state first…"}
+                        placeholder={
+                          (resolveStandardState(a.state) ?? a.state)
+                            ? "Select city…"
+                            : "Select a state first…"
+                        }
                       />
                       <input
                         maxLength={20}
@@ -800,19 +1426,19 @@ function DebtorModal({
                   Same as billing address
                 </label>
                 {!sameAsBilling && (
-                <button
-                  type="button"
-                  title="Add shipping address"
-                  onClick={() =>
-                    setForm({
-                      ...form,
-                      shipping_addresses: [...form.shipping_addresses, emptyAddr()],
-                    })
-                  }
-                  className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-[11px] text-muted-foreground hover:border-primary hover:text-primary"
-                >
-                  <Plus className="h-3.5 w-3.5" /> Add
-                </button>
+                  <button
+                    type="button"
+                    title="Add shipping address"
+                    onClick={() =>
+                      setForm({
+                        ...form,
+                        shipping_addresses: [...form.shipping_addresses, emptyAddr()],
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-[11px] text-muted-foreground hover:border-primary hover:text-primary"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Add
+                  </button>
                 )}
               </div>
             }
@@ -846,107 +1472,112 @@ function DebtorModal({
                   </div>
                 ))}
                 <p className="text-[11px] text-muted-foreground">
-                  Same as billing — editing a billing address updates shipping automatically.
-                  Untick to enter separate delivery locations.
+                  Same as billing — editing a billing address updates shipping automatically. Untick
+                  to enter separate delivery locations.
                 </p>
               </div>
             ) : (
-            <div className="grid gap-3">
-              {form.shipping_addresses.map((a, i) => (
-                <div key={i} className="rounded-md border border-border/60 p-2">
-                  <div className="mb-2 flex items-center justify-between">
-                    <span className="text-[10px] uppercase tracking-widest text-muted-foreground">
-                      Shipping address {i + 1}
-                    </span>
-                    {form.shipping_addresses.length > 1 && (
-                      <button
-                        type="button"
-                        title="Remove"
-                        onClick={() =>
-                          setForm({
-                            ...form,
-                            shipping_addresses: form.shipping_addresses.filter((_, j) => j !== i),
-                          })
-                        }
-                        className="rounded p-1 text-muted-foreground hover:text-destructive"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </div>
-                  <div className="grid gap-2">
-                    <input
-                      maxLength={60}
-                      className={inputBase}
-                      value={a.label}
-                      onChange={(e) => {
-                        const next = [...form.shipping_addresses];
-                        next[i] = { ...next[i], label: e.target.value };
-                        setForm({ ...form, shipping_addresses: next });
-                      }}
-                      placeholder="Label — e.g. Godown, Site, Store 2"
-                    />
-                    <textarea
-                      rows={2}
-                      maxLength={500}
-                      className={textareaBase}
-                      value={a.address}
-                      onChange={(e) => {
-                        const next = [...form.shipping_addresses];
-                        next[i] = { ...next[i], address: e.target.value };
-                        setForm({ ...form, shipping_addresses: next });
-                      }}
-                      placeholder="Separate delivery address — leave blank to use billing address"
-                    />
-                    <div className="grid gap-2 md:grid-cols-3">
-                      <StateSelect
-                        value={resolveStandardState(a.state) ?? a.state}
-                        onChange={(v) => {
-                          const next = [...form.shipping_addresses];
-                          next[i] = {
-                            ...next[i],
-                            state: v,
-                            city: v === next[i].state ? next[i].city : "",
-                          };
-                          setForm({ ...form, shipping_addresses: next });
-                        }}
-                        placeholder="Select state…"
-                      />
-                      <CitySelect
-                        stateValue={resolveStandardState(a.state) ?? a.state}
-                        value={a.city}
-                        onChange={(v) => {
-                          const next = [...form.shipping_addresses];
-                          next[i] = {
-                            ...next[i],
-                            city: v,
-                            state: next[i].state || stateForCity(v) || "",
-                          };
-                          setForm({ ...form, shipping_addresses: next });
-                        }}
-                        placeholder={(resolveStandardState(a.state) ?? a.state) ? "Select city…" : "Select a state first…"}
-                      />
+              <div className="grid gap-3">
+                {form.shipping_addresses.map((a, i) => (
+                  <div key={i} className="rounded-md border border-border/60 p-2">
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="text-[10px] uppercase tracking-widest text-muted-foreground">
+                        Shipping address {i + 1}
+                      </span>
+                      {form.shipping_addresses.length > 1 && (
+                        <button
+                          type="button"
+                          title="Remove"
+                          onClick={() =>
+                            setForm({
+                              ...form,
+                              shipping_addresses: form.shipping_addresses.filter((_, j) => j !== i),
+                            })
+                          }
+                          className="rounded p-1 text-muted-foreground hover:text-destructive"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid gap-2">
                       <input
-                        maxLength={20}
+                        maxLength={60}
                         className={inputBase}
-                        value={a.pin}
+                        value={a.label}
                         onChange={(e) => {
                           const next = [...form.shipping_addresses];
-                          next[i] = { ...next[i], pin: e.target.value };
+                          next[i] = { ...next[i], label: e.target.value };
                           setForm({ ...form, shipping_addresses: next });
                         }}
-                        placeholder="PIN / Postal code"
+                        placeholder="Label — e.g. Godown, Site, Store 2"
                       />
+                      <textarea
+                        rows={2}
+                        maxLength={500}
+                        className={textareaBase}
+                        value={a.address}
+                        onChange={(e) => {
+                          const next = [...form.shipping_addresses];
+                          next[i] = { ...next[i], address: e.target.value };
+                          setForm({ ...form, shipping_addresses: next });
+                        }}
+                        placeholder="Separate delivery address — leave blank to use billing address"
+                      />
+                      <div className="grid gap-2 md:grid-cols-3">
+                        <StateSelect
+                          value={resolveStandardState(a.state) ?? a.state}
+                          onChange={(v) => {
+                            const next = [...form.shipping_addresses];
+                            next[i] = {
+                              ...next[i],
+                              state: v,
+                              city: v === next[i].state ? next[i].city : "",
+                            };
+                            setForm({ ...form, shipping_addresses: next });
+                          }}
+                          placeholder="Select state…"
+                        />
+                        <CitySelect
+                          stateValue={resolveStandardState(a.state) ?? a.state}
+                          value={a.city}
+                          onChange={(v) => {
+                            const next = [...form.shipping_addresses];
+                            next[i] = {
+                              ...next[i],
+                              city: v,
+                              state: next[i].state || stateForCity(v) || "",
+                            };
+                            setForm({ ...form, shipping_addresses: next });
+                          }}
+                          placeholder={
+                            (resolveStandardState(a.state) ?? a.state)
+                              ? "Select city…"
+                              : "Select a state first…"
+                          }
+                        />
+                        <input
+                          maxLength={20}
+                          className={inputBase}
+                          value={a.pin}
+                          onChange={(e) => {
+                            const next = [...form.shipping_addresses];
+                            next[i] = { ...next[i], pin: e.target.value };
+                            setForm({ ...form, shipping_addresses: next });
+                          }}
+                          placeholder="PIN / Postal code"
+                        />
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))}
-              {form.shipping_addresses.length === 1 && !form.shipping_addresses[0].address && (
-                <p className="text-[11px] text-muted-foreground">
-                  Leave blank to use the billing address. Use <Plus className="inline h-3 w-3" /> Add to save multiple delivery locations.
-                </p>
-              )}
-            </div>
+                ))}
+                {form.shipping_addresses.length === 1 && !form.shipping_addresses[0].address && (
+                  <p className="text-[11px] text-muted-foreground">
+                    Leave blank to use the billing address. Use <Plus className="inline h-3 w-3" />{" "}
+                    Add to save multiple delivery locations.
+                  </p>
+                )}
+              </div>
             )}
           </Section>
 
@@ -1044,47 +1675,48 @@ function DebtorModal({
               </label>
             </div>
             <p className="mt-1 text-[11px] text-muted-foreground">
-              When checked, invoices that would push unpaid exposure over the limit are blocked. Uncheck to bypass.
+              When checked, invoices that would push unpaid exposure over the limit are blocked.
+              Uncheck to bypass.
             </p>
           </Section>
 
-<Section title="Payment terms">
-             {isEdit && (debtor as any)?.id ? (
-               <div className="space-y-3">
-                 <CustomerTermsManager debtorId={(debtor as any).id} />
-                 {!hasTerms && (
-                   <div className="grid gap-3 md:grid-cols-2">
-                      <L label="Terms type (legacy — used until first approved term is added)" full>
-                        <PaymentTermsFields
-                          type={form.payment_terms_type}
-                          advancePct={form.payment_terms_advance_pct}
-                          paymentTermsDays={form.payment_terms_days}
-                          daysLabel="Net days"
-                          onChange={(patch) => setForm({ ...form, ...patch })}
-                        />
-                      </L>
-                   </div>
-                 )}
-                 {hasTerms && (
-                   <p className="text-[11px] text-muted-foreground">
-                     Historic sales orders keep the term snapshot taken at order time.
-                   </p>
-                 )}
-               </div>
-             ) : (
-               <div className="grid gap-3 md:grid-cols-2">
+          <Section title="Payment terms">
+            {isEdit && (debtor as any)?.id ? (
+              <div className="space-y-3">
+                <CustomerTermsManager debtorId={(debtor as any).id} />
+                {!hasTerms && (
+                  <div className="grid gap-3 md:grid-cols-2">
+                    <L label="Terms type (legacy — used until first approved term is added)" full>
+                      <PaymentTermsFields
+                        type={form.payment_terms_type}
+                        advancePct={form.payment_terms_advance_pct}
+                        paymentTermsDays={form.payment_terms_days}
+                        daysLabel="Net days"
+                        onChange={(patch) => setForm({ ...form, ...patch })}
+                      />
+                    </L>
+                  </div>
+                )}
+                {hasTerms && (
+                  <p className="text-[11px] text-muted-foreground">
+                    Historic sales orders keep the term snapshot taken at order time.
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="grid gap-3 md:grid-cols-2">
                 <L label="Terms type (becomes the default approved term)" full>
-                    <PaymentTermsFields
-                      type={form.payment_terms_type}
-                      advancePct={form.payment_terms_advance_pct}
-                      paymentTermsDays={form.payment_terms_days}
-                      daysLabel="Net days"
-                      onChange={(patch) => setForm({ ...form, ...patch })}
-                    />
-                  </L>
-               </div>
-             )}
-           </Section>
+                  <PaymentTermsFields
+                    type={form.payment_terms_type}
+                    advancePct={form.payment_terms_advance_pct}
+                    paymentTermsDays={form.payment_terms_days}
+                    daysLabel="Net days"
+                    onChange={(patch) => setForm({ ...form, ...patch })}
+                  />
+                </L>
+              </div>
+            )}
+          </Section>
 
           <div className="flex justify-end gap-2 pt-2">
             <button
@@ -1117,7 +1749,8 @@ function DebtorDetailModal({
   debtor: any;
   exposure: number;
   onClose: () => void;
-}) {  const billingList = (() => {
+}) {
+  const billingList = (() => {
     const l = toAddressList(debtor.billing_addresses ?? debtor.billingAddresses);
     if (l.length) return l.map((a) => a);
     const singleAddr = String(debtor.billing_address ?? debtor.address_line ?? "");
@@ -1137,7 +1770,8 @@ function DebtorDetailModal({
   })();
   const creditLimitVal = debtor.creditLimit ?? debtor.credit_limit ?? null;
   const enforceVal = debtor.enforceCreditLimit ?? debtor.enforce_credit_limit ?? false;
-  const enforceOn = enforceVal === true || enforceVal === "true" || enforceVal === 1 || enforceVal === "1";
+  const enforceOn =
+    enforceVal === true || enforceVal === "true" || enforceVal === 1 || enforceVal === "1";
   const termsQ = useQuery({
     queryKey: ["debtor-terms", debtor?.id ?? "none"],
     queryFn: () => api.debtors.terms.list(debtor.id),
@@ -1191,25 +1825,29 @@ function DebtorDetailModal({
               <div className="text-xs uppercase tracking-widest text-muted-foreground mb-1">
                 GST certificate
               </div>
-              <DocumentList docs={((debtor.documents ?? []) as DocMeta[]).filter((d: any) => {
-                const c = (d as any)?.category;
-                if (c === "gst") return true;
-                if (c === "pan") return false;
-                const p = String(d?.path ?? "").toLowerCase();
-                return !(p.includes("/pan/") || p.includes("pan"));
-              })} />
+              <DocumentList
+                docs={((debtor.documents ?? []) as DocMeta[]).filter((d: any) => {
+                  const c = (d as any)?.category;
+                  if (c === "gst") return true;
+                  if (c === "pan") return false;
+                  const p = String(d?.path ?? "").toLowerCase();
+                  return !(p.includes("/pan/") || p.includes("pan"));
+                })}
+              />
             </div>
             <div>
               <div className="text-xs uppercase tracking-widest text-muted-foreground mb-1">
                 PAN card
               </div>
-              <DocumentList docs={((debtor.documents ?? []) as DocMeta[]).filter((d: any) => {
-                const c = (d as any)?.category;
-                if (c === "pan") return true;
-                if (c === "gst") return false;
-                const p = String(d?.path ?? "").toLowerCase();
-                return p.includes("/pan/") || p.includes("pan");
-              })} />
+              <DocumentList
+                docs={((debtor.documents ?? []) as DocMeta[]).filter((d: any) => {
+                  const c = (d as any)?.category;
+                  if (c === "pan") return true;
+                  if (c === "gst") return false;
+                  const p = String(d?.path ?? "").toLowerCase();
+                  return p.includes("/pan/") || p.includes("pan");
+                })}
+              />
             </div>
           </div>
           <div>
@@ -1230,7 +1868,10 @@ function DebtorDetailModal({
             ) : (
               <div className="space-y-1.5">
                 {terms.map((t) => (
-                  <div key={t.id} className="rounded-md border border-border/60 px-2.5 py-1.5 text-sm">
+                  <div
+                    key={t.id}
+                    className="rounded-md border border-border/60 px-2.5 py-1.5 text-sm"
+                  >
                     <div>
                       {t.name}
                       {t.isDefault && (
@@ -1265,14 +1906,20 @@ function DebtorDetailModal({
             )}
           </div>
           <div>
-            <div className="text-xs uppercase tracking-widest text-muted-foreground mb-1">Billing addresses ({billingList.length || 0})</div>
+            <div className="text-xs uppercase tracking-widest text-muted-foreground mb-1">
+              Billing addresses ({billingList.length || 0})
+            </div>
             {billingList.length === 0 ? (
               <div className="text-sm">—</div>
             ) : (
               <div className="space-y-1.5">
                 {billingList.map((a, i) => (
                   <div key={i} className="rounded-md border border-border/60 px-2.5 py-1.5 text-sm">
-                    {a.label && <div className="text-[10px] uppercase tracking-widest text-primary">{a.label}</div>}
+                    {a.label && (
+                      <div className="text-[10px] uppercase tracking-widest text-primary">
+                        {a.label}
+                      </div>
+                    )}
                     <div>{formatAddr(a) || "—"}</div>
                   </div>
                 ))}
@@ -1280,14 +1927,20 @@ function DebtorDetailModal({
             )}
           </div>
           <div>
-            <div className="text-xs uppercase tracking-widest text-muted-foreground mb-1">Shipping addresses ({shippingList.length || 0})</div>
+            <div className="text-xs uppercase tracking-widest text-muted-foreground mb-1">
+              Shipping addresses ({shippingList.length || 0})
+            </div>
             {shippingList.length === 0 ? (
               <div className="text-sm">—</div>
             ) : (
               <div className="space-y-1.5">
                 {shippingList.map((a, i) => (
                   <div key={i} className="rounded-md border border-border/60 px-2.5 py-1.5 text-sm">
-                    {a.label && <div className="text-[10px] uppercase tracking-widest text-primary">{a.label}</div>}
+                    {a.label && (
+                      <div className="text-[10px] uppercase tracking-widest text-primary">
+                        {a.label}
+                      </div>
+                    )}
                     <div>{formatAddr(a) || "—"}</div>
                   </div>
                 ))}
@@ -1327,7 +1980,15 @@ function D({ label, value }: { label: string; value: React.ReactNode }) {
   );
 }
 
-function Section({ title, action, children }: { title: string; action?: React.ReactNode; children: React.ReactNode }) {
+function Section({
+  title,
+  action,
+  children,
+}: {
+  title: string;
+  action?: React.ReactNode;
+  children: React.ReactNode;
+}) {
   return (
     <div>
       <div className="mb-2 flex items-center justify-between text-xs uppercase tracking-widest text-primary">
