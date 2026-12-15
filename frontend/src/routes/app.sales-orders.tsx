@@ -74,15 +74,21 @@ export const Route = createFileRoute("/app/sales-orders")({
   component: SalesOrdersPageRoute,
   // Deep links: ?new=1 opens the create form (Sales workbench),
   // ?soId=<id> opens one existing sales order (queue / workbench task).
-  validateSearch: (search: Record<string, unknown>): { new?: string; soId?: string } => ({
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { new?: string; soId?: string; pipeline?: "confirmed" | "ready_to_dispatch" } => ({
     new: typeof search.new === "string" ? search.new : undefined,
     soId: typeof search.soId === "string" ? search.soId : undefined,
+    pipeline:
+      search.pipeline === "confirmed" || search.pipeline === "ready_to_dispatch"
+        ? search.pipeline
+        : undefined,
   }),
 });
 
 function SalesOrdersPageRoute() {
   const search = Route.useSearch();
-  return <SalesOrdersPage openSo={search.soId} />;
+  return <SalesOrdersPage openSo={search.soId} pipeline={search.pipeline} />;
 }
 
 const API_URL = import.meta.env.VITE_API_URL || "/api";
@@ -156,6 +162,8 @@ type SO = {
   marketplace_invoice?: { number: string; payment?: { status: string } | null } | null;
   current_owner_role?: string | null;
   next_required_action?: string | null;
+  warehouse_status?: string | null;
+  warehouseStatus?: string | null;
   reference_no: string | null;
   delivery_note: string | null;
   dispatch_doc_no: string | null;
@@ -478,7 +486,15 @@ function resolvePriceForCustomerType(
 }
 
 export function SalesOrdersPage(
-  { openSo, onOpenHandled }: { openSo?: string; onOpenHandled?: () => void } = {},
+  {
+    openSo,
+    onOpenHandled,
+    pipeline,
+  }: {
+    openSo?: string;
+    onOpenHandled?: () => void;
+    pipeline?: "confirmed" | "ready_to_dispatch";
+  } = {},
 ) {
   const { user, isSalesRep } = useAuth();
   const canWrite = !isSalesRep && !!user;
@@ -624,8 +640,29 @@ export function SalesOrdersPage(
 
   // Source narrows the KPIs, filters and table together, so totals match the visible orders.
   const sourceOrders = useMemo(
-    () => (sosQ.data ?? []).filter((s) => matchesOrderSource(s, source)),
-    [sosQ.data, source],
+    () =>
+      (sosQ.data ?? [])
+        .filter((order) => matchesOrderSource(order, source))
+        .filter((order) => {
+          const status = String(order.status ?? "").toLowerCase();
+          if (pipeline === "confirmed") {
+            return [
+              "accepted",
+              "confirmed",
+              "approved",
+              "partially_dispatched",
+              "warehouse_pending",
+            ].includes(status);
+          }
+          if (pipeline === "ready_to_dispatch") {
+            return (
+              (order.warehouse_status ?? order.warehouseStatus) === "approved" &&
+              ["confirmed", "partially_dispatched"].includes(status)
+            );
+          }
+          return true;
+        }),
+    [sosQ.data, source, pipeline],
   );
 
   const stats = useMemo(() => {

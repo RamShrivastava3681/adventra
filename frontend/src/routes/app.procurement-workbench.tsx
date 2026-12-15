@@ -3,9 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import {
   ShoppingCart,
-  ClipboardList,
+  Building2,
   FileText,
-  Truck,
   PackageCheck,
   ChevronLeft,
   ChevronRight,
@@ -437,34 +436,31 @@ function ProcurementWorkbenchPage() {
   const grns: any[] = useMemo(() => grnsQ.data ?? [], [grnsQ.data]);
   const proformas: any[] = useMemo(() => proformasQ.data ?? [], [proformasQ.data]);
 
-  /* ── KPIs — computed from live document data ── */
-  const kpis = useMemo(() => {
-    const posAwaiting = pos.filter((p) =>
-      ["pending_review", "pending", "submitted", "awaiting_approval"].includes(
-        String(p.status ?? "").toLowerCase(),
+  /* ── Summary cards — match the sales workbench using complete datasets ── */
+  const summary = useMemo(() => {
+    const activePurchaseOrders = pos.filter((po) =>
+      OPEN_PO_STATUSES.has(String(po.status ?? "").toLowerCase()),
+    );
+    const openInvoices = pis.filter(
+      (invoice) =>
+        !["paid", "rejected", "cancelled"].includes(String(invoice.status ?? "").toLowerCase()),
+    );
+    return {
+      activePurchaseOrders: activePurchaseOrders.length,
+      purchaseOrderValue: activePurchaseOrders.reduce(
+        (total, po) => total + Number(po.grand_total ?? po.grandTotal ?? po.amount ?? 0),
+        0,
       ),
-    ).length;
-    const invoicesPending = pis.filter((i) =>
-      PENDING_PI_STATUSES.has(String(i.status ?? "").toLowerCase()),
-    ).length;
-    const now = new Date();
-    const weekStart = startOfWeekMonday(now);
-    const weekEnd = new Date(weekStart);
-    weekEnd.setDate(weekEnd.getDate() + 6);
-    const deliveriesDue = pos.filter((p) => {
-      const raw = p.expected_delivery_date ?? p.expected_date ?? p.due_date;
-      if (!raw) return false;
-      const d = new Date(String(raw).slice(0, 10));
-      if (Number.isNaN(d.getTime())) return false;
-      return (
-        d >= weekStart && d <= weekEnd && OPEN_PO_STATUSES.has(String(p.status ?? "").toLowerCase())
-      );
-    }).length;
-    const grnsPending = grns.filter((g) =>
-      ["draft", "pending"].includes(String(g.status ?? "").toLowerCase()),
-    ).length;
-    return { posAwaiting, invoicesPending, deliveriesDue, grnsPending };
-  }, [pos, pis, grns]);
+      openInvoices: openInvoices.length,
+      invoiceValue: openInvoices.reduce(
+        (total, invoice) =>
+          total + Number(invoice.amount ?? invoice.grand_total ?? invoice.grandTotal ?? 0),
+        0,
+      ),
+      proformas: proformas.length,
+      suppliers: suppliersQ.data?.length ?? 0,
+    };
+  }, [pos, pis, proformas, suppliersQ.data]);
 
   /* ── Work-items: compact search/selects (all client-side) ── */
   const filtered = useMemo(() => {
@@ -574,7 +570,13 @@ function ProcurementWorkbenchPage() {
   );
 
   const loading =
-    tasksQ.isLoading || posQ.isLoading || pisQ.isLoading || grnsQ.isLoading || proformasQ.isLoading;
+    tasksQ.isLoading ||
+    posQ.isLoading ||
+    pisQ.isLoading ||
+    grnsQ.isLoading ||
+    proformasQ.isLoading ||
+    suppliersQ.isLoading;
+  const summaryError = posQ.error ?? pisQ.error ?? proformasQ.error ?? suppliersQ.error;
 
   return (
     <div>
@@ -626,47 +628,60 @@ function ProcurementWorkbenchPage() {
       {section === "workbench" ? (
         <div className="mx-auto w-full max-w-[1440px] space-y-6 px-4 py-6 md:px-8 md:py-8 xl:px-10 xl:py-10">
           {/* ── KPI cards — premium round design ── */}
-          <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
-            {loading ? (
-              <>
-                <PremiumKpiSkeleton />
-                <PremiumKpiSkeleton />
-                <PremiumKpiSkeleton />
-                <PremiumKpiSkeleton />
-              </>
-            ) : (
-              <>
-                <PremiumKpiCard
-                  label="POs awaiting approval"
-                  value={kpis.posAwaiting}
-                  sub="Needs checker review"
-                  icon={<ClipboardList className="h-5 w-5" />}
-                  tone="amber"
-                />
-                <PremiumKpiCard
-                  label="Supplier invoices pending"
-                  value={kpis.invoicesPending}
-                  sub="Awaiting processing"
-                  icon={<FileText className="h-5 w-5" />}
-                  tone="amber"
-                />
-                <PremiumKpiCard
-                  label="Deliveries due this week"
-                  value={kpis.deliveriesDue}
-                  sub="Expected deliveries"
-                  icon={<Truck className="h-5 w-5" />}
-                  tone="blue"
-                />
-                <PremiumKpiCard
-                  label="GRNs pending"
-                  value={kpis.grnsPending}
-                  sub="Awaiting receipt"
-                  icon={<PackageCheck className="h-5 w-5" />}
-                  tone="green"
-                />
-              </>
-            )}
-          </div>
+          {loading ? (
+            <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+              <PremiumKpiSkeleton />
+              <PremiumKpiSkeleton />
+              <PremiumKpiSkeleton />
+              <PremiumKpiSkeleton />
+            </div>
+          ) : summaryError ? (
+            <div
+              role="alert"
+              className="rounded-2xl border border-sem-critical/20 bg-sem-critical/5 px-5 py-6 text-sm text-sem-critical"
+            >
+              <p className="font-semibold">Procurement overview could not be loaded</p>
+              <p className="mt-1 text-muted-foreground">
+                {summaryError instanceof Error
+                  ? summaryError.message
+                  : "Refresh the page to try again."}
+              </p>
+            </div>
+          ) : (
+            <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+              <PremiumKpiCard
+                label="Active purchase orders"
+                value={summary.activePurchaseOrders}
+                sub={`${fmtMoney(summary.purchaseOrderValue)} open order value`}
+                icon={<ShoppingCart className="h-5 w-5" />}
+                onClick={() => setSection("purchase-orders")}
+              />
+              <PremiumKpiCard
+                label="Open supplier invoices"
+                value={summary.openInvoices}
+                sub={`${fmtMoney(summary.invoiceValue)} outstanding`}
+                icon={<FileText className="h-5 w-5" />}
+                tone="amber"
+                onClick={() => setSection("purchase-invoices")}
+              />
+              <PremiumKpiCard
+                label="Purchase proformas"
+                value={summary.proformas}
+                sub="Purchase-side proformas"
+                icon={<FileCheck2 className="h-5 w-5" />}
+                tone="blue"
+                onClick={() => setSection("proformas")}
+              />
+              <PremiumKpiCard
+                label="Suppliers"
+                value={summary.suppliers}
+                sub="Supplier accounts"
+                icon={<Building2 className="h-5 w-5" />}
+                tone="green"
+                onClick={() => setSection("suppliers")}
+              />
+            </div>
+          )}
 
           {/* ── Search & filters — compact row ── */}
           <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-border bg-card p-3 shadow-sm">
@@ -1145,15 +1160,21 @@ function PremiumKpiCard({
   sub,
   icon,
   tone = "neutral",
+  onClick,
 }: {
   label: string;
   value: number | string;
   sub: string;
   icon: React.ReactNode;
   tone?: "neutral" | "amber" | "blue" | "green";
+  onClick: () => void;
 }) {
   return (
-    <div className="rounded-2xl border border-border/80 bg-card p-5 text-left shadow-sm transition-all hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md">
+    <button
+      type="button"
+      onClick={onClick}
+      className="rounded-2xl border border-border/80 bg-card p-5 text-left shadow-sm transition-all hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+    >
       <div className="flex items-start justify-between gap-3">
         <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
           {label}
@@ -1166,7 +1187,7 @@ function PremiumKpiCard({
       </div>
       <div className="num mt-3 text-2xl font-semibold tracking-tight text-foreground">{value}</div>
       <p className="mt-1 text-xs text-muted-foreground">{sub}</p>
-    </div>
+    </button>
   );
 }
 

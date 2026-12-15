@@ -1,41 +1,35 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
-import { useAuth } from "@/lib/auth-context";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
-  ArrowRight,
-  Wallet,
-  Receipt,
-  CreditCard,
-  TrendingUp,
   Activity,
-  Package,
-  ShoppingCart,
-  AlertCircle,
-  RefreshCw,
-  Clock,
+  AlertTriangle,
+  Banknote,
   CheckCircle2,
-  Calendar,
-  Settings,
-  Plus,
-  Box,
-  Truck,
+  Clock3,
+  FileCheck2,
   FileText,
-  Search,
-  ChevronRight,
-  BarChart3,
-  Users,
+  Package,
+  RefreshCw,
+  ShoppingBag,
+  Truck,
 } from "lucide-react";
-import { useCommandData, num, pick } from "@/components/command-overview/useCommandData";
-import { fmtCompact, fmtFull } from "@/components/command-overview/cards";
-import { PriorityTable } from "@/components/command-overview/PriorityTable";
+import {
+  AreaBadge,
+  KpiCard,
+  SectionCard,
+  TargetDate,
+  fmtFull,
+} from "@/components/command-overview/cards";
 import { CommandCentrePage } from "@/components/command-centre/CommandCentrePage";
+import { PipelineCounter } from "@/components/command-centre/PipelineCounter";
+import { useCommandData, type PriorityRow } from "@/components/command-overview/useCommandData";
+import { PageHeader, fmtDate } from "@/components/ledger-ui";
 import { useCommandSummary } from "@/hooks/useCommandSummary";
-import React, { useState } from "react";
+import { useAuth } from "@/lib/auth-context";
+import api from "@/lib/api-client";
+import { taskTarget } from "@/lib/workflow-target";
 
-// Feature-flag unification (WH-TECH-05): the server flag
-// COMMAND_CENTRE_ENABLED is authoritative — GET /command-summary returns 404
-// when disabled. VITE_COMMAND_CENTRE_ENABLED is only a build-time gate that
-// avoids querying at all. If the gate is on but the server is off, the route
-// falls back to the legacy dashboard instead of showing an error screen.
 const COMMAND_CENTRE_ENABLED = import.meta.env.VITE_COMMAND_CENTRE_ENABLED
   ? import.meta.env.VITE_COMMAND_CENTRE_ENABLED === "true"
   : import.meta.env.DEV;
@@ -50,913 +44,500 @@ function DashboardRoute() {
   return COMMAND_CENTRE_ENABLED && !serverDisabled ? <CommandCentrePage /> : <LegacyDashboard />;
 }
 
+type ActivityTask = {
+  id?: string;
+  doc_type?: string | null;
+  doc_id?: string | null;
+  doc_number?: string | null;
+  counterparty?: string | null;
+  stage?: string | null;
+  latest_update?: string | null;
+  updated_at?: string | null;
+  completed_at?: string | null;
+  completed_by?: string | null;
+  linked_docs?: Array<{ type: string; id: string; number: string | null }>;
+};
+
+function activityTime(task: ActivityTask): string {
+  return task.completed_at ?? task.updated_at ?? "";
+}
+
+function formatActivityTime(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? "Time unavailable"
+    : date.toLocaleString("en-IN", {
+        day: "numeric",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+}
+
 function LegacyDashboard() {
   const { user, isAdmin, isSuperAdmin, isTreasury, isOperations, isSalesRep, isChecker } =
     useAuth();
-  const admin = isAdmin || isSuperAdmin;
-  const canFinance = admin || isTreasury || isOperations;
-  const canSales = admin || isOperations || isSalesRep;
-  const canWarehouse = admin || isOperations;
-  const canChecker = admin || isChecker;
-  const canProcurement = admin || isOperations;
+  const navigate = useNavigate();
+  const data = useCommandData();
+  const [area, setArea] = useState<"all" | PriorityRow["area"]>("all");
+  const canFinance = isAdmin || isSuperAdmin || isTreasury || isOperations;
+  const canSales = isAdmin || isSuperAdmin || isOperations || isSalesRep;
+  const canWarehouse = isAdmin || isSuperAdmin || isOperations;
+  const canChecker = isAdmin || isSuperAdmin || isChecker;
+  const canProcurement = isAdmin || isSuperAdmin || isOperations;
 
-  const d = useCommandData();
-  const initialLoading = d.loading;
+  const activityQuery = useQuery({
+    queryKey: ["workflow-tasks", "done"],
+    queryFn: () => api.workflowTasks.list({ status: "done" }),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    retry: 1,
+  });
+  const activities = useMemo(
+    () =>
+      [...((activityQuery.data ?? []) as ActivityTask[])]
+        .sort((a, b) => activityTime(b).localeCompare(activityTime(a)))
+        .slice(0, 5),
+    [activityQuery.data],
+  );
+  const priorities = useMemo(() => {
+    const permitted = data.priorities.filter((row) => {
+      if (row.area === "Sales" && !canSales) return false;
+      if (row.area === "Procurement" && !canProcurement) return false;
+      if (row.area === "Warehouse" && !canWarehouse) return false;
+      if (row.area === "Finance" && !canFinance) return false;
+      if (row.area === "Checker" && !canChecker) return false;
+      return true;
+    });
+    const unique = new Map(permitted.map((row) => [row.id, row]));
+    return [...unique.values()].filter((row) => area === "all" || row.area === area).slice(0, 5);
+  }, [area, canChecker, canFinance, canProcurement, canSales, canWarehouse, data.priorities]);
+  const priorityAreas = useMemo(
+    () => [...new Set(data.priorities.map((row) => row.area))],
+    [data.priorities],
+  );
+  const forecastTotals = useMemo(() => {
+    const periods = data.cashForecast?.periods;
+    if (!Array.isArray(periods)) return null;
+    return periods.slice(0, 30).reduce(
+      (totals: { inflows: number; outflows: number }, period: Record<string, unknown>) => ({
+        inflows: totals.inflows + Number(period.expectedInflows ?? 0),
+        outflows: totals.outflows + Number(period.expectedOutflows ?? 0),
+      }),
+      { inflows: 0, outflows: 0 },
+    );
+  }, [data.cashForecast]);
 
-  const userName = user?.contactName || user?.email?.split("@")[0] || "Executive";
+  function openActivity(task: ActivityTask) {
+    const target = taskTarget({
+      docType: task.doc_type,
+      docId: task.doc_id,
+      stage: task.stage,
+      linkedDocs: task.linked_docs,
+    });
+    if (target.modal === "record_irn_ewb") {
+      void navigate({ to: "/app/invoices", search: { irnFor: target.id ?? task.doc_id ?? "" } });
+      return;
+    }
+    if (target.modal === "tally_create_confirm") {
+      void navigate({ to: "/app/tally-connector" });
+      return;
+    }
+    if (target.to) {
+      void navigate({ to: target.to as never, search: (target.search ?? {}) as never });
+      return;
+    }
+    void navigate({ to: "/app/tasks" });
+  }
 
-  const [activeTab, setActiveTab] = useState("Sales");
-
-  if (initialLoading) {
+  if (data.loading) {
     return (
-      <div className="p-10 text-center text-muted-foreground flex items-center justify-center h-64">
-        <RefreshCw className="h-6 w-6 animate-spin mr-3" /> Loading Command Centre...
+      <div
+        role="status"
+        className="flex h-64 items-center justify-center gap-3 text-muted-foreground"
+      >
+        <RefreshCw className="h-5 w-5 animate-spin" /> Loading Command Centre…
       </div>
     );
   }
 
-  const getTabMetrics = () => {
-    switch (activeTab) {
-      case "Purchases":
-        return { label: "Procurement", val: fmtFull(d.procurement.value), growth: "—" };
-      case "Gross Profit":
-        return { label: "Margin", val: "—", growth: "—" };
-      case "Cash Flow":
-        return { label: "Net Cash", val: fmtFull(d.availableCash), growth: "—" };
-      default:
-        return { label: "Revenue", val: fmtFull(d.sales.acceptedValue), growth: "—" };
-    }
-  };
-  const metrics = getTabMetrics();
-  const cashBuffer = num(pick(d.cashForecast, "minimumCashBuffer", "minimum_cash_buffer"));
-
-  const getGreeting = () => {
-    const hour = new Date().getHours();
-    if (hour < 12) return "Good morning";
-    if (hour < 17) return "Good afternoon";
-    if (hour < 21) return "Good evening";
-    return "Good night";
-  };
-  const greeting = getGreeting();
+  const userName = user?.contactName || user?.email?.split("@")[0] || "there";
+  const payablesDue = data.payables.dueSoonTotal + data.payables.overdueTotal;
 
   return (
-    <div className="min-h-screen bg-background pb-20 text-foreground">
-      {/* 1. EXECUTIVE HEADER */}
-      <div className="sticky top-0 z-20 border-b border-border bg-card shadow-sm">
-        <div className="px-6 py-5 md:px-8 max-w-[1600px] mx-auto flex flex-col md:flex-row md:items-end justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-3 mb-1">
-              <span className="bg-blue-900 text-white dark:bg-blue-500 dark:text-blue-950 text-[10px] font-bold uppercase tracking-widest px-2.5 py-1 rounded-sm">
-                Command Centre
-              </span>
-              <span className="text-xs text-muted-foreground font-medium flex items-center">
-                <Activity className="h-3.5 w-3.5 mr-1 text-emerald-500 dark:text-emerald-400" />{" "}
-                System Healthy
-              </span>
-            </div>
-            <h1 className="text-3xl font-bold tracking-tight text-foreground mt-2">
-              {greeting}, {userName}.
-            </h1>
-            <p className="text-sm text-muted-foreground mt-1">
-              Here's what needs your attention today.
-            </p>
-          </div>
-          <div className="flex flex-col items-end gap-3">
-            <div className="flex items-center gap-4 text-xs text-muted-foreground font-medium">
-              <span className="flex items-center">
-                <Calendar className="h-3.5 w-3.5 mr-1.5" />{" "}
-                {new Date().toLocaleDateString("en-GB", {
-                  weekday: "long",
-                  day: "numeric",
-                  month: "short",
-                })}
-              </span>
-              <span className="flex items-center">
-                <Clock className="h-3.5 w-3.5 mr-1.5" /> Last synced{" "}
-                <RefreshCw
-                  className="h-3 w-3 ml-2 cursor-pointer hover:text-foreground"
-                  onClick={d.refetch.cash}
-                />
-              </span>
-              <button className="flex items-center text-muted-foreground hover:text-foreground">
-                <Settings className="h-4 w-4" />
-              </button>
-            </div>
-            <Link
-              to="/app/tasks"
-              className="bg-blue-700 hover:bg-blue-800 dark:bg-blue-500 dark:hover:bg-blue-400 dark:text-blue-950 text-white text-sm font-semibold py-2 px-5 rounded-md shadow-sm transition-all flex items-center"
-            >
-              Open Action Centre <ArrowRight className="ml-2 h-4 w-4" />
-            </Link>
-          </div>
-        </div>
+    <div className="min-h-full bg-background pb-10">
+      <PageHeader
+        eyebrow="Command Centre"
+        title={`Good ${new Date().getHours() < 12 ? "morning" : new Date().getHours() < 17 ? "afternoon" : "evening"}, ${userName}`}
+        description={user?.companyName ?? "Your operating overview"}
+        icon={<Activity className="h-5 w-5" />}
+        actions={
+          <button
+            type="button"
+            onClick={() => {
+              data.refetch.all();
+              void activityQuery.refetch();
+            }}
+            className="inline-flex h-9 items-center gap-2 rounded-lg border border-border bg-card px-3 text-sm font-medium transition hover:border-primary/40 hover:text-primary"
+          >
+            <RefreshCw className="h-4 w-4" /> Refresh
+          </button>
+        }
+      />
 
-        {/* Business Health Strip */}
-        <div className="border-t border-border bg-muted/50">
-          <div className="px-6 py-3 md:px-8 max-w-[1600px] mx-auto flex flex-wrap gap-8 text-sm">
-            <div className="flex items-center gap-2">
-              <span className="text-muted-foreground font-medium">Business Health:</span>
-              <span className="text-emerald-700 dark:text-emerald-300 font-bold flex items-center bg-emerald-100 dark:bg-emerald-500/15 px-2 py-0.5 rounded text-xs">
-                <CheckCircle2 className="h-3.5 w-3.5 mr-1" /> Healthy
-              </span>
-            </div>
-            <div className="w-px h-5 bg-border"></div>
-            <div className="flex items-center gap-2">
-              <span className="text-muted-foreground">Cash:</span>{" "}
-              <span className="text-emerald-600 dark:text-emerald-400 font-semibold text-xs">
-                Healthy
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-muted-foreground">Sales:</span>{" "}
-              <span className="text-emerald-600 dark:text-emerald-400 font-semibold text-xs">
-                {fmtCompact(d.sales.acceptedValue)} accepted
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-muted-foreground">Inventory:</span>{" "}
-              <span className="text-amber-600 dark:text-amber-400 font-semibold text-xs">
-                {d.inventory.low} alerts
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-muted-foreground">Operations:</span>{" "}
-              <span className="text-blue-600 dark:text-blue-400 font-semibold text-xs">
-                {d.openTaskCount} pending
-              </span>
+      <main className="mx-auto w-full max-w-[1600px] space-y-6 px-4 py-6 md:px-8 md:py-8">
+        <section className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between sm:p-5">
+          <div className="flex items-start gap-3">
+            <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-border bg-muted/40 text-muted-foreground">
+              <AlertTriangle className="h-4 w-4" />
+            </span>
+            <div>
+              <h2 className="font-semibold">Business health unavailable</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                The unified Command Centre summary is disabled; no health status is inferred.
+              </p>
             </div>
           </div>
-        </div>
-      </div>
+          <Link to="/app/tasks" className="text-sm font-semibold text-primary hover:underline">
+            Open Action Centre
+          </Link>
+        </section>
 
-      <div className="mx-auto max-w-[1600px] px-4 py-8 md:px-8 space-y-8">
-        {/* 2. TOP EXECUTIVE KPI STRIP */}
-        <section className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-4 gap-4">
-          <KpiBox
-            title="Available Cash"
-            value={fmtFull(d.availableCash)}
-            trend="Live balance"
-            trendUp={true}
-            sub="Current position"
-            to="/app/cash-flow"
-          />
-          <KpiBox
-            title="Receivables"
-            value={fmtFull(d.receivables.total)}
-            trend={
-              d.receivables.overdueCount > 0
-                ? `${fmtCompact(d.receivables.overdueTotal)} overdue`
-                : "Healthy"
-            }
-            trendUp={d.receivables.overdueCount === 0}
-            sub={`${d.receivables.count} open invoices`}
-            to="/app/finance-invoices"
-            critical={d.receivables.overdueCount > 0}
-          />
-          <KpiBox
-            title="Payables"
-            value={fmtFull(d.payables.total)}
-            trend={
-              d.payables.overdueCount > 0
-                ? `${fmtCompact(d.payables.overdueTotal)} overdue`
-                : "Healthy"
-            }
-            trendUp={d.payables.overdueCount === 0}
-            sub={`${d.payables.count} open bills`}
-            to="/app/finance-purchases"
-            critical={d.payables.overdueCount > 0}
-          />
-          <KpiBox
-            title="Sales MTD"
-            value={fmtFull(d.sales.acceptedValue)}
-            trend={`${d.sales.acceptedCount} confirmed`}
-            trendUp={true}
-            sub="Accepted orders"
-            to="/app/sales-orders"
-          />
-          <KpiBox
-            title="Purchases MTD"
-            value={fmtFull(d.procurement.value)}
-            trend="Live"
-            trendUp={true}
-            sub={`${d.procurement.count} POs`}
-            to="/app/purchase-orders"
-          />
-          <KpiBox
-            title="Gross Profit"
-            value="—"
-            trend="—"
-            trendUp={false}
-            sub="See reports for margin"
-            to="/app/reports"
-          />
-          <KpiBox
-            title="Inventory Value"
-            value={d.inventory.value != null ? fmtCompact(d.inventory.value) : "—"}
-            trend={`${d.inventory.out} out · ${d.inventory.low} low`}
-            trendUp={d.inventory.out === 0}
-            sub={`${d.inventory.total} SKUs`}
-            to="/app/forecast"
-          />
-          <KpiBox
-            title="Attention"
-            value={String(d.attentionCount)}
-            trend={`${d.openTaskCount} total`}
-            trendUp={d.attentionCount === 0}
-            sub="Required actions"
+        <section
+          aria-label="Primary business metrics"
+          className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"
+        >
+          {canFinance && (
+            <KpiCard
+              title="Cash available"
+              value={data.errors.cash ? "Unavailable" : fmtFull(data.availableCash)}
+              lines={
+                data.errors.cashForecast ? (
+                  <span>30-day forecast unavailable</span>
+                ) : forecastTotals ? (
+                  <>
+                    <span className="block">
+                      Expected in 30 days: {fmtFull(forecastTotals.inflows)}
+                    </span>
+                    <span className="block">Expected out: {fmtFull(forecastTotals.outflows)}</span>
+                  </>
+                ) : (
+                  <span>30-day forecast unavailable</span>
+                )
+              }
+              icon={<Banknote className="h-4 w-4" />}
+              to="/app/cash-flow"
+            />
+          )}
+          {canFinance && (
+            <KpiCard
+              title="Receivables overdue"
+              value={
+                data.errors.receivables ? "Unavailable" : fmtFull(data.receivables.overdueTotal)
+              }
+              lines={
+                <span>
+                  {data.errors.receivables
+                    ? "Invoice data could not be loaded"
+                    : `${data.receivables.overdueCount} overdue customer invoices`}
+                </span>
+              }
+              icon={<FileText className="h-4 w-4" />}
+              iconTone="amber"
+              to="/app/invoices"
+            />
+          )}
+          {canFinance && (
+            <KpiCard
+              title="Payables due"
+              value={data.errors.payables ? "Unavailable" : fmtFull(payablesDue)}
+              lines={
+                <span>
+                  {data.errors.payables
+                    ? "Supplier invoice data could not be loaded"
+                    : `${data.payables.dueSoonCount + data.payables.overdueCount} due now or within 30 days`}
+                </span>
+              }
+              icon={<FileCheck2 className="h-4 w-4" />}
+              iconTone="amber"
+              to="/app/purchases"
+            />
+          )}
+          <KpiCard
+            title="Requires attention"
+            value="Unavailable"
+            lines={<span>Unique action count requires the unified summary</span>}
+            icon={<Activity className="h-4 w-4" />}
+            iconTone="red"
             to="/app/tasks"
-            critical={d.attentionCount > 0}
           />
         </section>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          <div className="lg:col-span-2 space-y-8">
-            {/* 3. BUSINESS PERFORMANCE OVERVIEW */}
-            <div className="bg-card rounded-xl shadow-sm border border-border overflow-hidden">
-              <div className="px-6 py-4 border-b border-border flex justify-between items-center bg-muted/50">
-                <h2 className="text-lg font-bold text-foreground">Business Performance</h2>
-                <div className="flex gap-2">
-                  {["Sales", "Purchases", "Gross Profit", "Cash Flow"].map((tab) => (
-                    <button
-                      key={tab}
-                      onClick={() => setActiveTab(tab)}
-                      className={`px-3 py-1 text-xs font-semibold rounded-md ${activeTab === tab ? "bg-primary/15 text-primary" : "text-muted-foreground hover:bg-muted"}`}
-                    >
-                      {tab}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="p-6">
-                <div className="flex gap-10 mb-6">
-                  <div>
-                    <p className="text-xs text-muted-foreground font-semibold uppercase tracking-wider mb-1">
-                      {metrics.label}
-                    </p>
-                    <p className="text-2xl font-bold text-foreground">{metrics.val}</p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-muted-foreground font-semibold uppercase tracking-wider mb-1">
-                      Growth
-                    </p>
-                    <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
-                      {metrics.growth}
-                    </p>
-                  </div>
-                </div>
-                {/* Mock Chart Area */}
-                <div className="h-64 w-full bg-muted/50 rounded-lg border border-border flex items-end justify-between px-4 pt-8 pb-4 relative">
-                  <div className="absolute top-4 right-4 flex gap-2">
-                    {["7D", "30D", "3M", "6M", "12M", "YTD"].map((t) => (
-                      <span
-                        key={t}
-                        className={`text-[10px] font-bold px-2 py-1 rounded cursor-pointer ${t === "12M" ? "bg-card shadow-sm text-foreground border border-border" : "text-muted-foreground"}`}
-                      >
-                        {t}
-                      </span>
-                    ))}
-                  </div>
-                  {/* Mock bars */}
-                  {[40, 60, 45, 70, 65, 80, 75, 95, 85, 110, 100, 120].map((h, i) => (
-                    <div key={i} className="w-[6%] flex flex-col justify-end h-full group relative">
-                      <div
-                        className="w-full bg-primary/20 rounded-t-sm"
-                        style={{ height: `${h}%` }}
-                      >
-                        <div
-                          className="w-full bg-primary rounded-t-sm absolute bottom-0"
-                          style={{ height: `${h * 0.7}%` }}
-                        ></div>
+        <SectionCard
+          title="Requires attention"
+          subtitle="Top workflow actions from the existing task queue."
+          actionLabel="View all"
+          actionTo="/app/tasks"
+        >
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-muted-foreground">
+              The unified summary is unavailable, so counts are not presented as deduplicated.
+            </p>
+            <select
+              value={area}
+              onChange={(event) => setArea(event.target.value as "all" | PriorityRow["area"])}
+              aria-label="Filter attention by work area"
+              className="h-9 min-w-36 rounded-lg border border-border bg-background px-3 text-xs text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+            >
+              <option value="all">All work areas</option>
+              {priorityAreas.map((option) => (
+                <option key={option} value={option}>
+                  {option}
+                </option>
+              ))}
+            </select>
+          </div>
+          {data.errors.tasks ? (
+            <p
+              role="alert"
+              className="rounded-lg border border-sem-attention/25 bg-sem-attention/5 p-4 text-sm"
+            >
+              Workflow actions are unavailable. Retry from the Action Centre.
+            </p>
+          ) : priorities.length === 0 ? (
+            <div className="flex items-center gap-2 rounded-lg border border-dashed border-border p-5 text-sm text-muted-foreground">
+              <CheckCircle2 className="h-4 w-4 text-sem-success" /> No actions in this work area.
+            </div>
+          ) : (
+            <ul className="space-y-2">
+              {priorities.map((row) => (
+                <li key={row.id}>
+                  <article className="grid gap-3 rounded-xl border border-border bg-background p-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                            row.overdue
+                              ? "border-sem-critical/25 bg-sem-critical/10 text-sem-critical"
+                              : row.approaching
+                                ? "border-sem-attention/25 bg-sem-attention/10 text-sem-attention"
+                                : "border-border bg-muted/40 text-muted-foreground"
+                          }`}
+                        >
+                          {row.overdue ? "CRITICAL" : row.approaching ? "DUE SOON" : "OPEN"}
+                        </span>
+                        <AreaBadge area={row.area} />
+                        <span className="truncate text-sm font-semibold">{row.item}</span>
+                      </div>
+                      <p className="mt-1 truncate text-sm text-muted-foreground">
+                        {row.itemSub ?? row.nextStep}
+                      </p>
+                      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                        <span>Owner: {row.owner}</span>
+                        <span>
+                          Due:{" "}
+                          <TargetDate
+                            date={row.targetDate}
+                            overdue={row.overdue}
+                            approaching={row.approaching}
+                          />
+                        </span>
                       </div>
                     </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {/* 5. SALES FUNNEL / ORDER PIPELINE */}
-            <div className="bg-card rounded-xl shadow-sm border border-border overflow-hidden">
-              <div className="px-6 py-4 border-b border-border flex justify-between items-center">
-                <h2 className="text-lg font-bold text-foreground">Sales Pipeline</h2>
-                <Link
-                  to="/app/sales-orders"
-                  className="text-xs font-semibold text-primary hover:opacity-80 flex items-center"
-                >
-                  View Pipeline <ChevronRight className="h-3 w-3 ml-1" />
-                </Link>
-              </div>
-              <div className="p-6 overflow-x-auto">
-                <div className="flex items-center min-w-[700px]">
-                  <FunnelStage title="Enquiry" count="—" val="—" color="slate" />
-                  <FunnelStage title="Quotation" count="—" val="—" color="slate" />
-                  <FunnelStage
-                    title="Sales Order"
-                    count={d.sales.count}
-                    val={fmtCompact(d.sales.totalValue)}
-                    color="blue"
-                  />
-                  <FunnelStage
-                    title="Confirmed"
-                    count={d.sales.acceptedCount}
-                    val={fmtCompact(d.sales.acceptedValue)}
-                    color="emerald"
-                  />
-                  <FunnelStage
-                    title="Dispatched"
-                    count={d.sales.dispatchReadyCount}
-                    val="—"
-                    color="emerald"
-                  />
-                  <FunnelStage
-                    title="Invoiced"
-                    count={d.receivables.count}
-                    val={fmtCompact(d.receivables.total)}
-                    color="emerald"
-                  />
-                  <FunnelStage title="Paid" count="—" val="—" color="emerald" last />
-                </div>
-              </div>
-            </div>
-
-            {/* 6. RECEIVABLES & PAYABLES */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="bg-card rounded-xl shadow-sm border border-border p-6">
-                <h3 className="text-base font-bold text-foreground mb-4 flex items-center">
-                  <Receipt className="h-4 w-4 mr-2 text-primary" /> Receivables
-                </h3>
-                <div className="flex justify-between items-end mb-6">
-                  <div>
-                    <p className="text-xs text-muted-foreground font-semibold uppercase">
-                      Total Outstanding
-                    </p>
-                    <p className="text-2xl font-bold text-foreground">
-                      {fmtFull(d.receivables.total)}
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-xs text-muted-foreground font-semibold uppercase">Overdue</p>
-                    <p
-                      className={`text-lg font-bold ${d.receivables.overdueCount > 0 ? "text-red-600 dark:text-red-400" : "text-emerald-600 dark:text-emerald-400"}`}
+                    <Link
+                      to={row.to as never}
+                      className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground shadow-sm transition hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
                     >
-                      {fmtFull(d.receivables.overdueTotal)}
-                    </p>
-                  </div>
-                </div>
+                      {row.nextStep || "Review item"} <span aria-hidden>→</span>
+                    </Link>
+                  </article>
+                </li>
+              ))}
+            </ul>
+          )}
+        </SectionCard>
 
-                <p className="text-xs font-semibold text-muted-foreground mb-2">Aging Summary</p>
-                <div className="flex h-3 rounded-full overflow-hidden mb-2 bg-muted">
-                  <div className="bg-emerald-400 w-1/2"></div>
-                  <div className="bg-amber-400 w-1/4"></div>
-                  <div className="bg-orange-500 w-[15%]"></div>
-                  <div className="bg-red-500 w-[10%]"></div>
-                </div>
-                <div className="flex justify-between text-[10px] text-muted-foreground font-medium font-mono mb-6">
-                  <span>Current</span>
-                  <span>1-30d</span>
-                  <span>31-60d</span>
-                  <span>60d+</span>
-                </div>
-
-                <p className="text-xs font-semibold text-muted-foreground mb-3">Top Overdue</p>
-                <div className="space-y-3">
-                  {d.receivables.overdue.slice(0, 3).map((r, i) => (
-                    <div key={i} className="flex justify-between text-sm">
-                      <span className="text-foreground font-medium truncate max-w-[150px]">
-                        {d.debtorName(r.debtor_id)}
-                      </span>
-                      <span className="text-red-600 dark:text-red-400 font-semibold">
-                        {fmtCompact(r.amount)}
-                      </span>
-                    </div>
-                  ))}
-                  {d.receivables.overdueCount === 0 && (
-                    <span className="text-sm text-muted-foreground">No overdue receivables!</span>
-                  )}
-                </div>
-              </div>
-
-              <div className="bg-card rounded-xl shadow-sm border border-border p-6">
-                <h3 className="text-base font-bold text-foreground mb-4 flex items-center">
-                  <CreditCard className="h-4 w-4 mr-2 text-primary" /> Payables
+        <section className="grid gap-6 xl:grid-cols-2">
+          <SectionCard title="Operational summary" subtitle="Open workflow items by work area.">
+            {canSales && (
+              <div className="mb-5">
+                <h3 className="mb-2 text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+                  Sales pipeline
                 </h3>
-                <div className="flex justify-between items-end mb-6">
-                  <div>
-                    <p className="text-xs text-muted-foreground font-semibold uppercase">
-                      Total Outstanding
-                    </p>
-                    <p className="text-2xl font-bold text-foreground">
-                      {fmtFull(d.payables.total)}
-                    </p>
+                {data.errors.sales ? (
+                  <p role="alert" className="rounded-lg border border-sem-attention/25 p-3 text-sm">
+                    Sales pipeline is unavailable.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
+                    <PipelineCounter
+                      label="Orders"
+                      value={data.sales.count}
+                      to="/app/sales-orders"
+                    />
+                    <PipelineCounter
+                      label="Confirmed"
+                      value={data.sales.acceptedCount}
+                      to="/app/sales-orders"
+                      search={{ pipeline: "confirmed" }}
+                    />
+                    <PipelineCounter
+                      label="Ready to dispatch"
+                      value={data.sales.dispatchReadyCount}
+                      to="/app/sales-orders"
+                      search={{ pipeline: "ready_to_dispatch" }}
+                    />
+                    <PipelineCounter
+                      label="Invoiced"
+                      value={data.sales.invoiceCount}
+                      to="/app/invoices"
+                    />
+                    <PipelineCounter
+                      label="Paid"
+                      value={data.sales.paidInvoiceCount}
+                      to="/app/invoices"
+                      search={{ status: "paid" }}
+                    />
                   </div>
-                  <div className="text-right">
-                    <p className="text-xs text-muted-foreground font-semibold uppercase">Overdue</p>
-                    <p
-                      className={`text-lg font-bold ${d.payables.overdueCount > 0 ? "text-red-600 dark:text-red-400" : "text-emerald-600 dark:text-emerald-400"}`}
-                    >
-                      {fmtFull(d.payables.overdueTotal)}
-                    </p>
-                  </div>
-                </div>
-
-                <p className="text-xs font-semibold text-muted-foreground mb-2">Aging Summary</p>
-                <div className="flex h-3 rounded-full overflow-hidden mb-2 bg-muted">
-                  <div className="bg-emerald-400 w-[60%]"></div>
-                  <div className="bg-amber-400 w-[30%]"></div>
-                  <div className="bg-red-500 w-[10%]"></div>
-                </div>
-                <div className="flex justify-between text-[10px] text-muted-foreground font-medium font-mono mb-6">
-                  <span>Current</span>
-                  <span>1-30d</span>
-                  <span>31d+</span>
-                </div>
-
-                <p className="text-xs font-semibold text-muted-foreground mb-3">Top Due</p>
-                <div className="space-y-3">
-                  {d.payables.overdue.slice(0, 3).map((p, i) => (
-                    <div key={i} className="flex justify-between text-sm">
-                      <span className="text-foreground font-medium truncate max-w-[150px]">
-                        {d.supplierName(p.supplier_id)}
-                      </span>
-                      <span className="text-amber-600 dark:text-amber-400 font-semibold">
-                        {fmtCompact(p.amount)}
-                      </span>
-                    </div>
-                  ))}
-                  {d.payables.overdueCount === 0 && (
-                    <span className="text-sm text-muted-foreground">No overdue payables!</span>
-                  )}
-                </div>
+                )}
               </div>
+            )}
+            <div className="grid gap-2 sm:grid-cols-2">
+              {canSales && (
+                <OperationalCounter
+                  label="Sales pending"
+                  value={data.errors.tasks ? "Unavailable" : data.pendingByWorkflow.sales}
+                  to="/app/tasks"
+                  search={{ area: "Sales", workflow: "sales_order" }}
+                  icon={<ShoppingBag className="h-4 w-4" />}
+                />
+              )}
+              {canProcurement && (
+                <OperationalCounter
+                  label="Purchases pending"
+                  value={data.errors.tasks ? "Unavailable" : data.pendingByWorkflow.procurement}
+                  to="/app/tasks"
+                  search={{ area: "Procurement", workflow: "purchase_order" }}
+                  icon={<Package className="h-4 w-4" />}
+                />
+              )}
+              {canWarehouse && (
+                <OperationalCounter
+                  label="Dispatches pending"
+                  value={data.errors.tasks ? "Unavailable" : data.pendingByWorkflow.dispatches}
+                  to="/app/tasks"
+                  search={{ area: "Warehouse", workflow: "dispatch" }}
+                  icon={<Truck className="h-4 w-4" />}
+                />
+              )}
+              {canFinance && (
+                <OperationalCounter
+                  label="Tally / IRN pending"
+                  value={data.errors.tasks ? "Unavailable" : data.pendingByWorkflow.tallyIrn}
+                  to="/app/tasks"
+                  search={{ area: "Tally" }}
+                  icon={<FileCheck2 className="h-4 w-4" />}
+                />
+              )}
             </div>
+          </SectionCard>
 
-            {/* 7. INVENTORY INTELLIGENCE */}
-            <div className="bg-card rounded-xl shadow-sm border border-border overflow-hidden">
-              <div className="px-6 py-4 border-b border-border flex justify-between items-center bg-muted/50">
-                <h2 className="text-lg font-bold text-foreground">Inventory Intelligence</h2>
-                <Link
-                  to="/app/forecast"
-                  className="text-xs font-semibold text-primary hover:opacity-80 flex items-center"
+          <SectionCard title="Recent activity" subtitle="Latest completed workflow updates.">
+            {activityQuery.isError ? (
+              <div className="rounded-lg border border-sem-attention/25 bg-sem-attention/5 p-4">
+                <p className="text-sm">Recent activity is unavailable.</p>
+                <button
+                  type="button"
+                  onClick={() => void activityQuery.refetch()}
+                  className="mt-2 text-xs font-semibold text-primary hover:underline"
                 >
-                  View Intelligence <ChevronRight className="h-3 w-3 ml-1" />
-                </Link>
+                  Retry
+                </button>
               </div>
-              <div className="p-6">
-                <div className="flex gap-8 mb-6">
-                  <div>
-                    <p className="text-xs text-muted-foreground font-semibold uppercase mb-1">
-                      Value
-                    </p>
-                    <p className="text-xl font-bold text-foreground">
-                      {d.inventory.value != null ? fmtCompact(d.inventory.value) : "—"}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-muted-foreground font-semibold uppercase mb-1">
-                      Total SKUs
-                    </p>
-                    <p className="text-xl font-bold text-foreground">{d.inventory.total}</p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-muted-foreground font-semibold uppercase mb-1">
-                      Low Stock
-                    </p>
-                    <p className="text-xl font-bold text-amber-600 dark:text-amber-400">
-                      {d.inventory.low}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-muted-foreground font-semibold uppercase mb-1">
-                      Out of Stock
-                    </p>
-                    <p className="text-xl font-bold text-red-600 dark:text-red-400">
-                      {d.inventory.out}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-muted-foreground font-semibold uppercase mb-1">
-                      Turnover
-                    </p>
-                    <p className="text-xl font-bold text-primary">—</p>
-                  </div>
-                </div>
-
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-border text-xs text-muted-foreground font-semibold uppercase">
-                      <th className="pb-2 font-semibold">SKU / Product</th>
-                      <th className="pb-2 font-semibold text-right">Stock</th>
-                      <th className="pb-2 font-semibold text-right">Reorder</th>
-                      <th className="pb-2 font-semibold text-center">Status</th>
-                      <th className="pb-2 font-semibold text-right">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="text-sm">
-                    {d.inventory.alerts.slice(0, 4).map((a) => (
-                      <tr key={a.id} className="border-b border-border hover:bg-muted/50">
-                        <td className="py-3">
-                          <div className="font-semibold text-foreground">{a.sku}</div>
-                          <div className="text-xs text-muted-foreground truncate max-w-[200px]">
-                            {a.name}
-                          </div>
-                        </td>
-                        <td className="py-3 text-right font-mono font-medium text-foreground">
-                          {a.stock}
-                        </td>
-                        <td className="py-3 text-right font-mono text-muted-foreground">
-                          {a.reorderLevel ?? "-"}
-                        </td>
-                        <td className="py-3 text-center">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
-                              a.severity === "critical"
-                                ? "bg-red-500/15 text-red-600 dark:text-red-400"
-                                : a.severity === "attention"
-                                  ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
-                                  : "bg-blue-500/15 text-blue-600 dark:text-blue-400"
-                            }`}
-                          >
-                            {a.status}
+            ) : activityQuery.isLoading ? (
+              <p className="py-6 text-center text-sm text-muted-foreground">
+                Loading recent activity…
+              </p>
+            ) : activities.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
+                No completed workflow updates yet.
+              </p>
+            ) : (
+              <ul className="divide-y divide-border/70">
+                {activities.map((task, index) => {
+                  const target = activityTime(task);
+                  return (
+                    <li
+                      key={task.id ?? `${task.doc_type}-${index}`}
+                      className="py-3 first:pt-0 last:pb-0"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => openActivity(task)}
+                        className="flex w-full items-start gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                      >
+                        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-sem-success" />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm font-medium">
+                            {task.latest_update ?? "Workflow step completed"}
+                            {task.doc_number ? ` · ${task.doc_number}` : ""}
                           </span>
-                        </td>
-                        <td className="py-3 text-right">
-                          <button className="text-xs font-semibold text-primary hover:opacity-80">
-                            Reorder
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* 8. PROCUREMENT & 9. OPERATIONS (Split half/half) */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="bg-card rounded-xl shadow-sm border border-border p-6">
-                <h3 className="text-base font-bold text-foreground mb-4 flex items-center">
-                  <Package className="h-4 w-4 mr-2 text-primary" /> Procurement
-                </h3>
-                <div className="grid grid-cols-2 gap-4 mb-5">
-                  <div className="bg-muted/50 p-3 rounded-lg border border-border">
-                    <div className="text-2xl font-bold text-foreground">{d.procurement.count}</div>
-                    <div className="text-[10px] text-muted-foreground font-semibold uppercase mt-1">
-                      Open POs
-                    </div>
-                  </div>
-                  <div className="bg-red-500/10 p-3 rounded-lg border border-red-500/25">
-                    <div className="text-2xl font-bold text-red-600 dark:text-red-400">
-                      {d.procurement.delayedGrn}
-                    </div>
-                    <div className="text-[10px] text-red-600 dark:text-red-400 font-semibold uppercase mt-1">
-                      Delayed POs
-                    </div>
-                  </div>
-                </div>
-                <div className="space-y-3">
-                  {d.procurement.pendingConfirmRows.map((p, i) => (
-                    <div
-                      key={i}
-                      className="flex justify-between text-sm border-b border-border pb-2 last:border-0"
-                    >
-                      <div>
-                        <span className="text-foreground font-semibold block">
-                          {p.doc_number ?? "PO"}
+                          <span className="mt-1 block truncate text-xs text-muted-foreground">
+                            {task.counterparty ?? task.doc_type ?? "Workflow"}
+                            {task.completed_by ? ` · ${task.completed_by}` : ""}
+                          </span>
                         </span>
-                        <span className="text-muted-foreground text-xs">
-                          {d.supplierName(p.supplier_id)}
-                        </span>
-                      </div>
-                      <div className="text-right">
-                        <span className="text-amber-600 dark:text-amber-400 font-medium text-xs bg-amber-500/15 px-2 py-0.5 rounded">
-                          Awaiting
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
+                        <time className="shrink-0 text-[11px] text-muted-foreground">
+                          {target ? formatActivityTime(target) : "Time unavailable"}
+                        </time>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </SectionCard>
+        </section>
 
-              <div className="bg-card rounded-xl shadow-sm border border-border p-6">
-                <h3 className="text-base font-bold text-foreground mb-4 flex items-center">
-                  <Box className="h-4 w-4 mr-2 text-primary" /> Operations Status
-                </h3>
-                <div className="grid grid-cols-2 gap-4 mb-5">
-                  <div className="bg-muted/50 p-3 rounded-lg border border-border">
-                    <div className="text-2xl font-bold text-foreground">
-                      {d.sales.dispatchReadyCount}
-                    </div>
-                    <div className="text-[10px] text-muted-foreground font-semibold uppercase mt-1">
-                      To Dispatch
-                    </div>
-                  </div>
-                  <div className="bg-emerald-500/10 p-3 rounded-lg border border-emerald-500/25">
-                    <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400">
-                      —
-                    </div>
-                    <div className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold uppercase mt-1">
-                      Whs Capacity
-                    </div>
-                  </div>
-                </div>
-                <div className="relative pt-2">
-                  <div className="absolute left-[11px] top-4 bottom-2 w-[2px] bg-border"></div>
-                  <div className="space-y-4 relative">
-                    <div className="flex items-center text-sm">
-                      <div className="w-6 h-6 rounded-full bg-blue-500/15 border-2 border-blue-500 flex items-center justify-center z-10 mr-3 text-[10px] font-bold text-blue-600 dark:text-blue-400">
-                        {d.sales.dispatchReadyCount}
-                      </div>{" "}
-                      <span className="font-medium text-foreground">Ready to Dispatch</span>
-                    </div>
-                    <div className="flex items-center text-sm">
-                      <div className="w-6 h-6 rounded-full bg-amber-500/15 border-2 border-amber-500 flex items-center justify-center z-10 mr-3 text-[10px] font-bold text-amber-600 dark:text-amber-400">
-                        —
-                      </div>{" "}
-                      <span className="font-medium text-foreground">Awaiting Picking</span>
-                    </div>
-                    <div className="flex items-center text-sm">
-                      <div className="w-6 h-6 rounded-full bg-muted border-2 border-border flex items-center justify-center z-10 mr-3 text-[10px] font-bold text-muted-foreground">
-                        —
-                      </div>{" "}
-                      <span className="font-medium text-muted-foreground">Awaiting Packing</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
+        {canFinance && (
+          <div className="flex justify-end">
+            <Link
+              to="/app/cash-flow"
+              className="inline-flex items-center gap-1 text-sm font-semibold text-primary hover:underline"
+            >
+              View cash forecast <Clock3 className="h-4 w-4" />
+            </Link>
           </div>
-
-          <div className="space-y-8">
-            {/* 4. CASH FLOW COMMAND — stays deep navy in both modes, readable in dark */}
-            <div className="rounded-xl shadow-lg text-white dark:text-foreground overflow-hidden border bg-blue-900 border-blue-800 dark:bg-card dark:border-border">
-              <div className="px-6 py-5 border-b border-blue-800 dark:border-border flex justify-between items-center">
-                <h2 className="text-lg font-bold flex items-center">
-                  <Wallet className="h-5 w-5 mr-2 opacity-80" /> Cash Flow Command
-                </h2>
-              </div>
-              <div className="p-6">
-                <div className="mb-8">
-                  <p className="text-blue-200 dark:text-muted-foreground text-xs font-semibold uppercase tracking-wider mb-1">
-                    Current Cash Position
-                  </p>
-                  <p className="text-4xl font-bold">{fmtFull(d.availableCash)}</p>
-                </div>
-
-                <div className="grid grid-cols-2 gap-4 mb-8">
-                  <div className="bg-blue-800/50 dark:bg-muted/50 border border-transparent dark:border-border p-4 rounded-lg">
-                    <p className="text-emerald-400 text-xs font-semibold uppercase tracking-wider mb-1">
-                      Exp. Inflows
-                    </p>
-                    <p className="text-xl font-bold">{fmtCompact(d.receivables.total)}</p>
-                  </div>
-                  <div className="bg-blue-800/50 dark:bg-muted/50 border border-transparent dark:border-border p-4 rounded-lg">
-                    <p className="text-red-300 dark:text-red-400 text-xs font-semibold uppercase tracking-wider mb-1">
-                      Exp. Outflows
-                    </p>
-                    <p className="text-xl font-bold">{fmtCompact(d.payables.total)}</p>
-                  </div>
-                </div>
-
-                <div className="mb-4">
-                  <p className="text-blue-200 dark:text-muted-foreground text-xs font-semibold uppercase tracking-wider mb-3">
-                    30-Day Projection
-                  </p>
-                  <div className="relative h-24 border-b border-l border-blue-700 dark:border-border">
-                    {/* Mock projection chart */}
-                    <svg className="absolute inset-0 h-full w-full" preserveAspectRatio="none">
-                      <path
-                        d="M0,80 Q50,60 100,70 T200,40 T300,50"
-                        fill="none"
-                        stroke="#60a5fa"
-                        strokeWidth="3"
-                      />
-                      <path
-                        d="M0,80 L0,100 L300,100 L300,50 Q200,40 100,70 Q50,60 0,80"
-                        fill="url(#gradient)"
-                        opacity="0.2"
-                      />
-                      <defs>
-                        <linearGradient id="gradient" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="#60a5fa" stopOpacity="1" />
-                          <stop offset="100%" stopColor="#60a5fa" stopOpacity="0" />
-                        </linearGradient>
-                      </defs>
-                    </svg>
-                    <div className="absolute bottom-[20%] left-0 right-0 border-t border-dashed border-red-400/50 flex items-center">
-                      <span className="text-[9px] text-red-300 dark:text-red-400 bg-blue-900 dark:bg-card pr-1 -mt-2">
-                        Min Threshold: {cashBuffer > 0 ? fmtCompact(cashBuffer) : "Not set"}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="flex justify-between text-[10px] text-blue-300 dark:text-muted-foreground mt-2 font-mono">
-                    <span>Today</span>
-                    <span>+15d</span>
-                    <span>+30d</span>
-                  </div>
-                </div>
-
-                <Link
-                  to="/app/cash-flow"
-                  className="block w-full text-center py-3 bg-blue-800 hover:bg-blue-700 dark:bg-primary dark:hover:opacity-90 dark:text-primary-foreground rounded-lg text-sm font-semibold transition-colors"
-                >
-                  View Cash Forecast →
-                </Link>
-              </div>
-            </div>
-
-            {/* 10. AI BUSINESS INSIGHTS */}
-            <div className="bg-card rounded-xl shadow-sm border border-border overflow-hidden relative">
-              <div className="absolute top-0 left-0 w-1 h-full bg-indigo-500"></div>
-              <div className="px-6 py-4 border-b border-border bg-muted/50">
-                <h2 className="text-lg font-bold text-foreground flex items-center">
-                  <AlertCircle className="h-4 w-4 mr-2 text-indigo-500 dark:text-indigo-400" />{" "}
-                  Command Insights
-                </h2>
-              </div>
-              <div className="p-0">
-                <div className="p-5 border-b border-border hover:bg-muted/50 transition-colors group cursor-pointer">
-                  <div className="flex items-center gap-2 mb-2">
-                    <span className="text-[10px] font-bold uppercase tracking-wider bg-red-500/15 text-red-600 dark:text-red-400 px-2 py-0.5 rounded">
-                      High Priority
-                    </span>
-                    <span className="text-xs font-bold text-foreground">Receivables Risk</span>
-                  </div>
-                  <p className="text-sm text-muted-foreground mb-3 leading-relaxed">
-                    <strong className="text-foreground">
-                      {fmtFull(d.receivables.overdueTotal)}
-                    </strong>{" "}
-                    in receivables are overdue.
-                  </p>
-                  <Link
-                    to="/app/finance-invoices"
-                    className="text-xs font-semibold text-primary flex items-center opacity-80 group-hover:opacity-100"
-                  >
-                    Review Receivables <ArrowRight className="h-3 w-3 ml-1" />
-                  </Link>
-                </div>
-
-                <div className="p-5 border-b border-border hover:bg-muted/50 transition-colors group cursor-pointer">
-                  <div className="flex items-center gap-2 mb-2">
-                    <span className="text-[10px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-600 dark:text-amber-400 px-2 py-0.5 rounded">
-                      Warning
-                    </span>
-                    <span className="text-xs font-bold text-foreground">Inventory Alert</span>
-                  </div>
-                  <p className="text-sm text-muted-foreground mb-3 leading-relaxed">
-                    <strong className="text-foreground">{d.inventory.out} SKUs</strong> are
-                    currently out of stock, affecting pending sales orders.
-                  </p>
-                  <Link
-                    to="/app/forecast"
-                    className="text-xs font-semibold text-primary flex items-center opacity-80 group-hover:opacity-100"
-                  >
-                    View Inventory <ArrowRight className="h-3 w-3 ml-1" />
-                  </Link>
-                </div>
-
-                <div className="p-5 hover:bg-muted/50 transition-colors group cursor-pointer">
-                  <div className="flex items-center gap-2 mb-2">
-                    <span className="text-[10px] font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 px-2 py-0.5 rounded">
-                      Insight
-                    </span>
-                    <span className="text-xs font-bold text-foreground">Cash Flow Healthy</span>
-                  </div>
-                  <p className="text-sm text-muted-foreground mb-3 leading-relaxed">
-                    {cashBuffer > 0 ? (
-                      <>
-                        Minimum cash buffer is{" "}
-                        <strong className="text-foreground">{fmtFull(cashBuffer)}</strong>. Review
-                        the cash forecast for projected headroom.
-                      </>
-                    ) : (
-                      "Minimum cash buffer is not configured. Review the cash forecast for projected headroom."
-                    )}
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {/* 11. ACTION CENTRE PREVIEW */}
-            <div className="bg-card rounded-xl shadow-sm border border-border overflow-hidden">
-              <div className="px-6 py-4 border-b border-border flex justify-between items-center bg-muted/50">
-                <h2 className="text-lg font-bold text-foreground flex items-center">
-                  Requires Attention{" "}
-                  <span className="ml-2 bg-red-500/15 text-red-600 dark:text-red-400 text-xs font-bold px-2 py-0.5 rounded-full">
-                    {d.attentionCount}
-                  </span>
-                </h2>
-              </div>
-              <div className="p-0">
-                {d.priorities.slice(0, 5).map((p, i) => (
-                  <Link
-                    to={p.to}
-                    key={p.id}
-                    className="block p-4 border-b border-border hover:bg-muted/50 transition-colors"
-                  >
-                    <div className="flex justify-between items-start mb-1">
-                      <span
-                        className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${p.overdue ? "bg-red-500/15 text-red-600 dark:text-red-400" : "bg-amber-500/15 text-amber-600 dark:text-amber-400"}`}
-                      >
-                        {p.overdue ? "HIGH" : "MEDIUM"}
-                      </span>
-                      <span className="text-[10px] text-muted-foreground font-semibold uppercase">
-                        {p.area}
-                      </span>
-                    </div>
-                    <p className="text-sm font-semibold text-foreground mb-1 truncate">{p.item}</p>
-                    <p className="text-xs text-muted-foreground mb-2 truncate">{p.nextStep}</p>
-                    <div className="text-[10px] text-muted-foreground flex items-center">
-                      <Users className="h-3 w-3 mr-1" /> {p.owner}
-                    </div>
-                  </Link>
-                ))}
-                <div className="p-4 bg-muted/50 text-center border-t border-border">
-                  <Link
-                    to="/app/tasks"
-                    className="text-sm font-semibold text-primary hover:opacity-80"
-                  >
-                    Open Action Centre →
-                  </Link>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* 12. CROSS-FUNCTIONAL PRIORITIES (Full width table) */}
-        <div className="bg-card rounded-xl shadow-sm border border-border overflow-hidden mt-8">
-          <div className="px-6 py-4 border-b border-border flex justify-between items-center">
-            <h2 className="text-lg font-bold text-foreground">Cross-Functional Priorities</h2>
-            <div className="flex gap-2">
-              <button className="text-xs font-semibold px-3 py-1.5 bg-muted text-muted-foreground rounded-md hover:bg-muted flex items-center">
-                <Search className="h-3 w-3 mr-1" /> Filter
-              </button>
-            </div>
-          </div>
-          <PriorityTable
-            rows={d.priorities.filter((r) => {
-              if (r.area === "Sales" && !canSales) return false;
-              if (r.area === "Procurement" && !canProcurement) return false;
-              if (r.area === "Warehouse" && !canWarehouse) return false;
-              if (r.area === "Finance" && !canFinance) return false;
-              if (r.area === "Checker" && !canChecker) return false;
-              return true;
-            })}
-            loading={d.prioritiesLoading}
-            limit={7}
-          />
-        </div>
-      </div>
+        )}
+      </main>
     </div>
   );
 }
 
-// Subcomponents
-
-function KpiBox({ title, value, trend, sub, to, trendUp, critical = false }: any) {
+function OperationalCounter({
+  label,
+  value,
+  to,
+  search,
+  icon,
+}: {
+  label: string;
+  value: number | string;
+  to: "/app/tasks";
+  search: { area: string; workflow?: string };
+  icon: React.ReactNode;
+}) {
   return (
     <Link
       to={to}
-      className={`block bg-card p-4 rounded-xl border ${critical ? "border-red-500/30 shadow-[0_0_0_1px_rgba(239,68,68,0.1)]" : "border-border shadow-sm"} hover:border-primary hover:shadow-md transition-all group relative overflow-hidden`}
+      search={search}
+      className="rounded-xl border border-border p-3 transition hover:border-primary/30 hover:bg-muted/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
     >
-      <h3 className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider mb-2">
-        {title}
-      </h3>
-      <div className="text-xl md:text-2xl font-bold text-foreground mb-2 truncate">{value}</div>
-      <div className="flex items-center justify-between mt-auto">
-        <span
-          className={`text-xs font-semibold flex items-center ${trendUp ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400"}`}
-        >
-          {trendUp && trend.includes("%") ? <TrendingUp className="h-3 w-3 mr-1" /> : null}
-          {trend}
-        </span>
-      </div>
-      <p className="text-[10px] text-muted-foreground mt-1 truncate">{sub}</p>
+      <span className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+        {label}
+        {icon}
+      </span>
+      <span className="num mt-2 block text-xl font-semibold text-foreground">{value}</span>
     </Link>
-  );
-}
-
-function FunnelStage({ title, count, val, color, last }: any) {
-  const colors: Record<string, string> = {
-    slate: "bg-muted border-border text-foreground",
-    blue: "bg-blue-500/10 border-blue-500/25 text-blue-600 dark:text-blue-400",
-    emerald: "bg-emerald-500/10 border-emerald-500/25 text-emerald-600 dark:text-emerald-400",
-  };
-  return (
-    <div className="flex items-center">
-      <div
-        className={`flex flex-col items-center justify-center p-4 rounded-lg border w-32 ${colors[color]}`}
-      >
-        <span className="text-[10px] font-bold uppercase tracking-wider mb-2 opacity-80">
-          {title}
-        </span>
-        <span className="text-xl font-bold mb-1">{count}</span>
-        <span className="text-xs font-semibold opacity-75">{val}</span>
-      </div>
-      {!last && (
-        <div className="w-8 flex items-center justify-center text-muted-foreground">
-          <ArrowRight className="h-4 w-4" />
-        </div>
-      )}
-    </div>
   );
 }

@@ -74,11 +74,12 @@ export const Route = createFileRoute("/app/invoices")({
   // order, or jump straight to the UTR / IRN modal of a specific invoice.
   validateSearch: (
     search: Record<string, unknown>,
-  ): { createFromSo?: string; utrFor?: string; irnFor?: string; view?: string } => ({
+  ): { createFromSo?: string; utrFor?: string; irnFor?: string; view?: string; status?: "paid" } => ({
     createFromSo: typeof search.createFromSo === "string" ? search.createFromSo : undefined,
     utrFor: typeof search.utrFor === "string" ? search.utrFor : undefined,
     irnFor: typeof search.irnFor === "string" ? search.irnFor : undefined,
     view: typeof search.view === "string" ? search.view : undefined,
+    status: search.status === "paid" ? "paid" : undefined,
   }),
 });
 
@@ -214,6 +215,7 @@ function InvoicesPageWrapper() {
       utrForId={search.utrFor}
       irnForId={search.irnFor}
       viewId={search.view}
+      statusFilter={search.status}
     />
   );
 }
@@ -225,6 +227,7 @@ export function InvoicesPage(
     utrForId?: string;
     irnForId?: string;
     viewId?: string;
+    statusFilter?: "paid";
     onViewHandled?: () => void;
   } = {},
 ) {
@@ -237,6 +240,7 @@ function InvoicesPageContent({
   utrForId,
   irnForId,
   viewId,
+  statusFilter,
   onViewHandled,
 }: {
   viewOnly?: boolean;
@@ -244,6 +248,7 @@ function InvoicesPageContent({
   utrForId?: string;
   irnForId?: string;
   viewId?: string;
+  statusFilter?: "paid";
   onViewHandled?: () => void;
 }) {
   const { isAdmin, isChecker, isClient, isTreasury, user } = useAuth();
@@ -475,7 +480,10 @@ function InvoicesPageContent({
       />
 
       <div className="mx-auto w-full max-w-[1440px] space-y-6 px-4 py-6 md:px-8 md:py-8">
-        <TransactionFilters data={invoicesQ.data ?? []} config={invConfig}>
+        <TransactionFilters
+          data={(invoicesQ.data ?? []).filter((invoice) => !statusFilter || invoice.status === statusFilter)}
+          config={invConfig}
+        >
           {(filtered) => (
             <Card>
               {invoicesQ.isLoading ? (

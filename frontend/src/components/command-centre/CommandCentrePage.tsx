@@ -15,6 +15,7 @@ import {
   Truck,
 } from "lucide-react";
 import { PageHeader, fmtDate, fmtMoney } from "@/components/ledger-ui";
+import { PipelineCounter } from "./PipelineCounter";
 import { useCommandSummary } from "@/hooks/useCommandSummary";
 import { useAuth } from "@/lib/auth-context";
 import api from "@/lib/api-client";
@@ -69,6 +70,28 @@ type CashForecast = {
     expectedInflows?: number;
     expectedOutflows?: number;
   }>;
+};
+
+type SalesPipelineOrder = {
+  status?: string | null;
+  warehouse_status?: string | null;
+  warehouseStatus?: string | null;
+};
+
+type SalesPipelineDispatch = {
+  status?: string | null;
+  shipping_status?: string | null;
+  shippingStatus?: string | null;
+};
+
+type SalesPipelineInvoice = {
+  status?: string | null;
+};
+
+type SalesPipelineSnapshot = {
+  orders: SalesPipelineOrder[];
+  dispatches: SalesPipelineDispatch[];
+  invoices: SalesPipelineInvoice[];
 };
 
 type ActivityTask = {
@@ -193,11 +216,35 @@ export function CommandCentrePage() {
   const summaryQuery = useCommandSummary({ limit: 50 });
   const summary = summaryQuery.data as CommandSummary | undefined;
   const [activeGroup, setActiveGroup] = useState<"All" | ActionGroup>("All");
+  const [activeArea, setActiveArea] = useState<"All" | Area>("All");
   const financeVisible = summary?.visibleAreas.includes("Finance") ?? false;
+  const salesVisible = summary?.visibleAreas.includes("Sales") ?? false;
   const cashForecastQuery = useQuery({
     queryKey: ["command-centre-cash-forecast-30d"],
     queryFn: () => api.cashFlow.forecast.get("daily", "with_commitments"),
     enabled: financeVisible,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    retry: 1,
+  });
+  const salesPipelineQuery = useQuery<SalesPipelineSnapshot>({
+    queryKey: ["command-centre-sales-pipeline"],
+    queryFn: async () => {
+      const [orders, dispatches, invoices] = await Promise.all([
+        api.goodsSalesOrders.list(),
+        api.goodsDispatches.list(),
+        api.invoices.list("all"),
+      ]);
+      if (![orders, dispatches, invoices].every(Array.isArray)) {
+        throw new Error("Sales pipeline data has an invalid format.");
+      }
+      return {
+        orders: orders as SalesPipelineOrder[],
+        dispatches: dispatches as SalesPipelineDispatch[],
+        invoices: invoices as SalesPipelineInvoice[],
+      };
+    },
+    enabled: salesVisible,
     staleTime: 30_000,
     refetchInterval: 60_000,
     retry: 1,
@@ -214,30 +261,62 @@ export function CommandCentrePage() {
     () => (summary ? AREA_ORDER.filter((area) => summary.visibleAreas.includes(area)) : []),
     [summary],
   );
-  const topActions = useMemo(
-    () =>
-      (summary?.actions ?? [])
-        .filter((action) => summary?.visibleAreas.includes(action.area))
-        .slice(0, 5),
+  const visibleActions = useMemo(
+    () => (summary?.actions ?? []).filter((action) => summary?.visibleAreas.includes(action.area)),
     [summary],
   );
   const queueActions = useMemo(
     () =>
-      activeGroup === "All"
-        ? topActions
-        : topActions.filter((action) => actionGroup(action) === activeGroup),
-    [activeGroup, topActions],
+      visibleActions
+        .filter(
+          (action) =>
+            (activeGroup === "All" || actionGroup(action) === activeGroup) &&
+            (activeArea === "All" || action.area === activeArea),
+        )
+        .slice(0, 5),
+    [activeArea, activeGroup, visibleActions],
   );
   const activities = useMemo(() => {
-    const tasks = (activityQuery.data ?? []) as ActivityTask[];
+    const tasks = [...((activityQuery.data ?? []) as ActivityTask[])];
     return tasks
       .sort((a, b) =>
-        String(a.completed_at ?? a.completedAt ?? a.updated_at ?? a.updatedAt ?? "").localeCompare(
-          String(b.completed_at ?? b.completedAt ?? b.updated_at ?? b.updatedAt ?? ""),
+        String(b.completed_at ?? b.completedAt ?? b.updated_at ?? b.updatedAt ?? "").localeCompare(
+          String(a.completed_at ?? a.completedAt ?? a.updated_at ?? a.updatedAt ?? ""),
         ),
       )
       .slice(0, 5);
   }, [activityQuery.data]);
+  const salesPipeline = useMemo(() => {
+    const orders = salesPipelineQuery.data?.orders ?? [];
+    const dispatches = salesPipelineQuery.data?.dispatches ?? [];
+    const invoices = salesPipelineQuery.data?.invoices ?? [];
+    const orderStatus = (order: SalesPipelineOrder) => String(order.status ?? "").toLowerCase();
+    const confirmed = orders.filter((order) =>
+      ["accepted", "confirmed", "approved", "partially_dispatched", "warehouse_pending"].includes(
+        orderStatus(order),
+      ),
+    );
+    const readyOrders = orders.filter(
+      (order) =>
+        (order.warehouse_status ?? order.warehouseStatus) === "approved" &&
+        ["confirmed", "partially_dispatched"].includes(orderStatus(order)),
+    );
+    const readyDispatches = dispatches.filter((dispatch) =>
+      ["draft", "pending", "packed", "awaiting_pick"].includes(
+        String(
+          dispatch.status ?? dispatch.shipping_status ?? dispatch.shippingStatus ?? "",
+        ).toLowerCase(),
+      ),
+    );
+    return {
+      orders: orders.length,
+      confirmed: confirmed.length,
+      readyToDispatch: Math.max(readyOrders.length, readyDispatches.length),
+      invoiced: invoices.length,
+      paid: invoices.filter((invoice) => String(invoice.status ?? "").toLowerCase() === "paid")
+        .length,
+    };
+  }, [salesPipelineQuery.data]);
 
   const forecast = cashForecastQuery.data as CashForecast | undefined;
   const forecastTotals = forecast?.periods
@@ -366,6 +445,37 @@ export function CommandCentrePage() {
       />
 
       <main className="mx-auto w-full max-w-[1600px] space-y-8 px-4 py-6 md:px-8 md:py-8">
+        {/* ── Business health band ── */}
+        <section className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between sm:p-5">
+          <div className="flex items-start gap-3">
+            <span
+              className={`mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${HEALTH_TONE[summary.health.status]}`}
+            >
+              {summary.health.status === "Healthy" ? (
+                <CheckCircle2 className="h-4 w-4" />
+              ) : (
+                <AlertTriangle className="h-4 w-4" />
+              )}
+            </span>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-semibold">Business health</h2>
+                <span
+                  className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${HEALTH_TONE[summary.health.status]}`}
+                >
+                  {summary.health.status}
+                </span>
+              </div>
+              <p className="mt-1 text-sm text-muted-foreground">{healthDescription}</p>
+            </div>
+          </div>
+          <span className="text-xs text-muted-foreground">
+            {visibleAreas.length
+              ? `Your areas: ${visibleAreas.join(" · ")}`
+              : "No assigned work areas"}
+          </span>
+        </section>
+
         {/* ── Four primary KPI cards ── */}
         <section
           aria-label="Primary business metrics"
@@ -386,14 +496,29 @@ export function CommandCentrePage() {
               <div className="mt-2 flex items-baseline gap-1">
                 <span className="text-2xl font-semibold tracking-tight">{cashValue}</span>
               </div>
-              <div className="mt-3 block border-t border-border/70 pt-3 text-xs text-muted-foreground">
-                {cashForecastQuery.isLoading
-                  ? "Loading 30-day forecast…"
-                  : cashForecastQuery.isError
-                    ? "Forecast unavailable"
-                    : forecastTotals
-                      ? `Next 30d: in ${fmtMoney(forecastTotals.inflows)} · out ${fmtMoney(forecastTotals.outflows)}`
-                      : "Forecast unavailable"}
+              <div className="mt-3 space-y-1.5 border-t border-border/70 pt-3 text-xs text-muted-foreground">
+                {cashForecastQuery.isLoading ? (
+                  "Loading 30-day forecast…"
+                ) : cashForecastQuery.isError ? (
+                  "30-day forecast unavailable"
+                ) : forecastTotals ? (
+                  <>
+                    <p>
+                      Expected in 30 days:{" "}
+                      <span className="font-semibold text-foreground">
+                        {fmtMoney(forecastTotals.inflows)}
+                      </span>
+                    </p>
+                    <p>
+                      Expected out:{" "}
+                      <span className="font-semibold text-foreground">
+                        {fmtMoney(forecastTotals.outflows)}
+                      </span>
+                    </p>
+                  </>
+                ) : (
+                  "30-day forecast unavailable"
+                )}
               </div>
               <span className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-primary">
                 View cash forecast <ArrowRight className="h-3.5 w-3.5" />
@@ -468,37 +593,6 @@ export function CommandCentrePage() {
           </button>
         </section>
 
-        {/* ── Business health band ── */}
-        <section className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between sm:p-5">
-          <div className="flex items-start gap-3">
-            <span
-              className={`mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${HEALTH_TONE[summary.health.status]}`}
-            >
-              {summary.health.status === "Healthy" ? (
-                <CheckCircle2 className="h-4 w-4" />
-              ) : (
-                <AlertTriangle className="h-4 w-4" />
-              )}
-            </span>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="font-semibold">Business health</h2>
-                <span
-                  className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${HEALTH_TONE[summary.health.status]}`}
-                >
-                  {summary.health.status}
-                </span>
-              </div>
-              <p className="mt-1 text-sm text-muted-foreground">{healthDescription}</p>
-            </div>
-          </div>
-          <span className="text-xs text-muted-foreground">
-            {visibleAreas.length
-              ? `Your areas: ${visibleAreas.join(" · ")}`
-              : "No assigned work areas"}
-          </span>
-        </section>
-
         {/* ── Requires attention — single central queue ── */}
         <section className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
           <div className="flex flex-col gap-3 border-b border-border/70 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
@@ -523,22 +617,37 @@ export function CommandCentrePage() {
             </Link>
           </div>
 
-          <div className="flex flex-wrap gap-2 px-4 pt-4 sm:px-5">
-            {(["All", ...GROUP_ORDER] as Array<"All" | ActionGroup>).map((group) => (
-              <button
-                key={group}
-                type="button"
-                onClick={() => setActiveGroup(group)}
-                aria-pressed={activeGroup === group}
-                className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
-                  activeGroup === group
-                    ? "border-primary bg-primary/10 text-primary"
-                    : "border-border text-muted-foreground hover:border-primary/30 hover:text-foreground"
-                }`}
-              >
-                {group === "All" ? "All" : actionGroupLabel(group)}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 pt-4 sm:px-5">
+            <div className="flex flex-wrap gap-2">
+              {(["All", ...GROUP_ORDER] as Array<"All" | ActionGroup>).map((group) => (
+                <button
+                  key={group}
+                  type="button"
+                  onClick={() => setActiveGroup(group)}
+                  aria-pressed={activeGroup === group}
+                  className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
+                    activeGroup === group
+                      ? "border-primary bg-primary/10 text-primary"
+                      : "border-border text-muted-foreground hover:border-primary/30 hover:text-foreground"
+                  }`}
+                >
+                  {group === "All" ? "All" : actionGroupLabel(group)}
+                </button>
+              ))}
+            </div>
+            <select
+              value={activeArea}
+              onChange={(event) => setActiveArea(event.target.value as "All" | Area)}
+              aria-label="Filter attention by work area"
+              className="h-9 min-w-36 rounded-lg border border-border bg-background px-3 text-xs text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+            >
+              <option value="All">All work areas</option>
+              {visibleAreas.map((area) => (
+                <option key={area} value={area}>
+                  {area}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="space-y-5 p-4 sm:p-5">
@@ -553,7 +662,7 @@ export function CommandCentrePage() {
                     ? "Some action sources could not be fully checked. Refresh or review the relevant workspace."
                     : activeGroup === "All"
                       ? "There are no open actions in your work areas."
-                      : `There are no ${activeGroup.toLowerCase()} actions in the top five.`}
+                      : `There are no ${activeGroup.toLowerCase()} actions${activeArea === "All" ? "" : ` in ${activeArea}`}.`}
                 </p>
               </div>
             ) : (
@@ -640,11 +749,75 @@ export function CommandCentrePage() {
         <section className="grid gap-6 xl:grid-cols-[1.05fr_0.95fr]">
           <div className="rounded-2xl border border-border bg-card p-4 shadow-sm sm:p-5">
             <div className="mb-4">
-              <h2 className="text-lg font-semibold tracking-tight">Today's operational summary</h2>
+              <h2 className="text-lg font-semibold tracking-tight">Operational summary</h2>
               <p className="mt-1 text-sm text-muted-foreground">
                 Open workflow tasks only; each count opens its filtered register.
               </p>
             </div>
+            {summary.visibleAreas.includes("Sales") && (
+              <section className="mb-5" aria-labelledby="sales-pipeline-heading">
+                <h3
+                  id="sales-pipeline-heading"
+                  className="mb-2 text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground"
+                >
+                  Sales pipeline
+                </h3>
+                {salesPipelineQuery.isLoading ? (
+                  <div
+                    className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5"
+                    aria-label="Loading sales pipeline"
+                  >
+                    {Array.from({ length: 5 }).map((_, index) => (
+                      <div key={index} className="h-[68px] animate-pulse rounded-xl bg-muted/50" />
+                    ))}
+                  </div>
+                ) : salesPipelineQuery.isError ? (
+                  <p
+                    role="alert"
+                    className="rounded-xl border border-sem-attention/25 bg-sem-attention/5 px-3 py-4 text-sm text-muted-foreground"
+                  >
+                    Sales pipeline is unavailable.{" "}
+                    {salesPipelineQuery.error instanceof Error
+                      ? salesPipelineQuery.error.message
+                      : "Refresh the page to try again."}
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
+                    <PipelineCounter
+                      label="Orders"
+                      value={salesPipeline.orders}
+                      to="/app/sales-orders"
+                    />
+                    <PipelineCounter
+                      label="Confirmed"
+                      value={salesPipeline.confirmed}
+                      to="/app/sales-orders"
+                      search={{ pipeline: "confirmed" }}
+                    />
+                    <PipelineCounter
+                      label="Ready to dispatch"
+                      value={salesPipeline.readyToDispatch}
+                      to="/app/sales-orders"
+                      search={{ pipeline: "ready_to_dispatch" }}
+                    />
+                    <PipelineCounter
+                      label="Invoiced"
+                      value={salesPipeline.invoiced}
+                      to="/app/invoices"
+                    />
+                    <PipelineCounter
+                      label="Paid"
+                      value={salesPipeline.paid}
+                      to="/app/invoices"
+                      search={{ status: "paid" }}
+                    />
+                  </div>
+                )}
+              </section>
+            )}
+            <h3 className="mb-2 text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+              Pending operations
+            </h3>
             <div className="grid gap-3 sm:grid-cols-2">
               {summary.visibleAreas.includes("Sales") && (
                 <Link
