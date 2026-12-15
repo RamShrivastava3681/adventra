@@ -19,8 +19,17 @@ import {
   Loader2,
   ShoppingBag,
   RefreshCw,
-  Save,
+  Search,
+  ArrowRight,
+  LayoutDashboard,
+  XCircle,
+  ArrowLeftRight,
+  Gift,
+  History,
+  Bus,
+  type LucideIcon,
 } from "lucide-react";
+import { Pager } from "@/components/catalogue-tables";
 import api from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
 import { toast } from "sonner";
@@ -32,8 +41,10 @@ import {
   StatusPill,
   fmtMoney,
   fmtDate,
+  EmbeddedPageContext,
 } from "@/components/ledger-ui";
 import { TableSkeleton, StatSkeleton } from "@/components/skeletons";
+import { StatTile } from "@/components/workbench";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -410,56 +421,56 @@ function WarehouseWorkbenchPage() {
 
       {/* ── Warehouse navigation — same-page sections, no route change ── */}
       <div className="border-b border-border bg-background">
-        <div className="mx-auto w-full max-w-[1440px] overflow-x-auto px-4 md:px-8">
-          <nav className="flex min-w-max gap-1" aria-label="Warehouse sections">
+        <div className="mx-auto w-full max-w-[1440px] px-4 py-2.5 md:px-8">
+          <nav className="flex flex-wrap gap-1" aria-label="Warehouse sections">
             <NavTab
-              label="Workbench"
+              label="Workbench" icon={LayoutDashboard}
               active={section === "workbench"}
               onClick={() => setSection("workbench")}
             />
             <NavTab
-              label="Warehouse"
+              label="Warehouse" icon={Warehouse}
               active={section === "warehouse"}
               onClick={() => setSection("warehouse")}
             />
             <NavTab
-              label="Forecast"
+              label="Forecast" icon={TrendingUp}
               active={section === "forecast"}
               onClick={() => setSection("forecast")}
             />
-            <NavTab label="GRN" active={section === "grn"} onClick={() => setSection("grn")} />
+            <NavTab label="GRN" icon={PackageCheck} active={section === "grn"} onClick={() => setSection("grn")} />
             <NavTab
-              label="Dispatch"
+              label="Dispatch" icon={Truck}
               active={section === "dispatch"}
               onClick={() => setSection("dispatch")}
             />
             <NavTab
-              label="Stock Allocation"
+              label="Stock Allocation" icon={ArrowLeftRight}
               active={section === "stock"}
               onClick={() => setSection("stock")}
             />
             <NavTab
-              label="Samples"
+              label="Samples" icon={Gift}
               active={section === "samples"}
               onClick={() => setSection("samples")}
             />
             <NavTab
-              label="Activity History"
+              label="Activity History" icon={History}
               active={section === "tasks"}
               onClick={() => setSection("tasks")}
             />
             <NavTab
-              label="Inventory"
+              label="Inventory" icon={Boxes}
               active={section === "inventory"}
               onClick={() => setSection("inventory")}
             />
             <NavTab
-              label="Transporter"
+              label="Transporter" icon={Bus}
               active={section === "transporter"}
               onClick={() => setSection("transporter")}
             />
             <NavTab
-              label="Marketplace Orders"
+              label="Marketplace Orders" icon={ShoppingBag}
               active={section === "marketplace"}
               onClick={() => setSection("marketplace")}
             />
@@ -759,6 +770,7 @@ function WarehouseWorkbenchPage() {
           </div>
         </div>
       ) : (
+        <EmbeddedPageContext.Provider value={true}>
         <Suspense fallback={<SectionFallback />}>
           {section === "warehouse" && <WarehousePanel />}
           {section === "forecast" && <ForecastPanel />}
@@ -783,171 +795,219 @@ function WarehouseWorkbenchPage() {
             </PanelErrorBoundary>
           )}
           {section === "transporter" && <TransporterPanel />}
-          {section === "marketplace" && <MarketplacePanel />}
+          {section === "marketplace" && <MarketplacePanel onOpenPickPack={() => setSection("warehouse")} />}
         </Suspense>
+        </EmbeddedPageContext.Provider>
       )}
     </div>
   );
 }
 
-/* ── Marketplace Orders panel — Amazon orders with status updates ── */
-function MarketplacePanel() {
-  const qc = useQueryClient();
-  const [orders, setOrders] = useState<any[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [statusMap, setStatusMap] = useState<Record<string, string>>({});
-  const [updating, setUpdating] = useState<Set<string>>(new Set());
+/* ── Marketplace Orders panel — read-only list of imported Amazon orders ──
+   The real work on these orders (approve, pick, pack, ship) happens in
+   Warehouse → Marketplace Pick & Pack / Easy Ship. The old per-row "Update"
+   sent a field the API ignores, so it never changed anything; this view now
+   shows each order's real Amazon / Easy Ship status instead. */
+const MKT_PAGE_SIZE = 25;
 
-  const AMAZON_STATUSES = ["dispatched", "shipped", "delivered", "pending", "cancelled"];
+function mktTone(status: string): string {
+  const s = status.toLowerCase();
+  if (/cancel/.test(s)) return "bg-destructive/10 text-destructive";
+  if (/deliver|shipped|picked|complete/.test(s)) return "bg-sem-success/10 text-sem-success";
+  if (/pending|unshipped|schedule/.test(s)) return "bg-sem-attention/10 text-sem-attention";
+  return "bg-muted text-muted-foreground";
+}
 
-  useEffect(() => {
-    loadOrders();
-  }, []);
+function humanize(v: unknown): string {
+  const t = String(v ?? "").trim();
+  if (!t) return "—";
+  return t
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .replace(/^\w/, (c) => c.toUpperCase());
+}
 
-  async function loadOrders() {
-    try {
-      setLoading(true);
+function MarketplacePanel({ onOpenPickPack }: { onOpenPickPack: () => void }) {
+  const ordersQ = useQuery({
+    queryKey: ["warehouse-marketplace-orders"],
+    queryFn: async () => {
       const data = await api.amazonOrders.list();
-      const list = Array.isArray(data) ? data : [];
-      const initial: Record<string, string> = {};
-      list.forEach((o) => {
-        initial[o.amazonOrderId] = "dispatched";
-      });
-      setOrders(list);
-      setStatusMap(initial);
-    } catch (e: any) {
-      toast.error(e.message || "Failed to load marketplace orders");
-    } finally {
-      setLoading(false);
-    }
-  }
+      return Array.isArray(data) ? data : [];
+    },
+  });
+  const [query, setQuery] = useState("");
+  const [statusF, setStatusF] = useState("all");
+  const [page, setPage] = useState(1);
 
-  async function handleUpdate(amazonOrderId: string) {
-    const newStatus = statusMap[amazonOrderId];
-    if (!newStatus) return;
-    setUpdating((prev) => new Set([...prev, amazonOrderId]));
-    try {
-      await api.amazonOrders.updateStatus(amazonOrderId, { status: newStatus });
-      toast.success(`Order ${amazonOrderId} → ${newStatus}`);
-      loadOrders();
-      qc.invalidateQueries({ queryKey: ["amazon_orders"] });
-    } catch (e: any) {
-      toast.error(e.message || "Status update failed");
-    } finally {
-      setUpdating((prev) => {
-        const next = new Set(prev);
-        next.delete(amazonOrderId);
-        return next;
-      });
-    }
-  }
+  const orders = ordersQ.data ?? [];
+  const statuses = useMemo(
+    () => [...new Set(orders.map((o: any) => String(o.amazonOrderStatus ?? "")).filter(Boolean))].sort(),
+    [orders],
+  );
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return orders
+      .filter((o: any) => statusF === "all" || String(o.amazonOrderStatus ?? "") === statusF)
+      .filter((o: any) =>
+        !q ||
+        [o.amazonOrderId, o.productName, o.amazonSku, o.deliveryAddress?.city]
+          .some((v) => String(v ?? "").toLowerCase().includes(q)),
+      )
+      .sort((a: any, b: any) => String(b.orderDate ?? "").localeCompare(String(a.orderDate ?? "")));
+  }, [orders, query, statusF]);
+  useEffect(() => setPage(1), [query, statusF]);
 
-  if (loading) {
-    return (
-      <div className="mx-auto w-full max-w-[1440px] px-4 py-6 md:px-8 md:py-8">
-        <TableSkeleton rows={6} cols={8} />
-      </div>
-    );
-  }
+  const totalPages = Math.max(1, Math.ceil(filtered.length / MKT_PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pageItems = filtered.slice((safePage - 1) * MKT_PAGE_SIZE, safePage * MKT_PAGE_SIZE);
+  const count = (re: RegExp) => orders.filter((o: any) => re.test(String(o.amazonOrderStatus ?? ""))).length;
 
   return (
-    <div className="mx-auto w-full max-w-[1440px] px-4 py-6 md:px-8 md:py-8">
-      <div className="flex items-center justify-between mb-4">
-        <div>
-          <h2 className="font-display text-lg font-medium">Marketplace Orders</h2>
-          <p className="text-[10px] text-muted-foreground">
-            Amazon sales orders arrive with status "dispatched". Update their status below.
-          </p>
+    <div className="mx-auto w-full max-w-[1440px] space-y-5 px-4 py-6 md:px-8 md:py-8">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-primary/15 bg-primary-soft text-primary">
+            <ShoppingBag className="h-4 w-4" />
+          </div>
+          <div>
+            <h2 className="text-[17px] font-semibold leading-tight tracking-tight text-foreground">
+              Marketplace orders
+            </h2>
+            <p className="mt-0.5 text-[12.5px] text-muted-foreground">
+              Every Amazon order imported into Adventra, with its live Amazon and Easy Ship status.
+            </p>
+          </div>
         </div>
-        <Button
-          onClick={loadOrders}
-          disabled={loading}
-          className="text-xs"
-        >
-          {loading ? <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="mr-2 h-3.5 w-3.5" />}
-          Refresh
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" onClick={() => ordersQ.refetch()} disabled={ordersQ.isFetching} className="text-xs">
+            {ordersQ.isFetching ? (
+              <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="mr-2 h-3.5 w-3.5" />
+            )}
+            Refresh
+          </Button>
+          <Button onClick={onOpenPickPack} className="text-xs">
+            Pick &amp; pack orders <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
+          </Button>
+        </div>
       </div>
 
-      {orders.length === 0 ? (
-        <EmptyState
-          icon={<ShoppingBag className="h-6 w-6" />}
-          title="No marketplace orders"
-          description="No Amazon orders found. Import orders from Amazon Seller Central first."
-        />
-      ) : (
-        <div className="-mx-5 overflow-x-auto table-wrap">
-          <table className="table-premium w-full text-sm">
-            <thead className="text-[11px] uppercase tracking-wider text-muted-foreground">
-              <tr className="border-b border-border bg-muted/40">
-                <th className="px-4 py-2 text-left font-medium">Amazon Order</th>
-                <th className="px-4 py-2 text-left font-medium">Customer</th>
-                <th className="px-4 py-2 text-left font-medium">Product / SKU</th>
-                <th className="px-4 py-2 text-right font-medium">Qty</th>
-                <th className="px-4 py-2 text-right font-medium">Amount</th>
-                <th className="px-4 py-2 text-left font-medium">Order Date</th>
-                <th className="px-4 py-2 text-left font-medium">Status</th>
-                <th className="px-4 py-2 text-right font-medium">Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {orders.map((o) => (
-                <tr
-                  key={o.id}
-                  className="border-b border-border/60 transition-colors hover:bg-muted/30"
-                >
-                  <td className="px-4 py-2.5">
-                    <div className="text-left font-mono text-[13px] font-semibold tracking-tight text-foreground">
-                      {o.amazonOrderId}
-                    </div>
-                  </td>
-                  <td className="px-4 py-2.5 text-[13px]">{o.customerName ?? "—"}</td>
-                  <td className="px-4 py-2.5 text-[13px]">
-                    {o.productName ?? "—"}
-                    <div className="text-[10px] text-muted-foreground mt-0.5">{o.amazonSku ?? "—"}</div>
-                  </td>
-                  <td className="px-4 py-2.5 text-right text-[13px]">{o.quantity ?? 0}</td>
-                  <td className="px-4 py-2.5 text-right text-[13px]">
-                    {fmtMoney(o.sellingPrice ?? 0)}
-                  </td>
-                  <td className="px-4 py-2.5 text-[13px] text-muted-foreground">
-                    {fmtDate(o.orderDate ?? null)}
-                  </td>
-                  <td className="px-4 py-2.5">
-                    <select
-                      value={statusMap[o.amazonOrderId] ?? "dispatched"}
-                      onChange={(e) =>
-                        setStatusMap((prev) => ({ ...prev, [o.amazonOrderId]: e.target.value }))
-                      }
-                      className="h-8 w-full rounded-md border border-input bg-background px-2 text-[11px]"
-                    >
-                      {AMAZON_STATUSES.map((s) => (
-                        <option key={s} value={s}>
-                          {s.charAt(0).toUpperCase() + s.slice(1)}
-                        </option>
-                      ))}
-                    </select>
-                  </td>
-                  <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                    <button
-                      onClick={() => handleUpdate(o.amazonOrderId)}
-                      disabled={updating.has(o.amazonOrderId)}
-                      className="inline-flex h-7 items-center rounded-md bg-primary px-2.5 text-[11px] font-semibold text-primary-foreground shadow-sm transition-all disabled:opacity-50"
-                    >
-                      {updating.has(o.amazonOrderId) ? (
-                        <Loader2 className="mr-1.5 h-3 w-3 animate-spin" />
-                      ) : (
-                        <Save className="mr-1.5 h-3 w-3" />
-                      )}
-                      Update
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <StatTile icon={<ShoppingBag />} tone="blue" label="All orders" value={ordersQ.isLoading ? "—" : orders.length} hint="Imported from Amazon" />
+        <StatTile icon={<ClipboardList />} label="Pending / unshipped" value={ordersQ.isLoading ? "—" : count(/pending|unshipped/i)} tone="amber" hint="Still to be shipped" />
+        <StatTile icon={<Truck />} label="Shipped" value={ordersQ.isLoading ? "—" : count(/shipped|deliver/i) - count(/unshipped/i)} tone="green" hint="Handed to the courier" />
+        <StatTile icon={<XCircle />} label="Cancelled" value={ordersQ.isLoading ? "—" : count(/cancel/i)} tone="red" hint="Cancelled on Amazon" />
+      </div>
+
+      <Card>
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[240px] flex-1">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search by order ID, product, SKU or city…"
+              aria-label="Search marketplace orders"
+              className="h-10 w-full rounded-lg border border-border bg-card pl-9 pr-3 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/15"
+            />
+          </div>
+          <select
+            value={statusF}
+            onChange={(e) => setStatusF(e.target.value)}
+            aria-label="Filter by Amazon status"
+            className="h-10 rounded-lg border border-border bg-card px-3 text-[13px] text-foreground focus:border-primary focus:outline-none"
+          >
+            <option value="all">All Amazon statuses</option>
+            {statuses.map((st) => (
+              <option key={st} value={st}>
+                {humanize(st)}
+              </option>
+            ))}
+          </select>
+          <span className="rounded-full bg-muted/60 px-3 py-1.5 text-xs font-medium text-muted-foreground">
+            <span className="num text-foreground">{filtered.length}</span> orders
+          </span>
         </div>
-      )}
+
+        {ordersQ.isLoading ? (
+          <TableSkeleton rows={6} cols={7} />
+        ) : ordersQ.isError ? (
+          <EmptyState
+            icon={<ShoppingBag className="h-6 w-6" />}
+            title="Couldn't load marketplace orders"
+            description={(ordersQ.error as Error)?.message ?? "Try Refresh."}
+          />
+        ) : filtered.length === 0 ? (
+          <EmptyState
+            icon={<ShoppingBag className="h-6 w-6" />}
+            title={orders.length === 0 ? "No marketplace orders yet" : "No orders match"}
+            description={
+              orders.length === 0
+                ? "Amazon orders appear here once they are synced from Seller Central."
+                : "Try a different search or status."
+            }
+          />
+        ) : (
+          <>
+            <div className="-mx-5 overflow-x-auto table-wrap">
+              <table className="table-premium w-full min-w-[900px] text-sm">
+                <thead className="text-[11px] uppercase tracking-wider text-muted-foreground">
+                  <tr className="border-b border-border bg-muted/40">
+                    <th className="px-4 py-2.5 text-left font-medium">Amazon order</th>
+                    <th className="px-4 py-2.5 text-left font-medium">Product / SKU</th>
+                    <th className="px-4 py-2.5 text-right font-medium">Qty</th>
+                    <th className="px-4 py-2.5 text-right font-medium">Amount</th>
+                    <th className="px-4 py-2.5 text-left font-medium">Ship to</th>
+                    <th className="px-4 py-2.5 text-left font-medium">Amazon status</th>
+                    <th className="px-4 py-2.5 text-left font-medium">Easy Ship</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pageItems.map((o: any) => {
+                    const st = String(o.amazonOrderStatus ?? "");
+                    return (
+                      <tr key={o.id ?? o.amazonOrderId} className="border-b border-border/60 transition-colors hover:bg-muted/30">
+                        <td className="px-4 py-2.5">
+                          <div className="font-mono text-[13px] font-semibold tracking-tight text-foreground">
+                            {o.amazonOrderId}
+                          </div>
+                          <div className="text-[11px] text-muted-foreground">{fmtDate(o.orderDate ?? null)}</div>
+                        </td>
+                        <td className="max-w-[280px] px-4 py-2.5">
+                          <div className="truncate text-[13px] text-foreground" title={o.productName ?? ""}>
+                            {o.productName ?? "—"}
+                          </div>
+                          <div className="font-mono text-[11px] text-muted-foreground">{o.amazonSku ?? "—"}</div>
+                        </td>
+                        <td className="num px-4 py-2.5 text-right text-[13px]">{o.quantity ?? 0}</td>
+                        <td className="num px-4 py-2.5 text-right text-[13px] font-medium">{fmtMoney(o.sellingPrice ?? 0)}</td>
+                        <td className="px-4 py-2.5 text-[13px] text-muted-foreground">
+                          {[o.deliveryAddress?.city, o.deliveryAddress?.state].filter(Boolean).join(", ") || "—"}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <span className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${mktTone(st)}`}>
+                            {humanize(st)}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2.5 text-[12px] text-muted-foreground">{humanize(o.easyShipStatus)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <Pager
+              page={safePage}
+              totalPages={totalPages}
+              from={(safePage - 1) * MKT_PAGE_SIZE + 1}
+              to={Math.min(safePage * MKT_PAGE_SIZE, filtered.length)}
+              total={filtered.length}
+              onPage={setPage}
+            />
+          </>
+        )}
+      </Card>
     </div>
   );
 }
@@ -955,10 +1015,12 @@ function MarketplacePanel() {
 /* ── Nav tab — same-page button; active = blue text + blue bottom border ── */
 function NavTab({
   label,
+  icon: Icon,
   active = false,
   onClick,
 }: {
   label: string;
+  icon?: LucideIcon;
   active?: boolean;
   onClick?: () => void;
 }) {
@@ -966,12 +1028,13 @@ function NavTab({
     <button
       onClick={onClick}
       aria-current={active ? "page" : undefined}
-      className={`whitespace-nowrap border-b-2 px-3.5 py-2.5 text-[13px] font-medium transition-colors ${
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-[13px] font-medium transition-colors ${
         active
-          ? "border-primary text-primary"
-          : "border-transparent text-muted-foreground hover:border-border hover:text-foreground"
+          ? "bg-primary text-primary-foreground shadow-sm"
+          : "text-muted-foreground hover:bg-muted/70 hover:text-foreground"
       }`}
     >
+      {Icon && <Icon className="h-4 w-4" />}
       {label}
     </button>
   );

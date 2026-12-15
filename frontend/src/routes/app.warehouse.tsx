@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import api, { type MarketplacePackingAction, type MarketplacePickList } from "@/lib/api-client";
 import { EASY_SHIP_STAGE_LABEL } from "@/components/amazon-easy-ship";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -11,6 +11,7 @@ import {
   StatusPill,
   fmtMoney,
   fmtDate,
+  EmbeddedPageContext,
 } from "@/components/ledger-ui";
 import {
   Warehouse,
@@ -37,6 +38,7 @@ import { AwaitingPickupTransportModal } from "@/components/dispatch-workflow";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import { inputBase } from "@/components/dialog";
 import { OrderSourceFilter } from "@/components/order-source-filter";
+import { TransactionPagination } from "@/components/transaction-filters";
 import { matchesOrderSource, type OrderSource } from "@/lib/order-source";
 
 export const Route = createFileRoute("/app/warehouse")({
@@ -618,26 +620,25 @@ export function WarehousePage() {
 
   const tabs: { id: Tab; label: string; icon: any; count?: number }[] = [
     { id: "overview", label: "Overview", icon: BarChart3 },
-    { id: "orders", label: "Pending Sales Order", icon: ClipboardCheck, count: pendingSignoffs.length },
-    { id: "pickpack", label: "Marketplace Pick & Pack", icon: PackageCheck, count: pickOrders.filter((o) => !o.marketplace_dispatch).length },
-    { id: "open", label: "Open Sales Orders", icon: FileText, count: openOrders.length },
-    { id: "ready", label: "Ready to dispatch", icon: PackageCheck, count: readyOrders.length + readyInvoices.length },
+    { id: "orders", label: "Pending SOs", icon: ClipboardCheck, count: pendingSignoffs.length },
+    { id: "open", label: "Open SOs", icon: FileText, count: openOrders.length },
+    { id: "pickpack", label: "Pick & pack", icon: PackageCheck, count: pickOrders.filter((o) => !o.marketplace_dispatch).length },
+    { id: "ready", label: "Ready to dispatch", icon: Truck, count: readyOrders.length + readyInvoices.length },
     { id: "dispatches", label: "Dispatches", icon: Truck, count: openDispatches.length },
-    { id: "movements", label: "Inventory movements", icon: Boxes, count: movements.length },
-    { id: "inventory", label: "Inventory", icon: Boxes, count: inventoryRows.length },
-    { id: "transporter", label: "Transporter", icon: Truck, count: 0 },
     ...(canWrite
       ? [{ id: "manual", label: "Manual movement", icon: PackagePlus } as const]
       : []),
   ];
 
+  const embedded = useContext(EmbeddedPageContext);
   const profileInitial = (user?.contactName ?? user?.email ?? "W").trim().charAt(0).toUpperCase() || "W";
   const dateStr = now.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: "numeric" });
   const timeStr = now.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" });
 
   return (
-    <div id="top" className="min-h-screen bg-[#f5f7fa]">
-      {/* ── 1. Page header ─────────────────────────────── */}
+    <div id="top" className={embedded ? "" : "min-h-screen bg-[#f5f7fa]"}>
+      {/* ── 1. Page header (hidden inside Warehouse Control, which has its own) ── */}
+      {!embedded && (
       <div className="border-b border-border bg-white">
         <div className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-4 px-4 py-5 md:px-8">
           <div className="flex items-center gap-3.5">
@@ -673,41 +674,45 @@ export function WarehousePage() {
           </div>
         </div>
       </div>
+      )}
 
       <div className="mx-auto w-full max-w-[1440px] space-y-6 px-4 py-6 md:px-8 md:py-8">
         {/* ── 3. KPI cards ─────────────────────────────── */}
         {/* Tabs first — Overview, orders, readiness, dispatches, movements */}
-        <div className="flex flex-wrap gap-2">
-          {tabs.map((t) => {
-            const Icon = t.icon;
-            const active = tab === t.id;
-            return (
-              <button
-                key={t.id}
-                onClick={() => setTab(t.id)}
-                className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs uppercase tracking-widest transition ${
-                  active
-                    ? "border-primary bg-primary/10 text-primary"
-                    : "border-border text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" /> {t.label}
-                {t.count ? (
-                  <span className="rounded-full bg-primary/15 px-1.5 text-[10px] text-primary">{t.count}</span>
-                ) : null}
-              </button>
-            );
-          })}
+        <div className="rounded-xl border border-border bg-card p-1 shadow-[0_1px_2px_rgba(14,27,44,0.04)]">
+          <div className="flex gap-0.5 overflow-x-auto" role="tablist" aria-label="Warehouse queues">
+            {tabs.map((t) => {
+              const Icon = t.icon;
+              const active = tab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setTab(t.id)}
+                  className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-2 text-[12.5px] font-medium transition-colors ${
+                    active
+                      ? "bg-primary text-primary-foreground shadow-sm"
+                      : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" /> {t.label}
+                  {t.count ? (
+                    <span
+                      className={`num rounded-full px-1.5 py-px text-[10px] font-semibold ${
+                        active ? "bg-white/20 text-primary-foreground" : "bg-primary/10 text-primary"
+                      }`}
+                    >
+                      {t.count}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        {/* ── 4. Main work area ────────────────────────── */}
-        <div className="grid gap-6 lg:grid-cols-4">
-          {/* ── 5. Warehouse work items ────────────────── */}
-          {/* Work-items table removed — tabs below hold every queue. */}
 
-          {/* ── 6. Stock by location ───────────────────── */}
-          {/* Stock-by-location aside removed — stock lives under Inventory and the movements tab. */}
-        </div>
 
         {/* ── 7. Bottom operations strip ───────────────── */}
         {/* Bottom operations strip removed. */}
@@ -741,8 +746,10 @@ export function WarehousePage() {
                       description={`No open order matches “${openSearch}”.`}
                     />
                   ) : (
+<TransactionPagination data={filteredOpenOrders} getKey={(x: any) => String(x.id)}>
+{(rows) => (
                     <Table head={["Order", "Buyer", "Ordered", "Pending qty", "Status"]}>
-                      {filteredOpenOrders.slice(0, 8).map((o) => {
+                      {rows.map((o) => {
                         const { pendingQty } = openOrderPending(o);
                         return (
                           <tr key={o.id} className="border-b border-border/60 hover:bg-muted/30">
@@ -757,10 +764,11 @@ export function WarehousePage() {
                         );
                       })}
                     </Table>
+)}
+</TransactionPagination>
                   )}
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs text-muted-foreground">
-                      Showing {Math.min(8, filteredOpenOrders.length)} of{" "}
                       {filteredOpenOrders.length} matching · {openOrders.length} open in total.
                     </p>
                     <button
@@ -800,30 +808,41 @@ export function WarehousePage() {
                   description="Confirmed dispatches will appear here."
                 />
               ) : (
-                <ul className="space-y-2 text-sm">
-                  {dispatches.slice(0, 5).map((d) => (
-                    <li key={d.id} className="flex items-center justify-between gap-3 border-b border-border/60 pb-2">
-                      <span className="truncate">
-                        {d.dispatch_number} · {d.customer_name ?? d.so_number ?? "—"}
-                      </span>
-                      <span
-                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] uppercase tracking-widest ${shippingTone(
-                          d.shipping_status ?? "picking",
-                        )}`}
-                      >
-                        {SHIPPING_LABEL[d.shipping_status ?? "picking"]}
-                      </span>
-                    </li>
-                  ))}
-                  {movements.slice(0, 5).map((m) => (
-                    <li key={m.id} className="flex items-center justify-between gap-3 text-muted-foreground">
-                      <span className="truncate">
-                        {m.direction === "in" ? "In" : "Out"} · {m.item_name} × {Number(m.quantity).toLocaleString()}
-                      </span>
-                      <span className="shrink-0 text-xs">{fmtDate(m.movement_date)}</span>
-                    </li>
-                  ))}
-                </ul>
+                <TransactionPagination
+                  data={[
+                    ...dispatches.map((d) => ({ kind: "dispatch" as const, id: `d-${d.id}`, d })),
+                    ...movements.map((m) => ({ kind: "movement" as const, id: `m-${m.id}`, m })),
+                  ]}
+                  getKey={(x) => x.id}
+                >
+                  {(rows) => (
+                    <ul className="space-y-2 text-sm">
+                      {rows.map((row) =>
+                        row.kind === "dispatch" ? (
+                          <li key={row.id} className="flex items-center justify-between gap-3 border-b border-border/60 pb-2">
+                            <span className="truncate">
+                              {row.d.dispatch_number} · {row.d.customer_name ?? row.d.so_number ?? "—"}
+                            </span>
+                            <span
+                              className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] uppercase tracking-widest ${shippingTone(
+                                row.d.shipping_status ?? "picking",
+                              )}`}
+                            >
+                              {SHIPPING_LABEL[row.d.shipping_status ?? "picking"]}
+                            </span>
+                          </li>
+                        ) : (
+                          <li key={row.id} className="flex items-center justify-between gap-3 border-b border-border/60 pb-2 text-muted-foreground">
+                            <span className="truncate">
+                              {row.m.direction === "in" ? "In" : "Out"} · {row.m.item_name} × {Number(row.m.quantity).toLocaleString()}
+                            </span>
+                            <span className="shrink-0 text-xs">{fmtDate(row.m.movement_date)}</span>
+                          </li>
+                        ),
+                      )}
+                    </ul>
+                  )}
+                </TransactionPagination>
               )}
             </Card>
             </div>
@@ -855,8 +874,10 @@ export function WarehousePage() {
                     description={`No open order matches “${openSearch}”.`}
                   />
                 ) : (
-                  <Table head={["Order", "Buyer", "Ordered", "Pending qty", "Pending value", "Status", "Warehouse"]}>
-                    {filteredOpenOrders.map((o) => {
+                  <TransactionPagination data={filteredOpenOrders} getKey={(x: any) => String(x.id)}>
+{(rows) => (
+<Table head={["Order", "Buyer", "Ordered", "Pending qty", "Pending value", "Status", "Warehouse"]}>
+                    {rows.map((o) => {
                       const { pendingQty, pendingValue } = openOrderPending(o);
                       const wh = o.warehouse_status ?? "pending";
                       return (
@@ -876,6 +897,8 @@ export function WarehousePage() {
                       );
                     })}
                   </Table>
+)}
+</TransactionPagination>
                 )}
               </>
             )}
@@ -900,8 +923,10 @@ export function WarehousePage() {
               {visibleSignoffs.length === 0 ? (
                 <p className="py-8 text-center text-sm text-muted-foreground">No pending sales orders for this source.</p>
               ) : (
-              <Table compact head={["Order", "Buyer", "Expected", "Value", "Status", "Next step"]}>
-                {visibleSignoffs.map((o) => {
+              <TransactionPagination data={visibleSignoffs} getKey={(x: any) => String(x.id)}>
+{(rows) => (
+<Table compact head={["Order", "Buyer", "Expected", "Value", "Status", "Next step"]}>
+                {rows.map((o) => {
                   const wh = o.warehouse_status ?? "pending";
                   const canDecide = canWrite && o.status === "warehouse_pending" && !o.channel;
                   const missingSkus = o.channel && o.status === "warehouse_pending"
@@ -995,6 +1020,8 @@ export function WarehousePage() {
                   );
                 })}
               </Table>
+)}
+</TransactionPagination>
               )}
               </>
             )}
@@ -1009,8 +1036,10 @@ export function WarehousePage() {
             {ordersQ.isLoading ? <TableSkeleton rows={3} /> : ordersQ.isError ? <p role="alert">Could not load warehouse orders.</p> :
               !pickOrders.length ? <EmptyState icon={<PackageCheck className="h-5 w-5" />} title="No reserved orders"
                 description="Reserve stock for a seller-fulfilled Amazon order or a DEMO marketplace order to open its pick list." /> :
-              <Table head={["Sales order", "Units", "Status", ""]}>
-                {pickOrders.map((order) => <tr key={order.id} className="border-b border-border/60">
+              <TransactionPagination data={pickOrders} getKey={(x: any) => String(x.id)}>
+{(rows) => (
+<Table head={["Sales order", "Units", "Status", ""]}>
+                {rows.map((order) => <tr key={order.id} className="border-b border-border/60">
                   <td className="px-5 py-3">{order.so_number}{order.demo && <DemoBadge />}
                     <div className="text-xs text-muted-foreground">{order.channel}</div></td>
                   <td className="px-5 py-3">{order.lines.reduce((sum, line) => sum + line.ordered_qty, 0)}</td>
@@ -1035,7 +1064,9 @@ export function WarehousePage() {
                       </button> :
                       <a className="text-primary underline" href={`/app/amazon-dashboard?tab=easy-ship&order=${order.id}`}>Open in Easy Ship</a>}</td>
                 </tr>)}
-              </Table>}
+              </Table>
+)}
+</TransactionPagination>}
           </Card>
         )}
         {pickOrderId && <MarketplacePickDialog key={pickOrderId} orderId={pickOrderId} canWrite={canWrite} onClose={() => setPickOrderId(null)} />}
@@ -1076,8 +1107,10 @@ export function WarehousePage() {
                   description="Approve orders in Pending Sales Order, then wait for Checker approval. Confirmed orders appear here."
                 />
               ) : (
-                <Table head={["Order", "Buyer", "Expected", "Pending qty", "Pending value", ""]}>
-                  {readyOrders.map((o) => (
+                <TransactionPagination data={readyOrders} getKey={(x: any) => String(x.id)}>
+{(rows) => (
+<Table head={["Order", "Buyer", "Expected", "Pending qty", "Pending value", ""]}>
+                  {rows.map((o) => (
                     <tr key={o.id} className="border-b border-border/60 hover:bg-muted/30">
                       <td className="px-5 py-3">{o.so_number}{o.demo && <DemoBadge />}</td>
                       <td className="px-5 py-3">{o.customer_name ?? "—"}</td>
@@ -1095,6 +1128,8 @@ export function WarehousePage() {
                     </tr>
                   ))}
                 </Table>
+)}
+</TransactionPagination>
               )}
             </Card>
 
@@ -1109,8 +1144,10 @@ export function WarehousePage() {
                    description="Approved invoices with a target date (due date) appear here. Create a dispatch to ship the goods."
                 />
               ) : (
-                <Table head={["Invoice", "Customer", "Amount", "Expected dispatch", "Days left", ""]}>
-                  {readyInvoices.map((inv: any) => {
+                <TransactionPagination data={readyInvoices} getKey={(x: any) => String(x.id)}>
+{(rows) => (
+<Table head={["Invoice", "Customer", "Amount", "Expected dispatch", "Days left", ""]}>
+                  {rows.map((inv: any) => {
                     const targetDate = inv.expected_dispatch_date ?? inv.due_date;
                     const daysLeft = targetDate
                       ? Math.max(0, Math.round((new Date(targetDate).getTime() - new Date().getTime()) / (1000 * 60 * 60 * 24)))
@@ -1151,6 +1188,8 @@ export function WarehousePage() {
                     );
                   })}
                 </Table>
+)}
+</TransactionPagination>
               )}
               {awaitingIrnInvoices.length > 0 && (
                 <div className="mt-3 flex items-start gap-2 rounded-md border border-sem-attention/30 bg-sem-attention/5 p-3 text-xs text-sem-attention">
@@ -1181,121 +1220,6 @@ export function WarehousePage() {
             onReturn={(id) => returnDispatch.mutate(id)}
             acting={actingId}
           />
-        )}
-
-{tab === "movements" && (
-          <Card title="Inventory movements">
-            {movementsQ.isLoading ? (
-              <TableSkeleton rows={5} />
-            ) : movements.length === 0 ? (
-              <EmptyState
-                icon={<Boxes className="h-5 w-5" />}
-                title="No movements yet"
-                description="Confirmed stock ins and outs will appear here."
-              />
-            ) : (
-              <Table head={["Date", "Item", "Direction", "Qty", "Warehouse", "Status", "Linked doc"]}>
-                {[...movements]
-                  .sort((a, b) => String(b.movement_date ?? "").localeCompare(String(a.movement_date ?? "")))
-                  .slice(0, 100)
-                  .map((m) => (
-                    <tr key={m.id} className="border-b border-border/60 hover:bg-muted/30">
-                      <td className="px-5 py-3 text-muted-foreground">{fmtDate(m.movement_date)}</td>
-                      <td className="px-5 py-3">
-                        <div>{m.item_name}</div>
-                        {m.sku && <div className="text-xs text-muted-foreground">{m.sku}</div>}
-                      </td>
-                      <td className="px-5 py-3">
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] uppercase tracking-widest ${
-                            m.direction === "in"
-                              ? "bg-sem-success/15 text-sem-success"
-                              : "bg-primary/15 text-primary"
-                          }`}
-                        >
-                          {m.direction === "in" ? "In" : "Out"}
-                        </span>
-                      </td>
-                      <td className="num px-5 py-3 text-right">
-                        {Number(m.quantity).toLocaleString()} {m.unit}
-                      </td>
-                      <td className="px-5 py-3 text-muted-foreground">{m.warehouse ?? "—"}</td>
-                      <td className="px-5 py-3">
-                        <StatusPill status={m.status} />
-                      </td>
-                      <td className="px-5 py-3 text-xs text-muted-foreground">
-                        {m.linked_document_number ?? "—"}
-                      </td>
-                    </tr>
-                  ))}
-              </Table>
-            )}
-            <p className="mt-4 text-xs text-muted-foreground">
-              Showing latest 100 movements. Full history lives under Inventory.
-            </p>
-          </Card>
-        )}
-
-        {tab === "inventory" && (
-          <Card title="Inventory on hand">
-            {productsQ.isLoading ? (
-              <TableSkeleton rows={5} />
-            ) : inventoryRows.length === 0 ? (
-              <EmptyState
-                icon={<Boxes className="h-5 w-5" />}
-                title="No products yet"
-                description="Add products in the catalogue to track inventory on hand."
-              />
-            ) : (
-              <Table head={["Product", "SKU", "Unit", "On hand", "Unit cost", "Value"]}>
-                {inventoryRows.map((p) => {
-                  const value = p.stockOnHand * p.unitCost;
-                  return (
-                    <tr key={p.id} className="border-b border-border/60 hover:bg-muted/30">
-                      <td className="px-5 py-3 font-medium">{p.name}</td>
-                      <td className="px-5 py-3 text-xs text-muted-foreground font-mono">
-                        {p.sku ?? "—"}
-                      </td>
-                      <td className="px-5 py-3 text-muted-foreground">{p.unit}</td>
-                      <td className="num px-5 py-3 text-right">
-                        {p.stockOnHand.toLocaleString()}
-                      </td>
-                      <td className="num px-5 py-3 text-right text-muted-foreground">
-                        {fmtMoney(p.unitCost)}
-                      </td>
-                      <td className="num px-5 py-3 text-right font-medium">
-                        {fmtMoney(value)}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </Table>
-            )}
-            <p className="mt-4 text-xs text-muted-foreground">
-              On-hand quantity is the net of confirmed stock movements. Value = on hand × unit cost.
-            </p>
-          </Card>
-        )}
-
-        {tab === "transporter" && (
-          <Card title="Transporter Details">
-            <p className="text-xs text-muted-foreground">
-              Transporter information for dispatches
-            </p>
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <p className="text-xs uppercase text-muted-foreground">Transporter Name</p>
-                <p className="font-medium">—</p>
-              </div>
-              <div>
-                <p className="text-xs uppercase text-muted-foreground">Vehicle Number</p>
-                <p className="font-medium">—</p>
-              </div>
-            </div>
-            <p className="mt-4 text-xs text-muted-foreground">
-              Select a transporter when creating a dispatch. Details are sent to Finance for E-Way Bill generation.
-            </p>
-          </Card>
         )}
 
         {tab === "manual" && canWrite && (
@@ -1534,7 +1458,9 @@ function DispatchTable({
 
   return (
     <Card title="Dispatches">
-      <Table
+      <TransactionPagination data={dispatches} getKey={(x: any) => String(x.id)}>
+{(rows) => (
+<Table
         head={[
           "Ref",
           "Order / buyer",
@@ -1545,7 +1471,7 @@ function DispatchTable({
           canWrite ? "Cancel / Return" : "Status",
         ]}
       >
-        {dispatches.map((d) => {
+        {rows.map((d) => {
           const closed = ["cancelled", "returned"].includes(d.status);
           const current = (d.shipping_status ?? "picking") as ShippingStatus;
           const forward = SHIPPING_STATUSES.slice(
@@ -1726,6 +1652,8 @@ function DispatchTable({
           );
         })}
       </Table>
+)}
+</TransactionPagination>
       <p className="mt-4 text-xs text-muted-foreground">
         The pipeline moves forward only (Picking → Packing → Awaiting Pickup → Dispatched → In Transit → Delivered).
         Only the move to Dispatched debits inventory. Selecting

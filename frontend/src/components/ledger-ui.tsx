@@ -1,4 +1,4 @@
-import { ReactNode } from "react";
+import { createContext, useContext, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { ChevronRight, ArrowLeft, ArrowUpRight, ArrowDownRight, Minus } from "lucide-react";
 
@@ -6,6 +6,13 @@ export type BreadcrumbItem = {
   label: string;
   href?: string;
 };
+
+/**
+ * Set to true by a workbench that hosts full pages as tabs (e.g. Warehouse
+ * Control). PageHeader then renders as a compact section title instead of a
+ * second sticky page header under the workbench's own header.
+ */
+export const EmbeddedPageContext = createContext(false);
 
 export function PageHeader({
   eyebrow,
@@ -24,6 +31,33 @@ export function PageHeader({
   backTo?: string;
   icon?: ReactNode;
 }) {
+  const embedded = useContext(EmbeddedPageContext);
+  if (embedded) {
+    return (
+      <div className="mx-auto w-full max-w-[1440px] px-4 pt-6 md:px-8">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
+            {icon && (
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-primary/15 bg-primary-soft text-primary [&_svg]:h-4 [&_svg]:w-4">
+                {icon}
+              </div>
+            )}
+            <div className="min-w-0">
+              <h2 className="text-[17px] font-semibold leading-tight tracking-tight text-foreground">
+                {title}
+              </h2>
+              {description && (
+                <p className="mt-0.5 max-w-3xl text-[12.5px] leading-snug text-muted-foreground">
+                  {description}
+                </p>
+              )}
+            </div>
+          </div>
+          {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="sticky top-0 z-30 border-b border-border bg-background/85 px-6 py-6 shadow-[0_1px_12px_-6px_rgba(14,27,44,0.12)] backdrop-blur-xl supports-[backdrop-filter]:bg-background/75 md:px-10">
       {/* Breadcrumbs */}

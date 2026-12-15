@@ -22,6 +22,7 @@ import {
   Pencil,
   Plus,
   Search,
+  SlidersHorizontal,
   Trash2,
   X,
 } from "lucide-react";
@@ -113,13 +114,42 @@ export function StockStatePill({ state }: { state: StockState }) {
   );
 }
 
+function StockBar({ ok, low, out }: { ok: number; low: number; out: number }) {
+  const total = ok + low + out;
+  if (total === 0) return <div className="mt-1.5 h-1.5 w-36 rounded-full bg-muted" />;
+  const w = (n: number) => `${(n / total) * 100}%`;
+  return (
+    <div className="mt-1.5 flex h-1.5 w-36 overflow-hidden rounded-full bg-muted" aria-hidden>
+      <span className="h-full bg-emerald-500" style={{ width: w(ok) }} />
+      <span className="h-full bg-amber-500" style={{ width: w(low) }} />
+      <span className="h-full bg-rose-500" style={{ width: w(out) }} />
+    </div>
+  );
+}
+
+function StockChip({ n, label, tone }: { n: number; label: string; tone: StockState }) {
+  const cls =
+    n === 0
+      ? "bg-muted/60 text-muted-foreground/70"
+      : tone === "ok"
+        ? "bg-sem-success/10 text-sem-success"
+        : tone === "low"
+          ? "bg-sem-attention/10 text-sem-attention"
+          : "bg-destructive/10 text-destructive";
+  return (
+    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${cls}`}>
+      <span className="num">{n}</span> {label}
+    </span>
+  );
+}
+
 export function ActivePill({ active }: { active: boolean }) {
   return active ? (
-    <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-sem-success">
+    <span className="inline-flex items-center gap-1.5 rounded-full bg-sem-success/10 px-2.5 py-0.5 text-[11px] font-semibold text-sem-success">
       <span className="h-1.5 w-1.5 rounded-full bg-sem-success" /> Active
     </span>
   ) : (
-    <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-muted-foreground">
+    <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2.5 py-0.5 text-[11px] font-semibold text-muted-foreground">
       <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground" /> Inactive
     </span>
   );
@@ -246,7 +276,11 @@ export function CatalogueToolbar({
   onSaveMargin,
   marginPending,
   defaultMargin,
+  categoryCounts,
+  totalCount,
 }: {
+  categoryCounts?: Record<string, number>;
+  totalCount?: number;
   f: ToolbarFilters;
   set: (patch: Partial<ToolbarFilters>) => void;
   categories: string[];
@@ -264,129 +298,168 @@ export function CatalogueToolbar({
   defaultMargin: number;
 }) {
   const selectCls =
-    "h-9 rounded-md border border-border bg-card px-2.5 text-[13px] text-foreground focus:border-primary focus:outline-none";
+    "h-9 w-full rounded-lg border border-border bg-card px-2.5 text-[13px] text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/15";
+  const field = (label: string, control: React.ReactNode) => (
+    <label className="block min-w-0">
+      <span className="mb-1 block text-[10px] font-medium uppercase tracking-widest text-muted-foreground">
+        {label}
+      </span>
+      {control}
+    </label>
+  );
+  const extraActive = [f.gender, f.colour, f.size, f.status].filter((v) => v !== "all").length + (f.sort !== "sku" ? 1 : 0);
+  const [showMore, setShowMore] = useState(extraActive > 0);
+  const pill = (key: string, label: string, n?: number) => {
+    const on = f.cat === key;
+    return (
+      <button
+        key={key}
+        type="button"
+        onClick={() => set({ cat: key })}
+        aria-pressed={on}
+        className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-[12.5px] font-medium transition-colors ${
+          on
+            ? "border-primary bg-primary text-primary-foreground shadow-sm"
+            : "border-border bg-card text-muted-foreground hover:border-primary/40 hover:text-foreground"
+        }`}
+      >
+        {label}
+        {n !== undefined && (
+          <span className={`num rounded-full px-1.5 text-[10.5px] font-semibold ${on ? "bg-white/20" : "bg-muted text-muted-foreground"}`}>
+            {n}
+          </span>
+        )}
+      </button>
+    );
+  };
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <div className="relative min-w-[220px] flex-1">
-        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-        <input
-          value={f.q}
-          onChange={(e) => set({ q: e.target.value })}
-          placeholder="Search product, SKU or model number..."
-          aria-label="Search products"
-          className="h-9 w-full rounded-md border border-border bg-card pl-9 pr-3 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
-        />
-      </div>
-      <select
-        value={f.cat}
-        onChange={(e) => set({ cat: e.target.value })}
-        aria-label="Filter by category"
-        className={selectCls}
-      >
-        <option value="all">Category: All</option>
-        {categories.map((c) => (
-          <option key={c} value={c}>
-            {c}
-          </option>
-        ))}
-      </select>
-      <select
-        value={f.gender}
-        onChange={(e) => set({ gender: e.target.value })}
-        aria-label="Filter by gender"
-        className={selectCls}
-      >
-        <option value="all">Gender: All</option>
-        {genders.map((g) => (
-          <option key={g.code} value={g.code}>
-            {g.name}
-          </option>
-        ))}
-      </select>
-      <select
-        value={f.colour}
-        onChange={(e) => set({ colour: e.target.value })}
-        aria-label="Filter by colour"
-        className={selectCls}
-      >
-        <option value="all">Colour: All</option>
-        {colours.map((c) => (
-          <option key={c.code} value={c.code}>
-            {c.name}
-          </option>
-        ))}
-      </select>
-      <select
-        value={f.size}
-        onChange={(e) => set({ size: e.target.value })}
-        aria-label="Filter by size"
-        className={selectCls}
-      >
-        <option value="all">Size: All</option>
-        {sizes.map((s) => (
-          <option key={s.id} value={s.name}>
-            {s.name}
-          </option>
-        ))}
-      </select>
-      <select
-        value={f.status}
-        onChange={(e) => set({ status: e.target.value })}
-        aria-label="Filter by status"
-        className={selectCls}
-      >
-        <option value="all">Status: All</option>
-        <option value="active">Active</option>
-        <option value="inactive">Inactive</option>
-      </select>
-      <select
-        value={f.sort}
-        onChange={(e) => set({ sort: e.target.value })}
-        aria-label="Sort"
-        className={selectCls}
-      >
-        <option value="sku">Sort: SKU</option>
-        <option value="name">Sort: Product Name</option>
-        <option value="stock">Sort: Stock Status</option>
-      </select>
-      {filtersActive && (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-[260px] flex-1">
+          <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <input
+            value={f.q}
+            onChange={(e) => set({ q: e.target.value })}
+            placeholder="Search by product name, SKU or model number…"
+            aria-label="Search products"
+            className="h-11 w-full rounded-xl border border-border bg-muted/30 pl-10 pr-3 text-[13.5px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:bg-card focus:outline-none focus:ring-4 focus:ring-primary/10"
+          />
+        </div>
         <button
-          onClick={onClear}
-          className="inline-flex h-9 items-center gap-1 rounded-md border border-border px-3 text-xs font-medium text-muted-foreground hover:border-primary/40 hover:text-primary"
+          type="button"
+          onClick={() => setShowMore((v) => !v)}
+          aria-expanded={showMore}
+          className={`inline-flex h-11 items-center gap-2 rounded-xl border px-4 text-[13px] font-medium transition-colors ${
+            showMore || extraActive
+              ? "border-primary/40 bg-primary/5 text-primary"
+              : "border-border bg-card text-foreground hover:border-primary/40"
+          }`}
         >
-          <X className="h-3.5 w-3.5" /> Clear
+          <SlidersHorizontal className="h-4 w-4" /> Filters
+          {extraActive > 0 && (
+            <span className="num rounded-full bg-primary px-1.5 text-[10.5px] font-semibold text-primary-foreground">
+              {extraActive}
+            </span>
+          )}
         </button>
-      )}
-      <div className="ml-auto flex items-center gap-2">
-        <span className="text-xs text-muted-foreground">{resultCount} shown</span>
+        {filtersActive && (
+          <button
+            onClick={onClear}
+            className="inline-flex h-11 items-center gap-1 rounded-xl px-3 text-xs font-medium text-muted-foreground hover:text-primary"
+          >
+            <X className="h-3.5 w-3.5" /> Clear all
+          </button>
+        )}
         {canWrite && (
-          <>
-            <label className="hidden items-center gap-1.5 xl:inline-flex">
-              <span className="text-[10px] uppercase tracking-widest text-muted-foreground">
-                Margin %
-              </span>
-              <input
-                type="number"
-                step="0.5"
-                min="1"
-                max="99"
-                value={marginInput}
-                onChange={(e) => onMarginInput(e.target.value)}
-                className="h-9 w-16 rounded-md border border-border bg-card px-2 text-[13px] outline-none transition-all focus:border-primary/50"
-              />
-            </label>
+          <div
+            className="ml-auto inline-flex h-11 items-center gap-1.5 rounded-xl border border-border bg-card pl-3 pr-1.5"
+            title={`Default margin used for new prices (currently ${Math.round(defaultMargin * 100)}%)`}
+          >
+            <span className="text-[12px] font-medium text-muted-foreground">Default margin</span>
+            <input
+              type="number"
+              step="0.5"
+              min="1"
+              max="99"
+              value={marginInput}
+              onChange={(e) => onMarginInput(e.target.value)}
+              aria-label="Default margin percent"
+              className="h-8 w-14 rounded-lg border border-border bg-background px-2 text-right text-[13px] outline-none focus:border-primary/50"
+            />
+            <span className="text-[12px] text-muted-foreground">%</span>
             <button
               onClick={onSaveMargin}
               disabled={marginPending}
-              className="hidden h-9 items-center gap-1.5 rounded-md border border-border/60 px-3 text-[11px] font-medium text-muted-foreground transition-all hover:border-border hover:bg-muted/30 hover:text-foreground disabled:opacity-50 xl:inline-flex"
-              title={`Catalogue default margin (currently ${Math.round(defaultMargin * 100)}%)`}
+              className="inline-flex h-8 items-center gap-1 rounded-lg bg-primary px-3 text-[12px] font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
             >
               {marginPending && <Loader2 className="h-3 w-3 animate-spin" />}
               {marginPending ? "Saving…" : "Save"}
             </button>
-          </>
+          </div>
         )}
       </div>
+      <div className="flex items-center gap-2 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        {pill("all", "All products", totalCount)}
+        {categories.map((c) => pill(c, c, categoryCounts?.[c.toLowerCase()] ?? 0))}
+        <span className="ml-auto shrink-0 pl-2 text-xs text-muted-foreground">
+          Showing <span className="num font-semibold text-foreground">{resultCount}</span>
+        </span>
+      </div>
+      {showMore && (
+      <div className="rounded-xl border border-border bg-muted/25 p-3.5">
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+          {field(
+            "Gender",
+            <select value={f.gender} onChange={(e) => set({ gender: e.target.value })} aria-label="Filter by gender" className={selectCls}>
+              <option value="all">All genders</option>
+              {genders.map((g) => (
+                <option key={g.code} value={g.code}>
+                  {g.name}
+                </option>
+              ))}
+            </select>,
+          )}
+          {field(
+            "Colour",
+            <select value={f.colour} onChange={(e) => set({ colour: e.target.value })} aria-label="Filter by colour" className={selectCls}>
+              <option value="all">All colours</option>
+              {colours.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.name}
+                </option>
+              ))}
+            </select>,
+          )}
+          {field(
+            "Size",
+            <select value={f.size} onChange={(e) => set({ size: e.target.value })} aria-label="Filter by size" className={selectCls}>
+              <option value="all">All sizes</option>
+              {sizes.map((s) => (
+                <option key={s.id} value={s.name}>
+                  {s.name}
+                </option>
+              ))}
+            </select>,
+          )}
+          {field(
+            "Status",
+            <select value={f.status} onChange={(e) => set({ status: e.target.value })} aria-label="Filter by status" className={selectCls}>
+              <option value="all">All statuses</option>
+              <option value="active">Active</option>
+              <option value="inactive">Inactive</option>
+            </select>,
+          )}
+          {field(
+            "Sort by",
+            <select value={f.sort} onChange={(e) => set({ sort: e.target.value })} aria-label="Sort" className={selectCls}>
+              <option value="sku">Master SKU (A–Z)</option>
+              <option value="name">Product name (A–Z)</option>
+              <option value="stock">Stock status (neediest first)</option>
+            </select>,
+          )}
+        </div>
+      </div>
+      )}
     </div>
   );
 }
@@ -494,18 +567,15 @@ export function ProductsTable({
   return (
     <>
       <div className="-mx-5 overflow-x-auto table-wrap">
-        <table className="table-premium w-full min-w-[880px] text-sm">
+        <table className="table-premium w-full min-w-[720px] text-sm">
           <thead className="text-[11px] uppercase tracking-wider text-muted-foreground">
             <tr className="border-b border-border bg-muted/40">
-              <th className="w-8 px-2 py-2" aria-label="Expand" />
-              <th className="px-4 py-2 text-left font-medium">Product</th>
-              <th className="px-4 py-2 text-left font-medium">Master SKU</th>
-              <th className="px-4 py-2 text-left font-medium">Category</th>
-              <th className="px-4 py-2 text-left font-medium">Gender</th>
-              <th className="px-4 py-2 text-left font-medium">Variants</th>
-              <th className="px-4 py-2 text-left font-medium">Stock Summary</th>
-              <th className="px-4 py-2 text-left font-medium">Status</th>
-              <th className="px-4 py-2 text-right font-medium">Action</th>
+              <th className="w-8 px-2 py-2.5" aria-label="Expand" />
+              <th className="px-3 py-2.5 text-left font-medium">Product / Master SKU</th>
+              <th className="px-3 py-2.5 text-left font-medium">Category</th>
+              <th className="px-3 py-2.5 text-left font-medium">Variants &amp; stock</th>
+              <th className="px-3 py-2.5 text-left font-medium">Status</th>
+              <th className="px-3 py-2.5 text-right font-medium">Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -533,20 +603,14 @@ export function ProductsTable({
                         )}
                       </button>
                     </td>
-                    <td className="px-4 py-2.5">
+                    <td className="px-3 py-2.5">
                       <div className="flex items-center gap-2.5">
                         <ProductThumb imageUrl={m.image_url} name={m.name} />
                         <div className="min-w-0">
-                          <div className="truncate text-[13px] font-medium text-foreground">
+                          <div className="truncate text-[13px] font-medium text-foreground" title={m.name}>
                             {m.name}
                           </div>
-                          <div className="font-mono text-[11px] text-muted-foreground">
-                            {m.model ?? "—"}
-                          </div>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="px-4 py-2.5">
+                          <div className="mt-0.5">
                       {isEditing ? (
                         <div className="flex items-center gap-1.5">
                           <input
@@ -582,42 +646,47 @@ export function ProductsTable({
                       ) : (
                         <SkuCode code={m.sku} />
                       )}
+                          </div>
+                        </div>
+                      </div>
                     </td>
-                    <td className="px-4 py-2.5 text-[13px] text-muted-foreground">
-                      {m.category ?? "—"}
+                    <td className="px-3 py-2.5">
+                      <div className="text-[13px] text-foreground">{m.category ?? "—"}</div>
+                      <div className="text-[11px] text-muted-foreground">{m.gender ?? "—"}</div>
                     </td>
-                    <td className="px-4 py-2.5 text-[13px] text-muted-foreground">
-                      {m.gender ?? "—"}
-                    </td>
-                    <td className="px-4 py-2.5">
+                    <td className="px-3 py-2.5">
                       <button
                         onClick={() => toggle(expanded, m.id, setExpanded)}
-                        className="text-left text-[13px] text-foreground hover:text-primary"
-                        title={isOpen ? "Collapse" : "Expand hierarchy"}
+                        className="group text-left"
+                        title={isOpen ? "Hide variants" : "Show all variants"}
                       >
-                        <span className="font-medium">{r.sellables.length}</span>{" "}
-                        <span className="text-muted-foreground">
-                          sellable variant{r.sellables.length === 1 ? "" : "s"}
-                        </span>
+                        <div className="text-[13px] text-foreground group-hover:text-primary">
+                          <span className="num font-semibold">{r.sellables.length}</span>{" "}
+                          <span className="text-muted-foreground group-hover:text-primary">
+                            sellable SKU{r.sellables.length === 1 ? "" : "s"}
+                          </span>
+                        </div>
+                        <StockBar ok={r.inStock} low={r.lowStock} out={r.outStock} />
+                        <div className="mt-1 flex flex-nowrap gap-1">
+                          <StockChip n={r.inStock} label="in" tone="ok" />
+                          <StockChip n={r.lowStock} label="low" tone="low" />
+                          <StockChip n={r.outStock} label="out" tone="out" />
+                        </div>
                       </button>
                     </td>
-                    <td className="px-4 py-2.5 text-xs text-muted-foreground">
-                      <span className="font-medium text-foreground">{r.sellables.length}</span>{" "}
-                      variants · <span className="font-medium text-sem-success">{r.inStock}</span>{" "}
-                      in stock ·{" "}
-                      <span className="font-medium text-sem-attention">{r.lowStock}</span> low ·{" "}
-                      <span className="font-medium text-destructive">{r.outStock}</span> out
-                    </td>
-                    <td className="px-4 py-2.5">
+                    <td className="px-3 py-2.5">
                       <ActivePill active={m.status === "active"} />
                     </td>
-                    <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                    <td className="whitespace-nowrap px-3 py-2.5 text-right">
                       <div className="inline-flex items-center gap-1.5">
                         <button
                           onClick={() => onView(m)}
+                          title="View product details"
+                          aria-label="View"
                           className="inline-flex h-8 items-center gap-1 rounded-md bg-primary px-3 text-xs font-semibold text-primary-foreground shadow-sm transition-all hover:-translate-y-px hover:shadow-md"
                         >
-                          <Eye className="h-3.5 w-3.5" /> View
+                          <Eye className="h-3.5 w-3.5" />
+                          <span className="hidden min-[1400px]:inline">View</span>
                         </button>
                         {canWrite && (
                           <RowMenu>
@@ -649,7 +718,7 @@ export function ProductsTable({
                   {isOpen && (
                     <tr key={`${m.id}-tree`} className="border-b border-border/60 bg-muted/20">
                       <td />
-                      <td colSpan={8} className="px-4 py-3">
+                      <td colSpan={5} className="px-4 py-3">
                         <HierarchyTree
                           row={r}
                           openColours={openColours}

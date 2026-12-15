@@ -284,7 +284,10 @@ export function StockAllocationPage() {
         (product as { unit_cost?: number | null; unitCost?: number | null } | undefined)
           ?.unitCost ??
         0;
-      value += summary.totalCompanyStock * unitCost;
+      // Either side can be missing or a string from the API — never show ₹NaN.
+      const qty = Number(summary.totalCompanyStock) || 0;
+      const cost = Number(unitCost) || 0;
+      value += qty * cost;
     }
     return value;
   }, [stockSummaryQ.data, productsQ.data]);
