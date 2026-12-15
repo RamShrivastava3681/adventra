@@ -3,7 +3,6 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
-  AlertTriangle,
   Banknote,
   CheckCircle2,
   Clock3,
@@ -186,23 +185,6 @@ function LegacyDashboard() {
       />
 
       <main className="mx-auto w-full max-w-[1600px] space-y-6 px-4 py-6 md:px-8 md:py-8">
-        <section className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between sm:p-5">
-          <div className="flex items-start gap-3">
-            <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-border bg-muted/40 text-muted-foreground">
-              <AlertTriangle className="h-4 w-4" />
-            </span>
-            <div>
-              <h2 className="font-semibold">Business health unavailable</h2>
-              <p className="mt-1 text-sm text-muted-foreground">
-                The unified Command Centre summary is disabled; no health status is inferred.
-              </p>
-            </div>
-          </div>
-          <Link to="/app/tasks" className="text-sm font-semibold text-primary hover:underline">
-            Open Action Centre
-          </Link>
-        </section>
-
         <section
           aria-label="Primary business metrics"
           className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"

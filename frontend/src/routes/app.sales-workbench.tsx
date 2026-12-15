@@ -40,6 +40,7 @@ type Section =
   | "crm";
 type SalesOrderSummary = {
   id?: string | null;
+  so_number?: string | null;
   order_number?: string | null;
   docNumber?: string | null;
   number?: string | null;
@@ -754,28 +755,30 @@ function SalesWorkbenchPage() {
               <section className="grid gap-5 lg:grid-cols-[1.4fr_1fr]">
                 <Card title="Recent sales orders">
                   <div className="-mx-4 overflow-x-auto">
-                    <table className="table-premium w-full min-w-[640px] text-sm">
+                    <table className="table-premium w-full min-w-[560px] text-sm">
                       <thead className="text-left text-[10px] uppercase tracking-wider text-muted-foreground">
                         <tr className="border-b border-border bg-muted/30">
-                          <th className="px-4 py-3 font-semibold">Order</th>
+                          <th className="px-4 py-3 font-semibold">SO Number</th>
                           <th className="px-4 py-3 font-semibold">Customer</th>
                           <th className="px-4 py-3 text-right font-semibold">Value</th>
                           <th className="px-4 py-3 font-semibold">Status</th>
-                          <th className="px-4 py-3 font-semibold">Due</th>
                           <th className="px-4 py-3 text-right font-semibold">Action</th>
                         </tr>
                       </thead>
                       <tbody>
                         {salesOrders.slice(0, 8).map((order) => {
                           const orderNumber =
-                            order.order_number ?? order.docNumber ?? order.number ?? "—";
+                            order.so_number ??
+                            order.order_number ??
+                            order.docNumber ??
+                            order.number ??
+                            "—";
                           const customerName =
                             order.customer_name ?? order.counterparty ?? "Customer";
                           const orderValue = fmtMoney(
                             order.grand_total ?? order.grandTotal ?? order.amount ?? 0,
                           );
                           const status = String(order.status ?? "open");
-                          const dueDate = order.due_date ? fmtDate(order.due_date) : "—";
                           return (
                             <tr
                               key={String(order.id ?? orderNumber)}
@@ -797,7 +800,6 @@ function SalesWorkbenchPage() {
                                   {humanizeStatus(status)}
                                 </span>
                               </td>
-                              <td className="px-4 py-3 text-muted-foreground">{dueDate}</td>
                               <td className="px-4 py-3 text-right">
                                 <Link
                                   to="/app/sales-orders"
@@ -812,7 +814,7 @@ function SalesWorkbenchPage() {
                         })}
                         {salesOrders.length === 0 && (
                           <tr>
-                            <td colSpan={6} className="px-4 py-8 text-center text-muted-foreground">
+                            <td colSpan={5} className="px-4 py-8 text-center text-muted-foreground">
                               No recent sales orders.
                             </td>
                           </tr>
