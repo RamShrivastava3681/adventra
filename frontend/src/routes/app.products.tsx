@@ -19,7 +19,8 @@ import {
 } from "@/components/catalogue-tables";
 import { exportExcelReport } from "@/lib/reports-export";
 import type { ReportColumn } from "@/lib/reports-registry";
-import { Plus, X, Loader2, Package, RefreshCw, Layers, Copy, Download, TrendingUp } from "lucide-react";
+import { Plus, X, Loader2, Package, RefreshCw, Layers, Copy, Download, TrendingUp, Boxes, PackageCheck, AlertTriangle, PackageX } from "lucide-react";
+import { StatTile } from "@/components/workbench";
 import { toast } from "sonner";
 
 const API_URL = import.meta.env.VITE_API_URL || "/api";
@@ -512,6 +513,31 @@ function ProductsPage() {
   };
   const masterPage = paginate(masterRows);
 
+  // Catalogue-wide summary for the KPI tiles (not affected by filters).
+  const catalogueStats = useMemo(() => {
+    const masters = (productsQ.data ?? []).filter((p) => !p.parent_id);
+    let sellable = 0,
+      ok = 0,
+      low = 0,
+      out = 0;
+    for (const m of masters) {
+      for (const leaf of leavesUnder(m.id)) {
+        sellable++;
+        const st = stockStateOf(stockByProduct.get(leaf.id) ?? 0, leaf.reorder_level);
+        if (st === "ok") ok++;
+        else if (st === "low") low++;
+        else out++;
+      }
+    }
+    const byCategory: Record<string, number> = {};
+    for (const m of masters) {
+      const k = (m.category ?? "").toLowerCase();
+      if (k) byCategory[k] = (byCategory[k] ?? 0) + 1;
+    }
+    return { masters: masters.length, sellable, ok, low, out, byCategory };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [productsQ.data, childrenByParent, stockByProduct]);
+
   // Excel export of the currently filtered view (existing reports infra).
   const doExport = () => {
     const notes: string[] = [];
@@ -580,9 +606,8 @@ function ProductsPage() {
       <PageHeader
         eyebrow="Catalogue"
         title="Products & SKUs"
-        description="Manage products, variants and sellable SKUs."
+        description="Product families with their colour and size variants."
         icon={<Package className="h-5 w-5" />}
-        breadcrumbs={[{ label: "Dashboard", href: "/app/dashboard" }, { label: "Catalog" }]}
         actions={
           <div className="flex gap-2">
             <button
@@ -590,7 +615,7 @@ function ProductsPage() {
               title="Open demand forecasting for the catalogue"
               className="inline-flex items-center gap-2 rounded-[10px] border border-border bg-card px-4 py-2 text-sm font-medium text-muted-foreground shadow-sm transition-all hover:-translate-y-px hover:text-foreground hover:shadow-md"
             >
-              <TrendingUp className="h-4 w-4" /> View Forecasting
+              <TrendingUp className="h-4 w-4" /> Forecast
             </button>
             <button
               onClick={doExport}
@@ -606,7 +631,7 @@ function ProductsPage() {
                 }}
                 className="inline-flex items-center gap-2 rounded-[10px] bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground shadow-sm transition-all hover:-translate-y-px hover:shadow-md"
               >
-                <Plus className="h-4 w-4" /> Create Master SKU
+                <Plus className="h-4 w-4" /> New Master SKU
               </button>
             ) : (
               <span className="text-xs uppercase tracking-widest text-muted-foreground">
@@ -618,6 +643,45 @@ function ProductsPage() {
       />
 
       <div className="mx-auto w-full max-w-[1440px] space-y-6 px-4 py-6 md:px-8 md:py-8">
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
+          <StatTile
+            label="Master SKUs"
+            value={productsQ.isLoading ? "—" : catalogueStats.masters}
+            hint="Product families"
+            icon={<Package className="h-4 w-4" />}
+          />
+          <StatTile
+            label="Sellable SKUs"
+            value={productsQ.isLoading ? "—" : catalogueStats.sellable}
+            hint="Colour + size variants"
+            icon={<Boxes className="h-4 w-4" />}
+          />
+          <StatTile
+            label="In stock"
+            value={productsQ.isLoading ? "—" : catalogueStats.ok}
+            hint="Above reorder level"
+            tone="green"
+            icon={<PackageCheck className="h-4 w-4" />}
+          />
+          <StatTile
+            label="Low stock"
+            value={productsQ.isLoading ? "—" : catalogueStats.low}
+            hint="At or below reorder level"
+            tone="amber"
+            icon={<AlertTriangle className="h-4 w-4" />}
+            active={sort === "stock"}
+            onClick={() => setSort(sort === "stock" ? "sku" : "stock")}
+          />
+          <StatTile
+            label="Out of stock"
+            value={productsQ.isLoading ? "—" : catalogueStats.out}
+            hint={sort === "stock" ? "Sorted: neediest first" : "Click to sort by stock"}
+            tone="red"
+            icon={<PackageX className="h-4 w-4" />}
+            active={sort === "stock"}
+            onClick={() => setSort(sort === "stock" ? "sku" : "stock")}
+          />
+        </div>
         <Card>
           <div className="space-y-4">
             <CatalogueToolbar
@@ -646,6 +710,8 @@ function ProductsPage() {
                 .filter((x: SkuMaster) => x.active)
                 .map((x: SkuMaster) => ({ id: x.id, name: x.name }))}
               resultCount={masterRows.length}
+              totalCount={catalogueStats.masters}
+              categoryCounts={catalogueStats.byCategory}
               onClear={clearFilters}
               filtersActive={filtersActive}
               canWrite={canWrite}

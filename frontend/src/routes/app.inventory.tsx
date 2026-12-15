@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import api from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
 import { PageHeader, Card, fmtMoney, fmtDate } from "@/components/ledger-ui";
+import { StatTile } from "@/components/workbench";
 import {
   Dialog,
   DialogWithStickyFooter,
@@ -482,36 +483,20 @@ export function InventoryPage({
   const { confirmMut, actMut, bulkCreateMut } = useMovementMutations(qc);
 
   // ── KPI calculation ────────────────────────────────────────────────────
-  const kpiCards = useMemo(() => [
-    <KpiCard
-      title="Total Products"
-      value={totalProducts}
-      subtitle="Unique master products"
-      Icon={Package}
-      className="col-span-1"
-    />,
-    <KpiCard
-      title="Total Variants"
-      value={totalVariants}
-      subtitle="Colour-size combinations"
-      Icon={Boxes}
-      className="col-span-1"
-    />,
-    <KpiCard
-      title="Total Stock Units"
-      value={totalStockUnits.toLocaleString()}
-      subtitle="Sum of all confirmed available stock"
-      Icon={ArrowRightLeft}
-      className="col-span-1"
-    />,
-    <KpiCard
-      title="Low / Out of Stock"
-      value={lowOutStockCount}
-      subtitle="Variants requiring replenishment"
-      Icon={AlertTriangle}
-      className="col-span-1"
-    />,
-  ], [totalProducts, totalVariants, totalStockUnits, lowOutStockCount]);
+  // Every sellable leaf (colour/size row, or a flat product) is one variant.
+  const leafStats = useMemo(() => {
+    let variants = 0,
+      lowOut = 0;
+    for (const p of productHierarchy)
+      for (const c of p.colours)
+        for (const s of c.sizes) {
+          variants++;
+          if ((s.stock ?? 0) <= 5) lowOut++;
+        }
+    return { variants, lowOut };
+  }, [productHierarchy]);
+  void totalVariants;
+  void lowOutStockCount;
 
   // ── Filtered hierarchy ───────────────────────────────────────────────────
   const filteredHierarchy = useMemo(() => {
@@ -529,90 +514,88 @@ export function InventoryPage({
   // ── Inventory Views state ──────────────────────────────────────────────
   const [viewMode, setViewMode] = useState<"overview" | "detailed">(initialViewMode);
 
-  // ── Render Overview Table ───────────────────────────────────────────────
+  // ── Movement / import modal state ──────────────────────────────────────
+  const [openMovement, setOpenMovement] = useState(false);
+  const [presetProductId, setPresetProductId] = useState<string | undefined>(undefined);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  void confirmMut;
+  void actMut;
+  void bulkCreateMut;
+
+  function openNewMovement(productId?: string) {
+    setPresetProductId(productId);
+    setOpenMovement(true);
+  }
+
+  const stockClass = (n: number) =>
+    n <= 0 ? "text-destructive" : n <= 5 ? "text-sem-attention" : "text-foreground";
+
+  // ── Overview: one row per product family ────────────────────────────────
   function renderOverviewTable() {
     const rows = filteredHierarchy;
-
     if (rows.length === 0) {
       return (
-        <div className="py-8 text-center text-sm text-muted-foreground">
-          No products match your filters.
+        <div className="py-12 text-center text-sm text-muted-foreground">
+          No products match your search.
         </div>
       );
     }
-
     return (
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[960px] text-sm caption-bottom">
-          <caption className="py-3 text-[10px] uppercase tracking-wider text-muted-foreground">
-            Inventory Overview
-          </caption>
-          <thead className="text-[10px] uppercase tracking-wider text-muted-foreground">
+      <div className="-mx-5 overflow-x-auto">
+        <table className="table-premium w-full min-w-[760px] text-sm">
+          <thead className="text-[11px] uppercase tracking-wider text-muted-foreground">
             <tr className="border-b border-border bg-muted/40">
-              <th className="w-24 px-3 py-2 text-left font-medium">Product</th>
-              <th className="w-32 px-3 py-2 text-left font-medium">Master SKU</th>
-              <th className="w-24 px-3 py-2 text-left font-medium">Total Stock</th>
-              <th className="w-20 px-3 py-2 text-left font-medium">Variants</th>
-              <th className="w-24 px-3 py-2 text-left font-medium">Expand</th>
+              <th className="px-4 py-2.5 text-left font-medium">Product</th>
+              <th className="px-4 py-2.5 text-left font-medium">Master SKU</th>
+              <th className="px-4 py-2.5 text-left font-medium">Category</th>
+              <th className="px-4 py-2.5 text-right font-medium">Variants</th>
+              <th className="px-4 py-2.5 text-right font-medium">Total stock</th>
+              <th className="px-4 py-2.5 text-right font-medium" />
             </tr>
           </thead>
           <tbody>
-            {rows.map((product) => (
-              <tr
-                key={product.id}
-                className="border-b border-border/60 hover:bg-muted/30"
-              >
-                <td className="px-3 py-2">
-                  <div className="flex items-center gap-3">
-                    {product.image_url ? (
-                      <ProductThumb
-                        imageUrl={product.image_url}
-                        name={product.name}
-                        size="sm"
-                        rounded="md"
-                      />
-                    ) : (
-                      <div className="w-8 h-8 rounded-md bg-muted/30 flex items-center justify-center text-[10px] text-muted-foreground">
-                        —
+            {rows.map((product) => {
+              const total = product.colours.reduce((sum: number, c: any) => sum + c.colourStock, 0);
+              return (
+                <tr key={product.id} className="border-b border-border/60 hover:bg-muted/30">
+                  <td className="px-4 py-2.5">
+                    <div className="flex items-center gap-2.5">
+                      <ProductThumb imageUrl={product.image_url} name={product.name} size="sm" rounded="md" />
+                      <div className="min-w-0">
+                        <div className="truncate text-[13px] font-medium text-foreground">{product.name}</div>
+                        <div className="text-[11px] text-muted-foreground">{product.model ?? "—"}</div>
                       </div>
-                    )}
-                    <div>
-                      <div className="truncate text-[13px] font-medium text-foreground">{product.name}</div>
-                      <div className="text-[10px] text-muted-foreground">{product.model ?? "—"}</div>
                     </div>
-                  </div>
-                </td>
-                <td className="px-3 py-2 font-mono text-[10px] text-muted-foreground">{product.sku ?? "—"}</td>
-                <td className="px-3 py-2 text-right font-medium text-primary">
-                  {(product.totalVariants > 0
-                    ? product.colours.reduce((sum: number, c: any) => sum + c.colourStock, 0)
-                    : 0
-                  ).toLocaleString()}
-                </td>
-                <td className="px-3 py-2 text-[10px] font-medium text-muted-foreground">
-                  {product.totalVariants}
-                </td>
-                <td className="px-3 py-2">
-                  <button
-                    onClick={() => setViewMode("detailed")}
-                    className="text-[10px] underline text-primary hover:text-primary cursor-pointer"
-                  >
-                    View details
-                  </button>
-                </td>
-              </tr>
-            ))}
+                  </td>
+                  <td className="px-4 py-2.5 font-mono text-xs text-foreground">{product.sku ?? "—"}</td>
+                  <td className="px-4 py-2.5 text-[13px] text-muted-foreground">{product.category ?? "—"}</td>
+                  <td className="num px-4 py-2.5 text-right text-[13px]">{product.totalVariants}</td>
+                  <td className={`num px-4 py-2.5 text-right text-[13px] font-semibold ${stockClass(total)}`}>
+                    {total.toLocaleString()}
+                  </td>
+                  <td className="px-4 py-2.5 text-right">
+                    <button
+                      onClick={() => {
+                        setSearch(product.sku ?? product.name);
+                        setViewMode("detailed");
+                      }}
+                      className="text-xs font-medium text-primary hover:underline"
+                    >
+                      See variants
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
     );
   }
 
-  // ── Render Detailed Variant Table ───────────────────────────────────────
+  // ── Detailed: one row per sellable variant ──────────────────────────────
   function renderDetailedTable() {
-    // Flatten all colour-size combinations
     const flatVariants: any[] = [];
-
     filteredHierarchy.forEach((product) => {
       product.colours.forEach((colour: any) => {
         colour.sizes.forEach((size: any) => {
@@ -621,99 +604,77 @@ export function InventoryPage({
             productId: product.id,
             productSku: product.sku,
             productName: product.name,
-            colourName: colour.color || "—",
-            colourStock: colour.colourStock,
-            sku: size.sku ?? `${product.sku}-${colour.color ?? "—"}-${size.size ?? "—"}`,
+            image_url: product.image_url,
+            colourName: colour.color || size.color || "",
+            sku: size.sku || `${product.sku}-${colour.color ?? "—"}-${size.size ?? "—"}`,
           });
         });
       });
     });
-
-    // Sort variants by name
-    flatVariants.sort((a: any, b: any) => {
-      const aName = (a.productName + " " + (a.colourName || "") + " " + (a.size || "")).toLowerCase();
-      const bName = (b.productName + " " + (b.colourName || "") + " " + (b.size || "")).toLowerCase();
-      if (aName < bName) return -1;
-      if (aName > bName) return 1;
-      return 0;
-    });
-
+    flatVariants.sort((a: any, b: any) =>
+      `${a.productName} ${a.colourName} ${a.size}`.toLowerCase().localeCompare(`${b.productName} ${b.colourName} ${b.size}`.toLowerCase()),
+    );
     if (flatVariants.length === 0) {
       return (
-        <div className="py-8 text-center text-sm text-muted-foreground">
-          No variants match your filters.
+        <div className="py-12 text-center text-sm text-muted-foreground">
+          No variants match your search.
         </div>
       );
     }
-
     return (
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[1020px] text-sm caption-bottom">
-          <caption className="py-3 text-[10px] uppercase tracking-wider text-muted-foreground">
-            Detailed Variant View
-          </caption>
-          <thead className="text-[10px] uppercase tracking-wider text-muted-foreground">
+      <div className="-mx-5 overflow-x-auto">
+        <table className="table-premium w-full min-w-[860px] text-sm">
+          <thead className="text-[11px] uppercase tracking-wider text-muted-foreground">
             <tr className="border-b border-border bg-muted/40">
-              <th className="w-24 px-3 py-2 text-left font-medium">Product</th>
-              <th className="w-32 px-3 py-2 text-left font-medium">Master SKU</th>
-              <th className="w-16 px-3 py-2 text-left font-medium">Colour</th>
-              <th className="w-16 px-3 py-2 text-left font-medium">Size</th>
-              <th className="w-16 px-3 py-2 text-right font-medium">Quantity</th>
-              <th className="w-16 px-3 py-2 text-left font-medium">Status</th>
-              <th className="w-24 px-3 py-2 text-left font-medium">Actions</th>
+              <th className="px-4 py-2.5 text-left font-medium">Product</th>
+              <th className="px-4 py-2.5 text-left font-medium">Sellable SKU</th>
+              <th className="px-4 py-2.5 text-left font-medium">Colour</th>
+              <th className="px-4 py-2.5 text-left font-medium">Size</th>
+              <th className="px-4 py-2.5 text-right font-medium">In stock</th>
+              <th className="px-4 py-2.5 text-left font-medium">Status</th>
+              {canWrite && <th className="px-4 py-2.5 text-right font-medium">Actions</th>}
             </tr>
           </thead>
           <tbody>
             {flatVariants.map((variant) => (
-              <tr
-                key={variant.id}
-                className="border-b border-border/60 hover:bg-muted/30"
-              >
-                <td className="px-3 py-2">
-                  <ProductThumb
-                    imageUrl={variant.image_url ?? undefined}
-                    name={variant.productName}
-                    size="sm"
-                    rounded="md"
-                  />
-                  <div className="ml-2 truncate text-[11px] text-muted-foreground">
-                    {variant.productSku}
+              <tr key={`${variant.productId}-${variant.id}`} className="border-b border-border/60 hover:bg-muted/30">
+                <td className="px-4 py-2.5">
+                  <div className="flex items-center gap-2.5">
+                    <ProductThumb imageUrl={variant.image_url ?? undefined} name={variant.productName} size="sm" rounded="md" />
+                    <div className="min-w-0">
+                      <div className="truncate text-[13px] font-medium text-foreground">{variant.productName}</div>
+                      <div className="font-mono text-[11px] text-muted-foreground">{variant.productSku}</div>
+                    </div>
                   </div>
                 </td>
-                <td className="px-3 py-2 font-mono text-[10px] text-muted-foreground">
-                  {variant.productSku}
+                <td className="px-4 py-2.5 font-mono text-xs text-foreground">{variant.sku}</td>
+                <td className="px-4 py-2.5">
+                  {variant.colourName ? (
+                    <span className="inline-flex items-center rounded-full border border-border bg-muted/50 px-2 py-0.5 text-[11px] font-medium text-foreground">
+                      {variant.colourName}
+                    </span>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">—</span>
+                  )}
                 </td>
-                <td className="px-3 py-2">
-                  <span
-                    className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-medium ${variant.colourName === "Black" ? "bg-black/20 text-black" : variant.colourName === "White" ? "bg-white/10 text-white" : "bg-gray-200 text-gray-700"}`}
-                  >
-                    {variant.colourName}
-                  </span>
+                <td className="px-4 py-2.5 text-[13px] text-foreground">{variant.size || "—"}</td>
+                <td className={`num px-4 py-2.5 text-right text-[13px] font-semibold ${stockClass(variant.stock ?? 0)}`}>
+                  {(variant.stock ?? 0).toLocaleString()}
                 </td>
-                <td className="px-3 py-2 text-right font-mono text-[10px]">
-                  {variant.size ?? "—"}
-                </td>
-                <td className="px-3 py-2 text-right font-medium text-[10px]">
-                  <span
-                    className={variant.stock <= 0 ? "text-destructive" : variant.stock <= 5 ? "text-sem-attention" : "text-sem-success"}
-                  >
-                    {(variant.stock ?? 0).toLocaleString()}
-                  </span>
-                </td>
-                <td className="px-3 py-2">
+                <td className="px-4 py-2.5">
                   <StockStatePill state={variant.stock <= 0 ? "out" : variant.stock <= 5 ? "low" : "in"} />
                 </td>
-                <td className="px-3 py-2 text-right">
-                  {canWrite ? (
+                {canWrite && (
+                  <td className="px-4 py-2.5 text-right">
                     <button
-                      onClick={() => toast.info("Edit movement for variant")}
-                      className="rounded-md px-2 py-1 text-[9px] text-muted-foreground hover:bg-muted"
-                      title="Adjust"
+                      onClick={() => openNewMovement(variant.id)}
+                      className="inline-flex h-8 items-center gap-1 rounded-md border border-border px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:text-primary"
+                      title="Record a stock movement for this variant"
                     >
-                      <Pencil className="h-3 w-3" />
+                      <Pencil className="h-3.5 w-3.5" /> Adjust
                     </button>
-                  ) : null}
-                </td>
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>
@@ -722,127 +683,90 @@ export function InventoryPage({
     );
   }
 
-  // ── Render KPI Section ──────────────────────────────────────────────────
+  // ── KPI tiles ───────────────────────────────────────────────────────────
   function renderKpiSection() {
     return (
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        {kpiCards}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatTile label="Products" value={totalProducts} hint="Master products" icon={<Package className="h-4 w-4" />} />
+        <StatTile label="Variants" value={leafStats.variants} hint="Sellable colour / size SKUs" icon={<Boxes className="h-4 w-4" />} />
+        <StatTile
+          label="Units in stock"
+          value={totalStockUnits.toLocaleString()}
+          hint="Confirmed, available"
+          tone="blue"
+          icon={<ArrowRightLeft className="h-4 w-4" />}
+        />
+        <StatTile
+          label="Low / out of stock"
+          value={leafStats.lowOut}
+          hint="Variants with 5 or fewer units"
+          tone={leafStats.lowOut > 0 ? "amber" : "neutral"}
+          icon={<AlertTriangle className="h-4 w-4" />}
+        />
       </div>
     );
   }
 
-  // ── Render Filter Toolbar ───────────────────────────────────────────────
+  // ── Search + view toggle (inside the table card) ────────────────────────
   function renderFilterToolbar() {
+    const views: Array<{ id: "overview" | "detailed"; label: string; Icon: typeof List }> = [
+      { id: "overview", label: "By product", Icon: LayoutGrid },
+      { id: "detailed", label: "By variant", Icon: List },
+    ];
     return (
-      <Card className="p-4 mb-4">
-        <div className="flex items-center gap-3">
-          <label className="text-xs uppercase tracking-wider text-muted-foreground flex-shrink-0">
-            Search products…
-          </label>
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <div className="relative min-w-[240px] flex-1">
+          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="input input-bordered w-full max-w-md"
-            placeholder="Search by product name, SKU, colour, size…"
+            aria-label="Search inventory"
+            placeholder="Search by product name, SKU, colour or size…"
+            className="h-10 w-full rounded-lg border border-border bg-card pl-9 pr-3 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/15"
           />
+        </div>
+        {search && (
           <button
             onClick={resetFilters}
-            className="rounded-md border border-border px-3 py-1.5 text-[10px] uppercase tracking-wider text-muted-foreground hover:bg-muted/40 transition"
+            className="inline-flex h-9 items-center gap-1 rounded-lg border border-border px-3 text-xs font-medium text-muted-foreground hover:border-primary/40 hover:text-primary"
           >
-            Reset
+            <X className="h-3.5 w-3.5" /> Clear
           </button>
-          <button
-            onClick={() => setViewMode((m) => (m === "overview" ? "detailed" : "overview"))}
-            className="rounded-md border border-primary px-3 py-1.5 text-[10px] uppercase tracking-wider text-primary-foreground hover:bg-primary/10 transition"
-          >
-            {viewMode === "overview" ? "Detailed view" : "Overview"}
-          </button>
-        </div>
-      </Card>
-    );
-  }
-
-  // ── Render Movement Forms ───────────────────────────────────────────────
-  const [openMovement, setOpenMovement] = useState(false);
-  const [editingMovement, setEditingMovement] = useState<Movement | null>(null);
-  const [bulkOpen, setBulkOpen] = useState(false);
-  const [adjusting, setAdjusting] = useState<{ productId: string; reason: string } | null>(null);
-
-  function openNewMovement() {
-    setOpenMovement(true);
-  }
-
-  function openEditMovement(movement: Movement) {
-    setEditingMovement(movement);
-    setOpenMovement(true);
-  }
-
-  function deleteMovement(id: string) {
-    actMut.mutate({ kind: "delete", id });
-  }
-
-  function confirmMovement(id: string) {
-    confirmMut.mutate(id);
-  }
-
-  // ── Render Movement Section ─────────────────────────────────────────────
-  function renderMovementSection() {
-    return (
-      <Card className="p-4">
-        <div className="flex items-center justify-between gap-3">
-          <h3 className="font-display text-sm font-medium">Inventory Movements</h3>
-          <div className="flex items-center gap-2">
+        )}
+        <div className="ml-auto inline-flex rounded-lg border border-border bg-muted/40 p-0.5" role="tablist" aria-label="Inventory view">
+          {views.map(({ id, label, Icon }) => (
             <button
-              onClick={openNewMovement}
-              className="inline-flex items-center gap-1 rounded-md border border-primary px-3 py-1.5 text-[10px] font-medium text-primary-foreground hover:bg-primary/90 transition"
+              key={id}
+              role="tab"
+              aria-selected={viewMode === id}
+              onClick={() => setViewMode(id)}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                viewMode === id ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+              }`}
             >
-              <Plus className="h-3.5 w-3.5" /> New movement
+              <Icon className="h-3.5 w-3.5" /> {label}
             </button>
-            {editingMovement && (
-              <button
-                onClick={() => openEditMovement(editingMovement)}
-                className="inline-flex items-center gap-1 rounded-md border border-border px-3 py-1.5 text-[10px] text-muted-foreground hover:bg-muted/40 transition"
-              >
-                <Pencil className="h-3.5 w-3.5" /> Edit
-              </button>
-            )}
-          </div>
+          ))}
         </div>
-        {openMovement && (
-          <MovementModal
-            userId={user!.id}
-            products={productsQ.data ?? []}
-            stockByProduct={stockByProduct}
-            onClose={() => setOpenMovement(false)}
-          />
-        )}
-        {editingMovement && (
-          <MovementModal
-            userId={user!.id}
-            movement={editingMovement}
-            products={productsQ.data ?? []}
-            stockByProduct={stockByProduct}
-            onClose={() => setOpenMovement(false)}
-          />
-        )}
-      </Card>
+      </div>
     );
   }
 
-  // ── Render Bulk Import Section ──────────────────────────────────────────
-  function renderBulkImportSection() {
+  function renderModals() {
     return (
-      <Card className="p-4">
-        <h3 className="font-display text-sm font-medium mb-3">Bulk Import</h3>
-        {bulkOpen && <BulkImportModal userId={user!.id} onClose={() => setBulkOpen(false)} />}
-        <button
-          onClick={() => setBulkOpen(true)}
-          className="inline-flex items-center gap-1 rounded-md border border-primary px-3 py-1.5 text-[10px] font-medium text-primary-foreground hover:bg-primary/90 transition"
-        >
-          <FileSpreadsheet className="h-3.5 w-3.5" /> Bulk import
-        </button>
-      </Card>
+      <>
+        {openMovement && user && (
+          <MovementModal
+            userId={user.id}
+            presetProductId={presetProductId}
+            products={productsQ.data ?? []}
+            stockByProduct={stockByProduct}
+            onClose={() => setOpenMovement(false)}
+          />
+        )}
+        {bulkOpen && user && <BulkImportModal userId={user.id} onClose={() => setBulkOpen(false)} />}
+      </>
     );
   }
 
@@ -858,7 +782,7 @@ export function InventoryPage({
           canWrite ? (
             <div className="flex items-center gap-2">
               <button
-                onClick={openNewMovement}
+                onClick={() => openNewMovement()}
                 className="inline-flex items-center gap-2 rounded-[10px] bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground shadow-sm transition-all hover:-translate-y-px hover:shadow-md"
               >
                 <Plus className="h-4 w-4" /> New movement
@@ -884,10 +808,17 @@ export function InventoryPage({
     return (
       <div className="mx-auto w-full max-w-[1440px] space-y-6 px-4 py-6 md:px-8 md:py-8">
         {renderKpiSection()}
-        {renderFilterToolbar()}
-        {renderMovementSection()}
-        {renderBulkImportSection()}
-        {viewMode === "overview" ? renderOverviewTable() : renderDetailedTable()}
+        <Card>
+          {renderFilterToolbar()}
+          {productsQ.isLoading || movementsQ.isLoading ? (
+            <TableSkeleton rows={6} cols={6} />
+          ) : viewMode === "overview" ? (
+            renderOverviewTable()
+          ) : (
+            renderDetailedTable()
+          )}
+        </Card>
+        {renderModals()}
       </div>
     );
   }
@@ -902,12 +833,15 @@ export function InventoryPage({
 function MovementModal({
   userId,
   movement,
+  presetProductId,
   products,
   stockByProduct,
   onClose,
 }: {
   userId: string;
   movement?: Movement;
+  /** Open the form with this sellable variant already picked. */
+  presetProductId?: string;
   products: any[];
   stockByProduct: Map<string, number>;
   onClose: () => void;
@@ -1022,6 +956,20 @@ function MovementModal({
       setDraftSize(clean(p.size) || "");
     }
   }, [movement, byId]);
+
+  // Pre-select a variant (Adjust button): walk up to its master product and
+  // fill colour / size so the picker resolves to exactly that variant.
+  useEffect(() => {
+    if (!presetProductId || movement) return;
+    const leaf = byId.get(presetProductId);
+    if (!leaf) return;
+    let master = leaf;
+    while (master?.parent_id && byId.get(master.parent_id)) master = byId.get(master.parent_id);
+    setDraftCategory(clean(master.category) || "");
+    setDraftProductId(master.id);
+    setDraftColor(clean(leaf.color) || "");
+    setDraftSize(clean(leaf.size) || "");
+  }, [presetProductId, movement, byId]);
 
   const handleProductChange = (productId: string) => {
     setDraftProductId(productId);
