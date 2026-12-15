@@ -1,44 +1,48 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { useNavigate, Link } from "@tanstack/react-router";
+import { useMemo, useState } from "react";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
   AlertTriangle,
   ArrowRight,
   Banknote,
-  Boxes,
   CheckCircle2,
-  ClipboardCheck,
   Clock3,
   FileCheck2,
   Package,
   RefreshCw,
-  Settings2,
   ShoppingBag,
-  Store,
+  Truck,
 } from "lucide-react";
-import { PageHeader, Card, EmptyState, fmtDate, fmtMoney } from "@/components/ledger-ui";
+import { PageHeader, fmtDate, fmtMoney } from "@/components/ledger-ui";
 import { useCommandSummary } from "@/hooks/useCommandSummary";
 import { useAuth } from "@/lib/auth-context";
+import api from "@/lib/api-client";
 import { taskTarget } from "@/lib/workflow-target";
 
 type Priority = "Critical" | "High" | "Medium" | "Normal";
 type Area = "Sales" | "Procurement" | "Warehouse" | "Finance" | "Tally" | "Marketplace";
+type ActionGroup = "Critical" | "Due today" | "Upcoming";
 
 type CommandSummary = {
   asOf: string;
   visibleAreas: Area[];
   health: { status: "Healthy" | "Attention" | "Critical"; reasons: string[] };
-  lastRefresh: Record<string, string | null>;
   kpis: {
-    receivables: { total: number; overdueCount: number; overdueTotal: number };
-    payables: { total: number; overdueCount: number; overdueTotal: number };
+    availableCash: { value: number; partial: boolean };
+    receivables: { total: number; overdueCount: number; overdueTotal: number; partial: boolean };
+    payables: {
+      total: number;
+      dueCount: number;
+      dueTotal: number;
+      overdueCount: number;
+      overdueTotal: number;
+      partial: boolean;
+    };
     salesPending: { count: number; value: number };
     purchasePending: { count: number };
-    inventory: { outOfStock: number; lowStock: number; skuCount: number };
-    tally: { awaitingExport: number; needsReview: number; failed: number };
-    irn: { pending: number };
-    ewayBill: { pending: number };
-    marketplace: { openExceptions: number; critical: number };
+    dispatchPending: { count: number };
+    tallyIrnPending: { count: number };
   };
   actions: Array<{
     id: string;
@@ -57,143 +61,57 @@ type CommandSummary = {
     linkedDocs: Array<{ type: string; id: string; number: string | null }>;
   }>;
   actionCounts: Record<Area, number>;
+  actionsPartial: boolean;
 };
 
-type KpiDefinition = {
-  key: string;
-  title: string;
-  description: string;
-  icon: ReactNode;
-  read: (summary: CommandSummary) => { value: string; detail: string; attention?: boolean };
+type CashForecast = {
+  periods?: Array<{
+    expectedInflows?: number;
+    expectedOutflows?: number;
+  }>;
 };
 
-const KPI_CATALOG: KpiDefinition[] = [
-  {
-    key: "sales",
-    title: "Sales orders",
-    description: "Sales order value awaiting the next workflow step",
-    icon: <ShoppingBag className="h-4 w-4" />,
-    read: (summary) => ({
-      value: fmtMoney(summary.kpis.salesPending.value),
-      detail: `${summary.kpis.salesPending.count} awaiting action`,
-    }),
-  },
-  {
-    key: "receivables",
-    title: "Receivables",
-    description: "Open customer invoices and overdue count",
-    icon: <Banknote className="h-4 w-4" />,
-    read: (summary) => ({
-      value: fmtMoney(summary.kpis.receivables.total),
-      detail: `${summary.kpis.receivables.overdueCount} overdue · ${fmtMoney(summary.kpis.receivables.overdueTotal)}`,
-      attention: summary.kpis.receivables.overdueCount > 0,
-    }),
-  },
-  {
-    key: "payables",
-    title: "Payables",
-    description: "Open supplier invoices and overdue count",
-    icon: <FileCheck2 className="h-4 w-4" />,
-    read: (summary) => ({
-      value: fmtMoney(summary.kpis.payables.total),
-      detail: `${summary.kpis.payables.overdueCount} overdue · ${fmtMoney(summary.kpis.payables.overdueTotal)}`,
-      attention: summary.kpis.payables.overdueCount > 0,
-    }),
-  },
-  {
-    key: "purchase-orders",
-    title: "Purchase orders",
-    description: "Purchase orders currently awaiting action",
-    icon: <Package className="h-4 w-4" />,
-    read: (summary) => ({
-      value: String(summary.kpis.purchasePending.count),
-      detail: "Awaiting action",
-    }),
-  },
-  {
-    key: "inventory",
-    title: "Stock alerts",
-    description: "Live out-of-stock and low-stock products",
-    icon: <Boxes className="h-4 w-4" />,
-    read: (summary) => ({
-      value: String(summary.kpis.inventory.outOfStock + summary.kpis.inventory.lowStock),
-      detail: `${summary.kpis.inventory.outOfStock} out of stock · ${summary.kpis.inventory.lowStock} low`,
-      attention: summary.kpis.inventory.outOfStock + summary.kpis.inventory.lowStock > 0,
-    }),
-  },
-  {
-    key: "tally",
-    title: "Tally queue",
-    description: "Exports awaiting review, export, or retry",
-    icon: <ClipboardCheck className="h-4 w-4" />,
-    read: (summary) => ({
-      value: String(
-        summary.kpis.tally.awaitingExport +
-          summary.kpis.tally.needsReview +
-          summary.kpis.tally.failed,
-      ),
-      detail: `${summary.kpis.tally.failed} failed · ${summary.kpis.tally.needsReview} need review`,
-      attention: summary.kpis.tally.failed > 0 || summary.kpis.tally.needsReview > 0,
-    }),
-  },
-  {
-    key: "compliance",
-    title: "Tax compliance",
-    description: "Invoices still needing IRN or e-way bill details",
-    icon: <FileCheck2 className="h-4 w-4" />,
-    read: (summary) => ({
-      value: String(summary.kpis.irn.pending + summary.kpis.ewayBill.pending),
-      detail: `${summary.kpis.irn.pending} IRN · ${summary.kpis.ewayBill.pending} e-way bill`,
-      attention: summary.kpis.irn.pending + summary.kpis.ewayBill.pending > 0,
-    }),
-  },
-  {
-    key: "marketplace",
-    title: "Marketplace exceptions",
-    description: "Open marketplace issues and critical exceptions",
-    icon: <Store className="h-4 w-4" />,
-    read: (summary) => ({
-      value: String(summary.kpis.marketplace.openExceptions),
-      detail: `${summary.kpis.marketplace.critical} critical`,
-      attention: summary.kpis.marketplace.critical > 0,
-    }),
-  },
-  {
-    key: "actions",
-    title: "Open actions",
-    description: "Workflow actions across your visible areas",
-    icon: <Activity className="h-4 w-4" />,
-    read: (summary) => ({
-      value: String(Object.values(summary.actionCounts).reduce((total, count) => total + count, 0)),
-      detail: "Across visible work queues",
-    }),
-  },
-];
+type ActivityTask = {
+  id?: string;
+  workflow_type?: string | null;
+  workflowType?: string | null;
+  doc_type?: string | null;
+  docType?: string | null;
+  doc_id?: string | null;
+  docId?: string | null;
+  doc_number?: string | null;
+  docNumber?: string | null;
+  counterparty?: string | null;
+  owner_role?: string | null;
+  ownerRole?: string | null;
+  stage?: string | null;
+  latest_update?: string | null;
+  latestUpdate?: string | null;
+  required_action?: string | null;
+  requiredAction?: string | null;
+  completed_at?: string | null;
+  completedAt?: string | null;
+  completed_by?: string | null;
+  completedBy?: string | null;
+  updated_at?: string | null;
+  updatedAt?: string | null;
+  linked_docs?: Array<{ type: string; id: string; number: string | null }>;
+  linkedDocs?: Array<{ type: string; id: string; number: string | null }>;
+};
 
-const DEFAULT_KPI_KEYS = ["sales", "inventory", "actions"];
 const AREA_ORDER: Area[] = ["Sales", "Procurement", "Warehouse", "Finance", "Tally", "Marketplace"];
+const GROUP_ORDER: ActionGroup[] = ["Critical", "Due today", "Upcoming"];
 const HEALTH_TONE: Record<CommandSummary["health"]["status"], string> = {
   Healthy: "border-sem-success/25 bg-sem-success/10 text-sem-success",
   Attention: "border-sem-attention/25 bg-sem-attention/10 text-sem-attention",
   Critical: "border-sem-critical/25 bg-sem-critical/10 text-sem-critical",
 };
 
-function readKpiPreferences(storageKey: string): string[] {
-  if (typeof window === "undefined") return DEFAULT_KPI_KEYS;
-  try {
-    const stored = window.localStorage.getItem(storageKey);
-    if (!stored) return DEFAULT_KPI_KEYS;
-    const parsed: unknown = JSON.parse(stored);
-    if (!Array.isArray(parsed)) return DEFAULT_KPI_KEYS;
-    const knownKeys = new Set(KPI_CATALOG.map((kpi) => kpi.key));
-    return [
-      ...new Set(
-        parsed.filter((key): key is string => typeof key === "string" && knownKeys.has(key)),
-      ),
-    ];
-  } catch {
-    return DEFAULT_KPI_KEYS;
-  }
+function localToday(): string {
+  const today = new Date();
+  const month = String(today.getMonth() + 1).padStart(2, "0");
+  const day = String(today.getDate()).padStart(2, "0");
+  return `${today.getFullYear()}-${month}-${day}`;
 }
 
 function formatUpdatedAt(value: string | null | undefined): string {
@@ -209,87 +127,134 @@ function formatUpdatedAt(value: string | null | undefined): string {
       });
 }
 
-function KpiCard({ definition, summary }: { definition: KpiDefinition; summary: CommandSummary }) {
-  const metric = definition.read(summary);
-  return (
-    <article className="rounded-2xl border border-border bg-card p-5 shadow-sm transition hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-primary/15 bg-primary/5 text-primary">
-          {definition.icon}
-        </div>
-        {metric.attention && (
-          <span className="rounded-full border border-sem-attention/25 bg-sem-attention/10 px-2 py-1 text-[10px] font-semibold text-sem-attention">
-            Attention
-          </span>
-        )}
-      </div>
-      <h3 className="mt-4 text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-        {definition.title}
-      </h3>
-      <div className="num mt-2 text-2xl font-semibold tracking-tight text-foreground">
-        {metric.value}
-      </div>
-      <p className="mt-2 border-t border-border/70 pt-2 text-xs text-muted-foreground">
-        {metric.detail}
-      </p>
-    </article>
-  );
+function humanize(value: string | null | undefined): string {
+  return String(value ?? "")
+    .replace(/_/g, " ")
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function actionGroup(action: CommandSummary["actions"][number]): ActionGroup {
+  const due = action.dueDate ? String(action.dueDate).slice(0, 10) : null;
+  if (action.priority === "Critical" || (!!due && due < localToday())) return "Critical";
+  if (due === localToday()) return "Due today";
+  return "Upcoming";
+}
+
+function activityType(task: ActivityTask): string {
+  return String(task.doc_type ?? task.docType ?? task.workflow_type ?? task.workflowType ?? "");
+}
+
+function activityArea(task: ActivityTask): Area {
+  const stage = String(task.stage ?? "").toLowerCase();
+  const action = String(task.required_action ?? task.requiredAction ?? "").toLowerCase();
+  const type = activityType(task);
+  if (/irn|eway|ewb|tally/.test(stage) || /irn|eway|ewb|tally/.test(action)) return "Tally";
+  switch (type) {
+    case "marketplace_order":
+    case "marketplace_return":
+      return /sku_mapping/.test(stage) ? "Marketplace" : "Warehouse";
+    case "marketplace_dispatch":
+      return /manual|exception/.test(stage) ? "Marketplace" : "Warehouse";
+    case "marketplace_invoice":
+    case "marketplace_credit_note":
+      return "Finance";
+    case "marketplace_packing_slip":
+      return /verify/.test(stage) ? "Warehouse" : "Marketplace";
+    case "marketplace_cancellation":
+      return "Marketplace";
+    case "sales_order":
+    case "proforma":
+      return "Sales";
+    case "sales_invoice":
+      return /payment|utr|receiv/.test(`${stage} ${action}`) ? "Finance" : "Sales";
+    case "purchase_order":
+    case "purchase_invoice":
+      return "Procurement";
+    case "grn":
+    case "dispatch":
+      return "Warehouse";
+    case "payment":
+      return "Finance";
+    default:
+      return "Finance";
+  }
+}
+
+function activityTimestamp(task: ActivityTask): string | null {
+  return task.completed_at ?? task.completedAt ?? task.updated_at ?? task.updatedAt ?? null;
 }
 
 export function CommandCentrePage() {
   const { user } = useAuth();
   const navigate = useNavigate();
-  const query = useCommandSummary({ limit: 12 });
-  const summary = query.data as CommandSummary | undefined;
-  const storageKey = `command-centre-kpi-keys:${user?.id ?? "default"}`;
-  const [selectedKeys, setSelectedKeys] = useState<string[]>(() => readKpiPreferences(storageKey));
-  const [draftKeys, setDraftKeys] = useState<string[]>([]);
-  const [editing, setEditing] = useState(false);
-  const [activeArea, setActiveArea] = useState<"All" | Area>("All");
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(selectedKeys));
-    } catch (error) {
-      console.error("Could not save Command Centre KPI preferences", error);
-    }
-  }, [selectedKeys, storageKey]);
+  const summaryQuery = useCommandSummary({ limit: 50 });
+  const summary = summaryQuery.data as CommandSummary | undefined;
+  const [activeGroup, setActiveGroup] = useState<"All" | ActionGroup>("All");
+  const financeVisible = summary?.visibleAreas.includes("Finance") ?? false;
+  const cashForecastQuery = useQuery({
+    queryKey: ["command-centre-cash-forecast-30d"],
+    queryFn: () => api.cashFlow.forecast.get("daily", "with_commitments"),
+    enabled: financeVisible,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    retry: 1,
+  });
+  const activityQuery = useQuery({
+    queryKey: ["workflow-tasks", "done"],
+    queryFn: () => api.workflowTasks.list({ status: "done" }),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    retry: 1,
+  });
 
   const visibleAreas = useMemo(
     () => (summary ? AREA_ORDER.filter((area) => summary.visibleAreas.includes(area)) : []),
     [summary],
   );
-  const visibleActions = useMemo(
+  const topActions = useMemo(
     () =>
-      (summary?.actions ?? []).filter(
-        (action) =>
-          summary?.visibleAreas.includes(action.area) &&
-          (activeArea === "All" || action.area === activeArea),
-      ),
-    [activeArea, summary],
+      (summary?.actions ?? [])
+        .filter((action) => summary?.visibleAreas.includes(action.area))
+        .slice(0, 5),
+    [summary],
   );
+  const queueActions = useMemo(
+    () =>
+      activeGroup === "All"
+        ? topActions
+        : topActions.filter((action) => actionGroup(action) === activeGroup),
+    [activeGroup, topActions],
+  );
+  const activities = useMemo(() => {
+    const tasks = (activityQuery.data ?? []) as ActivityTask[];
+    return tasks
+      .filter((task) => visibleAreas.includes(activityArea(task)))
+      .sort((a, b) =>
+        String(activityTimestamp(b) ?? "").localeCompare(String(activityTimestamp(a) ?? "")),
+      )
+      .slice(0, 5);
+  }, [activityQuery.data, visibleAreas]);
 
-  function startEditing() {
-    setDraftKeys(selectedKeys);
-    setEditing(true);
-  }
+  const forecast = cashForecastQuery.data as CashForecast | undefined;
+  const forecastTotals = forecast?.periods
+    ? forecast.periods.slice(0, 30).reduce(
+        (totals, period) => ({
+          inflows: totals.inflows + Number(period.expectedInflows ?? 0),
+          outflows: totals.outflows + Number(period.expectedOutflows ?? 0),
+        }),
+        { inflows: 0, outflows: 0 },
+      )
+    : null;
 
-  function toggleKpi(key: string) {
-    setDraftKeys((keys) =>
-      keys.includes(key) ? keys.filter((selected) => selected !== key) : [...keys, key],
-    );
-  }
-
-  function openAction(action: CommandSummary["actions"][number]) {
-    const target = taskTarget({
-      docType: action.documentType,
-      docId: action.documentId,
-      stage: action.stage,
-      linkedDocs: action.linkedDocs,
-    });
-
+  function openDocument(
+    docType: string,
+    docId: string,
+    stage: string | null | undefined,
+    linkedDocs: Array<{ type: string; id: string; number: string | null }> | undefined,
+  ) {
+    const target = taskTarget({ docType, docId, stage, linkedDocs });
     if (target.modal === "record_irn_ewb") {
-      void navigate({ to: "/app/invoices", search: { irnFor: target.id ?? action.documentId } });
+      void navigate({ to: "/app/invoices", search: { irnFor: target.id ?? docId } });
       return;
     }
     if (target.modal === "tally_create_confirm") {
@@ -306,7 +271,16 @@ export function CommandCentrePage() {
     void navigate({ to: "/app/tasks" });
   }
 
-  if (query.isLoading && !summary) {
+  function openActivity(task: ActivityTask) {
+    openDocument(
+      activityType(task),
+      String(task.doc_id ?? task.docId ?? ""),
+      task.stage,
+      task.linked_docs ?? task.linkedDocs,
+    );
+  }
+
+  if (summaryQuery.isLoading && !summary) {
     return (
       <div className="flex h-64 items-center justify-center gap-3 text-muted-foreground">
         <RefreshCw className="h-5 w-5 animate-spin" /> Loading Command Centre…
@@ -320,13 +294,15 @@ export function CommandCentrePage() {
         <AlertTriangle className="mx-auto h-8 w-8 text-sem-attention" />
         <h1 className="mt-4 text-lg font-semibold">Command Centre data is unavailable</h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          {query.error instanceof Error ? query.error.message : "Refresh the page to try again."}
+          {summaryQuery.error instanceof Error
+            ? summaryQuery.error.message
+            : "Refresh the page to try again."}
         </p>
         <button
-          onClick={() => void query.refetch()}
+          onClick={() => void summaryQuery.refetch()}
           className="mt-5 inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground"
         >
-          <RefreshCw className={`h-4 w-4 ${query.isFetching ? "animate-spin" : ""}`} />
+          <RefreshCw className={`h-4 w-4 ${summaryQuery.isFetching ? "animate-spin" : ""}`} />
           Retry
         </button>
       </div>
@@ -334,45 +310,58 @@ export function CommandCentrePage() {
   }
 
   const userName = user?.contactName || user?.email?.split("@")[0] || "there";
-  const healthDescription =
-    summary.health.reasons.slice(0, 3).join(" · ") || "No critical issues need attention.";
-  const selectedDefinitions = KPI_CATALOG.filter((definition) =>
-    selectedKeys.includes(definition.key),
+  const actionCount = visibleAreas.reduce(
+    (total, area) => total + (summary.actionCounts[area] ?? 0),
+    0,
   );
+  const today = localToday();
+  const healthDescription =
+    summary.health.status === "Healthy"
+      ? "Key business indicators are reporting normally."
+      : summary.health.status === "Critical"
+        ? "A critical system or business indicator needs review."
+        : "Some business indicators need attention or could not be fully checked.";
+  const cashValue = summary.kpis.availableCash.partial
+    ? "Unavailable"
+    : fmtMoney(summary.kpis.availableCash.value);
+  const receivablesValue = summary.kpis.receivables.partial
+    ? "Unavailable"
+    : fmtMoney(summary.kpis.receivables.overdueTotal);
+  const payablesValue = summary.kpis.payables.partial
+    ? "Unavailable"
+    : fmtMoney(summary.kpis.payables.dueTotal);
 
   return (
     <div className="min-h-full bg-background pb-10">
       <PageHeader
         eyebrow="Command Centre"
         title={`Good ${new Date().getHours() < 12 ? "morning" : new Date().getHours() < 17 ? "afternoon" : "evening"}, ${userName}`}
-        description="A live overview of the work, performance, and exceptions that need your attention."
+        description={user?.companyName ? user.companyName : "Your live operating overview"}
         icon={<Activity className="h-5 w-5" />}
         actions={
           <>
             <span className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:inline-flex">
               <Clock3 className="h-3.5 w-3.5" />
-              Updated {formatUpdatedAt(summary.lastRefresh.overall ?? summary.asOf)}
+              Last checked {formatUpdatedAt(summary.asOf)}
             </span>
             <button
-              onClick={() => void query.refetch()}
-              disabled={query.isFetching}
+              onClick={() => {
+                void summaryQuery.refetch();
+                if (financeVisible) void cashForecastQuery.refetch();
+                void activityQuery.refetch();
+              }}
+              disabled={summaryQuery.isFetching}
               className="inline-flex h-9 items-center gap-2 rounded-lg border border-border bg-card px-3 text-sm font-medium transition hover:border-primary/40 hover:text-primary disabled:opacity-60"
             >
-              <RefreshCw className={`h-4 w-4 ${query.isFetching ? "animate-spin" : ""}`} />
+              <RefreshCw className={`h-4 w-4 ${summaryQuery.isFetching ? "animate-spin" : ""}`} />
               Refresh
             </button>
-            <Link
-              to="/app/tasks"
-              className="inline-flex h-9 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground shadow-sm transition hover:-translate-y-px hover:shadow-md"
-            >
-              Action Centre <ArrowRight className="h-4 w-4" />
-            </Link>
           </>
         }
       />
 
-      <main className="mx-auto w-full max-w-[1600px] space-y-7 px-4 py-6 md:px-8 md:py-8">
-        <section className="rounded-2xl border border-border bg-card p-5 shadow-sm md:flex md:items-center md:justify-between md:gap-6">
+      <main className="mx-auto w-full max-w-[1600px] space-y-6 px-4 py-6 md:px-8 md:py-8">
+        <section className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between sm:p-5">
           <div className="flex items-start gap-3">
             <span
               className={`mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${HEALTH_TONE[summary.health.status]}`}
@@ -395,210 +384,394 @@ export function CommandCentrePage() {
               <p className="mt-1 text-sm text-muted-foreground">{healthDescription}</p>
             </div>
           </div>
-          <div className="mt-4 flex flex-wrap gap-2 md:mt-0">
-            {visibleAreas.map((area) => (
-              <span
-                key={area}
-                className="rounded-full border border-border bg-muted/30 px-2.5 py-1 text-[11px] font-medium text-muted-foreground"
-              >
-                {area}
+          <span className="text-xs text-muted-foreground">
+            {visibleAreas.length
+              ? `Your areas: ${visibleAreas.join(" · ")}`
+              : "No assigned work areas"}
+          </span>
+        </section>
+
+        <section
+          aria-label="Primary business metrics"
+          className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"
+        >
+          {financeVisible && (
+            <button
+              type="button"
+              onClick={() => void navigate({ to: "/app/cash-flow" })}
+              className="rounded-2xl border border-border bg-card p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md sm:p-5"
+            >
+              <span className="flex items-center justify-between gap-3">
+                <span className="text-xs font-medium text-muted-foreground">Cash available</span>
+                <Banknote className="h-4 w-4 text-primary" />
               </span>
-            ))}
-          </div>
-        </section>
-
-        <section>
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-lg font-semibold tracking-tight">Your dashboard</h2>
-              <p className="mt-1 text-sm text-muted-foreground">
-                Choose the live metrics that matter most to your role.
-              </p>
-            </div>
-            {!editing ? (
-              <button
-                onClick={startEditing}
-                className="inline-flex h-9 items-center gap-2 rounded-lg border border-border bg-card px-3 text-sm font-medium transition hover:border-primary/40 hover:text-primary"
-              >
-                <Settings2 className="h-4 w-4" /> Edit dashboard
-              </button>
-            ) : (
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => setEditing(false)}
-                  className="h-9 rounded-lg border border-border px-3 text-sm font-medium text-muted-foreground transition hover:text-foreground"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={() => {
-                    setSelectedKeys(draftKeys);
-                    setEditing(false);
-                  }}
-                  className="h-9 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground"
-                >
-                  Save dashboard
-                </button>
-              </div>
-            )}
-          </div>
-
-          {editing ? (
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-              {KPI_CATALOG.map((definition) => {
-                const checked = draftKeys.includes(definition.key);
-                const metric = definition.read(summary);
-                return (
-                  <label
-                    key={definition.key}
-                    className={`flex cursor-pointer items-start gap-3 rounded-xl border p-4 transition ${
-                      checked
-                        ? "border-primary/40 bg-primary/5"
-                        : "border-border bg-card hover:border-primary/25"
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => toggleKpi(definition.key)}
-                      className="mt-1 h-4 w-4 accent-primary"
-                    />
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-background text-primary">
-                      {definition.icon}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-semibold">{definition.title}</span>
-                        <span className="num text-sm font-semibold">{metric.value}</span>
-                      </span>
-                      <span className="mt-1 block text-xs text-muted-foreground">
-                        {definition.description}
-                      </span>
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
-          ) : selectedDefinitions.length ? (
-            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-              {selectedDefinitions.map((definition) => (
-                <KpiCard key={definition.key} definition={definition} summary={summary} />
-              ))}
-            </div>
-          ) : (
-            <EmptyState
-              icon={<Settings2 className="h-6 w-6" />}
-              title="Your dashboard is ready to customize"
-              description="Add the KPIs you want to see here."
-              action={
-                <button
-                  onClick={startEditing}
-                  className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground"
-                >
-                  Add KPI cards
-                </button>
-              }
-            />
+              <span className="num mt-3 block text-2xl font-semibold tracking-tight">
+                {cashValue}
+              </span>
+              <span className="mt-3 block border-t border-border/70 pt-3 text-xs text-muted-foreground">
+                {cashForecastQuery.isLoading
+                  ? "Loading 30-day forecast…"
+                  : cashForecastQuery.isError
+                    ? "30-day forecast unavailable"
+                    : forecastTotals
+                      ? `Next 30d: in ${fmtMoney(forecastTotals.inflows)} · out ${fmtMoney(forecastTotals.outflows)}`
+                      : "30-day forecast unavailable"}
+              </span>
+              <span className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-primary">
+                View cash forecast <ArrowRight className="h-3.5 w-3.5" />
+              </span>
+            </button>
           )}
+
+          {financeVisible && (
+            <button
+              type="button"
+              onClick={() => void navigate({ to: "/app/invoices" })}
+              className="rounded-2xl border border-border bg-card p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md sm:p-5"
+            >
+              <span className="flex items-center justify-between gap-3">
+                <span className="text-xs font-medium text-muted-foreground">
+                  Receivables overdue
+                </span>
+                <FileCheck2 className="h-4 w-4 text-primary" />
+              </span>
+              <span className="num mt-3 block text-2xl font-semibold tracking-tight">
+                {receivablesValue}
+              </span>
+              <span className="mt-3 block border-t border-border/70 pt-3 text-xs text-muted-foreground">
+                {summary.kpis.receivables.partial
+                  ? "Invoice data is incomplete"
+                  : `${summary.kpis.receivables.overdueCount} overdue customer invoices`}
+              </span>
+            </button>
+          )}
+
+          {financeVisible && (
+            <button
+              type="button"
+              onClick={() => void navigate({ to: "/app/purchases" })}
+              className="rounded-2xl border border-border bg-card p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md sm:p-5"
+            >
+              <span className="flex items-center justify-between gap-3">
+                <span className="text-xs font-medium text-muted-foreground">Payables due</span>
+                <FileCheck2 className="h-4 w-4 text-primary" />
+              </span>
+              <span className="num mt-3 block text-2xl font-semibold tracking-tight">
+                {payablesValue}
+              </span>
+              <span className="mt-3 block border-t border-border/70 pt-3 text-xs text-muted-foreground">
+                {summary.kpis.payables.partial
+                  ? "Supplier invoice data is incomplete"
+                  : `${summary.kpis.payables.dueCount} due now · ${summary.kpis.payables.overdueCount} overdue`}
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => void navigate({ to: "/app/tasks" })}
+            className="rounded-2xl border border-border bg-card p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md sm:p-5"
+          >
+            <span className="flex items-center justify-between gap-3">
+              <span className="text-xs font-medium text-muted-foreground">Requires attention</span>
+              <Activity className="h-4 w-4 text-primary" />
+            </span>
+            <span className="num mt-3 block text-2xl font-semibold tracking-tight">
+              {summary.actionsPartial ? "Unavailable" : actionCount}
+            </span>
+            <span className="mt-3 block border-t border-border/70 pt-3 text-xs text-muted-foreground">
+              {summary.actionsPartial
+                ? "Some attention sources could not be checked"
+                : "Open actions across your work areas"}
+            </span>
+          </button>
         </section>
 
-        <section>
-          <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+        <section className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
+          <div className="flex flex-col gap-3 border-b border-border/70 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
             <div>
-              <h2 className="text-lg font-semibold tracking-tight">Action centre preview</h2>
+              <div className="flex flex-wrap items-baseline gap-2">
+                <h2 className="text-lg font-semibold tracking-tight">Requires attention</h2>
+                <span className="num text-sm font-semibold text-muted-foreground">
+                  {summary.actionsPartial ? "Unavailable" : actionCount}
+                </span>
+              </div>
               <p className="mt-1 text-sm text-muted-foreground">
-                Live work items, linked to the existing document workflow.
+                Workflow tasks, stock alerts and marketplace exceptions; showing the five most
+                urgent.
               </p>
             </div>
             <Link
               to="/app/tasks"
-              className="inline-flex items-center gap-1 text-sm font-semibold text-primary hover:underline"
+              className="inline-flex items-center gap-1 self-start text-sm font-semibold text-primary hover:underline sm:self-auto"
             >
-              View all actions <ArrowRight className="h-4 w-4" />
+              Open Action Centre <ArrowRight className="h-4 w-4" />
             </Link>
           </div>
 
-          <Card>
-            <div className="mb-4 flex flex-wrap gap-2">
-              {(["All", ...visibleAreas] as Array<"All" | Area>).map((area) => (
-                <button
-                  key={area}
-                  onClick={() => setActiveArea(area)}
-                  aria-pressed={activeArea === area}
-                  className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
-                    activeArea === area
-                      ? "border-primary bg-primary/10 text-primary"
-                      : "border-border text-muted-foreground hover:border-primary/30 hover:text-foreground"
-                  }`}
-                >
-                  {area}
-                </button>
-              ))}
-            </div>
+          <div className="flex flex-wrap gap-2 px-4 pt-4 sm:px-5">
+            {(["All", ...GROUP_ORDER] as Array<"All" | ActionGroup>).map((group) => (
+              <button
+                key={group}
+                type="button"
+                onClick={() => setActiveGroup(group)}
+                aria-pressed={activeGroup === group}
+                className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
+                  activeGroup === group
+                    ? "border-primary bg-primary/10 text-primary"
+                    : "border-border text-muted-foreground hover:border-primary/30 hover:text-foreground"
+                }`}
+              >
+                {group}
+              </button>
+            ))}
+          </div>
 
-            {visibleActions.length === 0 ? (
-              <EmptyState
-                icon={<CheckCircle2 className="h-6 w-6" />}
-                title="No actions in this area"
-                description="There are no current workflow actions for this selection."
-              />
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="table-premium w-full min-w-[760px] text-sm">
-                  <thead>
-                    <tr className="border-b border-border text-left text-[10px] uppercase tracking-wider text-muted-foreground">
-                      <th className="px-3 py-3 font-semibold">Area</th>
-                      <th className="px-3 py-3 font-semibold">Work item</th>
-                      <th className="px-3 py-3 font-semibold">Owner</th>
-                      <th className="px-3 py-3 font-semibold">Next action</th>
-                      <th className="px-3 py-3 font-semibold">Due</th>
-                      <th className="px-3 py-3 text-right font-semibold">Open</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {visibleActions.map((action) => (
-                      <tr
-                        key={action.id}
-                        className="border-b border-border/60 transition hover:bg-muted/30"
-                      >
-                        <td className="px-3 py-3">
-                          <span className="rounded-full border border-border bg-muted/30 px-2.5 py-1 text-[11px] font-medium">
-                            {action.area}
-                          </span>
-                        </td>
-                        <td className="px-3 py-3">
-                          <div className="font-medium">
-                            {action.documentNumber ?? action.documentType}
-                          </div>
-                          <div className="text-xs text-muted-foreground">
-                            {action.counterparty ?? action.documentType.replace(/_/g, " ")}
-                          </div>
-                        </td>
-                        <td className="px-3 py-3 text-muted-foreground">{action.owner}</td>
-                        <td className="px-3 py-3 text-muted-foreground">{action.nextAction}</td>
-                        <td className="px-3 py-3 text-muted-foreground">
-                          {action.dueDate ? fmtDate(action.dueDate) : "—"}
-                        </td>
-                        <td className="px-3 py-3 text-right">
-                          <button
-                            onClick={() => openAction(action)}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-semibold text-primary transition hover:border-primary hover:bg-primary/5"
-                          >
-                            Open <ArrowRight className="h-3.5 w-3.5" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+          <div className="space-y-5 p-4 sm:p-5">
+            {queueActions.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-border px-4 py-8 text-center">
+                <CheckCircle2 className="mx-auto h-6 w-6 text-sem-success" />
+                <p className="mt-2 text-sm font-medium">
+                  {summary.actionsPartial ? "Attention queue is incomplete" : "All clear"}
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {summary.actionsPartial
+                    ? "Some action sources could not be fully checked. Refresh or review the relevant workspace."
+                    : activeGroup === "All"
+                      ? "There are no open actions in your work areas."
+                      : `There are no ${activeGroup.toLowerCase()} actions in the top five.`}
+                </p>
               </div>
+            ) : (
+              GROUP_ORDER.map((group) => {
+                const rows = queueActions.filter((action) => actionGroup(action) === group);
+                if (!rows.length) return null;
+                return (
+                  <section key={group} aria-label={`${group} actions`}>
+                    <h3 className="mb-2 text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+                      {group}
+                    </h3>
+                    <div className="space-y-2">
+                      {rows.map((action) => {
+                        const overdue = action.dueDate
+                          ? String(action.dueDate).slice(0, 10) < today
+                          : false;
+                        const priorityTone =
+                          action.priority === "Critical" || overdue
+                            ? "border-sem-critical/25 bg-sem-critical/10 text-sem-critical"
+                            : action.priority === "High"
+                              ? "border-sem-attention/25 bg-sem-attention/10 text-sem-attention"
+                              : "border-border bg-muted/40 text-muted-foreground";
+                        return (
+                          <article
+                            key={action.id}
+                            className="grid gap-3 rounded-xl border border-border/80 bg-background p-3 sm:p-4 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-center"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${priorityTone}`}
+                                >
+                                  {overdue
+                                    ? `OVERDUE · ${action.priority.toUpperCase()}`
+                                    : action.priority.toUpperCase()}
+                                </span>
+                                <span className="rounded-full border border-border bg-muted/30 px-2 py-0.5 text-[10px] font-medium">
+                                  {action.area}
+                                </span>
+                                <span className="text-sm font-semibold">
+                                  {humanize(action.documentType)}
+                                  {action.documentNumber ? ` · ${action.documentNumber}` : ""}
+                                </span>
+                              </div>
+                              <p className="mt-1 truncate text-sm text-muted-foreground">
+                                {action.counterparty || action.status || "Status needs review"}
+                                {action.status && action.counterparty ? ` · ${action.status}` : ""}
+                              </p>
+                              <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                                <span>Owner: {action.owner}</span>
+                                <span>
+                                  Due: {action.dueDate ? fmtDate(action.dueDate) : "No due date"}
+                                </span>
+                                {action.stage && <span>{humanize(action.stage)}</span>}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openDocument(
+                                  action.documentType,
+                                  action.documentId,
+                                  action.stage,
+                                  action.linkedDocs,
+                                )
+                              }
+                              className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground shadow-sm transition hover:-translate-y-px hover:shadow-md lg:min-w-48"
+                            >
+                              {action.nextAction || "Open item"}
+                              <ArrowRight className="h-4 w-4 shrink-0" />
+                            </button>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  </section>
+                );
+              })
             )}
-          </Card>
+          </div>
+        </section>
+
+        <section className="grid gap-6 xl:grid-cols-[1.05fr_0.95fr]">
+          <div className="rounded-2xl border border-border bg-card p-4 shadow-sm sm:p-5">
+            <div className="mb-4">
+              <h2 className="text-lg font-semibold tracking-tight">Today’s operational summary</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Open workflow tasks only; each count opens its filtered register.
+              </p>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {summary.visibleAreas.includes("Sales") && (
+                <Link
+                  to="/app/tasks"
+                  search={{ area: "Sales", workflow: "sales_order" }}
+                  className="rounded-xl border border-border p-4 transition hover:border-primary/30 hover:bg-muted/20"
+                >
+                  <span className="flex items-center justify-between text-muted-foreground">
+                    <span className="text-xs font-medium">Sales orders pending</span>
+                    <ShoppingBag className="h-4 w-4 text-primary" />
+                  </span>
+                  <span className="num mt-2 block text-xl font-semibold">
+                    {summary.kpis.salesPending.count}
+                  </span>
+                </Link>
+              )}
+              {summary.visibleAreas.includes("Procurement") && (
+                <Link
+                  to="/app/tasks"
+                  search={{ area: "Procurement", workflow: "purchase_order" }}
+                  className="rounded-xl border border-border p-4 transition hover:border-primary/30 hover:bg-muted/20"
+                >
+                  <span className="flex items-center justify-between text-muted-foreground">
+                    <span className="text-xs font-medium">Purchase orders pending</span>
+                    <Package className="h-4 w-4 text-primary" />
+                  </span>
+                  <span className="num mt-2 block text-xl font-semibold">
+                    {summary.kpis.purchasePending.count}
+                  </span>
+                </Link>
+              )}
+              {summary.visibleAreas.includes("Warehouse") && (
+                <Link
+                  to="/app/tasks"
+                  search={{ area: "Warehouse", workflow: "dispatch" }}
+                  className="rounded-xl border border-border p-4 transition hover:border-primary/30 hover:bg-muted/20"
+                >
+                  <span className="flex items-center justify-between text-muted-foreground">
+                    <span className="text-xs font-medium">Dispatches pending</span>
+                    <Truck className="h-4 w-4 text-primary" />
+                  </span>
+                  <span className="num mt-2 block text-xl font-semibold">
+                    {summary.kpis.dispatchPending.count}
+                  </span>
+                </Link>
+              )}
+              {summary.visibleAreas.includes("Tally") && (
+                <Link
+                  to="/app/tasks"
+                  search={{ area: "Tally" }}
+                  className="rounded-xl border border-border p-4 transition hover:border-primary/30 hover:bg-muted/20"
+                >
+                  <span className="flex items-center justify-between text-muted-foreground">
+                    <span className="text-xs font-medium">Tally / IRN pending</span>
+                    <FileCheck2 className="h-4 w-4 text-primary" />
+                  </span>
+                  <span className="num mt-2 block text-xl font-semibold">
+                    {summary.kpis.tallyIrnPending.count}
+                  </span>
+                </Link>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-border bg-card p-4 shadow-sm sm:p-5">
+            <div className="mb-4 flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-semibold tracking-tight">Recent activity</h2>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Latest completed workflow updates.
+                </p>
+              </div>
+              {activityQuery.isFetching && (
+                <RefreshCw className="mt-1 h-4 w-4 animate-spin text-muted-foreground" />
+              )}
+            </div>
+            {activityQuery.isError ? (
+              <div className="rounded-xl border border-sem-attention/25 bg-sem-attention/5 p-4">
+                <p className="text-sm font-medium">Recent activity is unavailable</p>
+                <button
+                  type="button"
+                  onClick={() => void activityQuery.refetch()}
+                  className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline"
+                >
+                  Retry <RefreshCw className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : activityQuery.isLoading ? (
+              <p className="py-6 text-center text-sm text-muted-foreground">
+                Loading recent activity…
+              </p>
+            ) : activities.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">
+                No completed workflow updates yet.
+              </p>
+            ) : (
+              <ul className="divide-y divide-border/70">
+                {activities.map((task, index) => {
+                  const date = activityTimestamp(task);
+                  const docType = activityType(task);
+                  const docNumber = task.doc_number ?? task.docNumber;
+                  return (
+                    <li
+                      key={task.id ?? `${docType}-${index}`}
+                      className="py-3 first:pt-0 last:pb-0"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => openActivity(task)}
+                        className="flex w-full items-start gap-3 text-left"
+                      >
+                        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-sem-success/20 bg-sem-success/10 text-sem-success">
+                          <CheckCircle2 className="h-4 w-4" />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm font-medium">
+                            {task.latest_update ?? task.latestUpdate ?? "Workflow step completed"}
+                            {docNumber ? ` · ${docNumber}` : ` · ${humanize(docType)}`}
+                          </span>
+                          <span className="mt-1 block truncate text-xs text-muted-foreground">
+                            {activityArea(task)}
+                            {task.counterparty ? ` · ${task.counterparty}` : ""}
+                            {(task.completed_by ?? task.completedBy)
+                              ? ` · ${task.completed_by ?? task.completedBy}`
+                              : ""}
+                          </span>
+                        </span>
+                        <time className="shrink-0 text-[11px] text-muted-foreground">
+                          {formatUpdatedAt(date)}
+                        </time>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
         </section>
 
         <p className="flex items-center justify-end gap-1.5 text-xs text-muted-foreground">
-          <RefreshCw className="h-3.5 w-3.5" />
-          Live summary refreshed {formatUpdatedAt(summary.lastRefresh.overall ?? summary.asOf)}
+          <Clock3 className="h-3.5 w-3.5" />
+          Snapshot checked {formatUpdatedAt(summary.asOf)}
         </p>
       </main>
     </div>

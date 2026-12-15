@@ -73,7 +73,11 @@ import {
   lineInputCls,
 } from "@/components/doc-lines";
 import { TableSkeleton } from "@/components/skeletons";
-import { TransactionFilters, type TxFiltersConfig } from "@/components/transaction-filters";
+import {
+  TransactionFilters,
+  TransactionPagination,
+  type TxFiltersConfig,
+} from "@/components/transaction-filters";
 
 export const Route = createFileRoute("/app/purchase-orders")({
   component: PurchaseOrdersPageRoute,
@@ -476,170 +480,170 @@ export function PurchaseOrdersPage(
           {(filtered) => (
             <Card>
               {posQ.isLoading ? (
-                <TableSkeleton rows={6} cols={8} />
+                <TableSkeleton rows={6} cols={6} />
               ) : filtered.length === 0 ? (
                 <div className="py-10 text-center text-sm text-muted-foreground">
                   <ClipboardList className="mx-auto mb-2 h-8 w-8 opacity-40" />
-                  No purchase orders yet.
+                  {(posQ.data ?? []).length === 0
+                    ? "No purchase orders yet."
+                    : "No purchase orders match these filters."}
                 </div>
               ) : (
-                <div className="-mx-5 overflow-x-auto table-wrap">
-                  <table className="table-premium w-full text-sm">
-                    <thead className="text-xs uppercase tracking-widest text-muted-foreground">
-                      <tr className="border-b border-border">
-                        <th className="px-5 py-2 text-left font-normal">PO</th>
-                        <th className="px-5 py-2 text-left font-normal">Supplier</th>
-                        <th className="px-5 py-2 text-left font-normal">Delivery</th>
-                        <th className="px-5 py-2 text-right font-normal">Qty</th>
-                        <th className="px-5 py-2 text-right font-normal">Grand total</th>
-                        <th className="px-5 py-2 text-left font-normal">Received</th>
-                        <th className="px-5 py-2 text-left font-normal">Status</th>
-                        <th className="px-5 py-2 text-left font-normal">Checker</th>
-                        <th className="px-5 py-2 text-right font-normal">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filtered.map((p) => {
-                        const totalQty = (p.lines ?? []).reduce((s, l) => s + l.ordered_qty, 0);
-                        const recQty = (p.lines ?? []).reduce(
-                          (s, l) => s + (l.received_qty ?? 0),
-                          0,
-                        );
-                        const pct =
-                          totalQty > 0 ? Math.min(100, Math.round((recQty / totalQty) * 100)) : 0;
-                        return (
-                          <tr key={p.id} className="border-b border-border/60 hover:bg-muted/30">
-                            <td className="px-5 py-3 font-mono text-xs">
-                              {p.po_number}
-                              <div className="text-[10px] text-muted-foreground">
-                                {fmtDate(p.po_date)}
-                              </div>
-                            </td>
-                            <td className="px-5 py-3">
-                              {p.supplier_name ?? supplierName(p.supplier_id) ?? "—"}
-                            </td>
-                            <td className="px-5 py-3 text-xs text-muted-foreground">
-                              {p.warehouse || "—"}
-                              {p.expected_delivery_date ? (
-                                <div className="text-[10px]">
-                                  by {fmtDate(p.expected_delivery_date)}
-                                </div>
-                              ) : null}
-                            </td>
-                            <td className="px-5 py-3 text-right num">
-                              {totalQty.toLocaleString()}
-                            </td>
-                            <td className="px-5 py-3 text-right num font-medium">
-                              {fmtMoney(p.grand_total)}
-                            </td>
-                            <td className="px-5 py-3">
-                              <div className="flex items-center gap-2">
-                                <div className="h-1.5 w-16 overflow-hidden rounded-full bg-muted">
-                                  <div
-                                    className={`h-full rounded-full ${pct >= 100 ? "bg-sem-success" : "bg-primary"}`}
-                                    style={{ width: `${pct}%` }}
-                                  />
-                                </div>
-                                <span className="text-[10px] tabular-nums text-muted-foreground">
-                                  {recQty}/{totalQty}
-                                </span>
-                              </div>
-                            </td>
-                            <td className="px-5 py-3">
-                              <StatusPill
-                                status={p.status}
-                                label={PO_STATUS_LABELS[p.status] ?? p.status}
-                                tone={PO_STATUS_TONES[p.status]}
-                              />
-                              {p.supplier_approval_status && (
-                                <div className="mt-1">
-                                  <StatusPill
-                                    status={p.supplier_approval_status}
-                                    label={
-                                      PO_SUPPLIER_LABELS[p.supplier_approval_status] ??
-                                      p.supplier_approval_status
-                                    }
-                                    tone={PO_SUPPLIER_TONES[p.supplier_approval_status]}
-                                  />
-                                </div>
-                              )}
-                            </td>
-                            <td className="px-5 py-3 text-xs">
-                              {p.first_checker_id || p.second_checker_id ? (
-                                <div className="space-y-0.5">
-                                  {p.first_checker_id && (
-                                    <div className="flex items-center gap-1 text-sem-success">
-                                      <CheckCircle2 className="h-3 w-3 shrink-0" />
-                                      <span>{p.first_checker_name ?? "Checker 1"}</span>
-                                    </div>
-                                  )}
-                                  {p.second_checker_id && (
-                                    <div className="flex items-center gap-1 text-sem-success">
-                                      <CheckCircle2 className="h-3 w-3 shrink-0" />
-                                      <span>{p.second_checker_name ?? "Checker 2"}</span>
-                                    </div>
-                                  )}
-                                  {!p.second_checker_id && p.status === "pending_review" && (
-                                    <div className="text-[10px] text-muted-foreground">
-                                      1 of 2 approved
-                                    </div>
-                                  )}
-                                </div>
-                              ) : (
-                                <span className="text-muted-foreground">
-                                  {p.status === "pending_review" ? "0 of 2 approved" : "—"}
-                                </span>
-                              )}
-                            </td>
-                            <td className="px-5 py-3 text-right">
-                              <div className="flex justify-end gap-1">
-                                <button
-                                  onClick={() => {
-                                    setEditing(p);
-                                    setOpen(true);
-                                  }}
-                                  className="rounded-md border border-border px-2 py-1 text-[10px] hover:border-primary hover:text-primary"
-                                >
-                                  View
-                                </button>
-                                {canWrite && ["draft", "approved"].includes(p.status) && (
-                                  <button
-                                    onClick={() => {
-                                      setEditing(p);
-                                      setOpen(true);
-                                    }}
-                                    className="rounded-md border border-border px-2 py-1 text-[10px] hover:border-primary hover:text-primary"
-                                    title="Edit"
-                                  >
-                                    <Pencil className="h-3 w-3" />
-                                  </button>
-                                )}
-                                <button
-                                  onClick={() => downloadRowPdf(p)}
-                                  disabled={pdfId === p.id}
-                                  className="rounded-md border border-border px-2 py-1 text-[10px] hover:border-primary hover:text-primary disabled:opacity-50"
-                                  title="Download purchase order PDF"
-                                >
-                                  <Download className="h-3 w-3" />
-                                </button>
-                                {canWrite && !["cancelled", "fully_received"].includes(p.status) && (
-                                  <button
-                                    onClick={() => cancel.mutate(p.id)}
-                                    disabled={cancel.isPending}
-                                    className="rounded-md border border-border px-2 py-1 text-[10px] text-muted-foreground hover:border-destructive hover:text-destructive"
-                                    title="Cancel"
-                                  >
-                                    Cancel
-                                  </button>
-                                )}
-                              </div>
-                            </td>
+                <TransactionPagination data={filtered} getKey={(po) => po.id}>
+                  {(pageOrders) => (
+                    <div className="-mx-5 overflow-x-auto table-wrap">
+                      <table className="table-premium w-full text-sm">
+                        <thead className="text-xs uppercase tracking-widest text-muted-foreground">
+                          <tr className="border-b border-border">
+                            <th className="px-4 py-2 text-left font-normal">Purchase order</th>
+                            <th className="px-4 py-2 text-left font-normal">Supplier</th>
+                            <th className="px-4 py-2 text-left font-normal">Qty / received</th>
+                            <th className="px-4 py-2 text-right font-normal">Total</th>
+                            <th className="px-4 py-2 text-left font-normal">Status / approval</th>
+                            <th className="px-4 py-2 text-right font-normal">Actions</th>
                           </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                        </thead>
+                        <tbody>
+                          {pageOrders.map((p) => {
+                            const totalQty = (p.lines ?? []).reduce((s, l) => s + l.ordered_qty, 0);
+                            const recQty = (p.lines ?? []).reduce(
+                              (s, l) => s + (l.received_qty ?? 0),
+                              0,
+                            );
+                            const pct =
+                              totalQty > 0
+                                ? Math.min(100, Math.round((recQty / totalQty) * 100))
+                                : 0;
+                            return (
+                              <tr
+                                key={p.id}
+                                className="border-b border-border/60 hover:bg-muted/30"
+                              >
+                                <td className="max-w-[190px] px-4 py-3">
+                                  <div className="font-mono text-xs">{p.po_number}</div>
+                                  <div className="text-[10px] text-muted-foreground">
+                                    {fmtDate(p.po_date)}
+                                  </div>
+                                </td>
+                                <td className="max-w-[220px] px-4 py-3">
+                                  <div
+                                    className="truncate font-medium"
+                                    title={p.supplier_name ?? supplierName(p.supplier_id) ?? "—"}
+                                  >
+                                    {p.supplier_name ?? supplierName(p.supplier_id) ?? "—"}
+                                  </div>
+                                  <div className="truncate text-[10px] text-muted-foreground">
+                                    {p.warehouse || "No warehouse"}
+                                    {p.expected_delivery_date
+                                      ? ` · Due ${fmtDate(p.expected_delivery_date)}`
+                                      : ""}
+                                  </div>
+                                </td>
+                                <td className="min-w-[140px] px-4 py-3">
+                                  <div className="flex items-center justify-between gap-2 text-xs">
+                                    <span className="num font-medium">
+                                      {totalQty.toLocaleString()}
+                                    </span>
+                                    <span className="text-[10px] tabular-nums text-muted-foreground">
+                                      {recQty}/{totalQty} received
+                                    </span>
+                                  </div>
+                                  <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
+                                    <div
+                                      className={`h-full rounded-full ${pct >= 100 ? "bg-sem-success" : "bg-primary"}`}
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </div>
+                                </td>
+                                <td className="whitespace-nowrap px-4 py-3 text-right num font-medium">
+                                  {fmtMoney(p.grand_total)}
+                                </td>
+                                <td className="px-4 py-3">
+                                  <StatusPill
+                                    status={p.status}
+                                    label={PO_STATUS_LABELS[p.status] ?? p.status}
+                                    tone={PO_STATUS_TONES[p.status]}
+                                  />
+                                  {p.supplier_approval_status && (
+                                    <div className="mt-1">
+                                      <StatusPill
+                                        status={p.supplier_approval_status}
+                                        label={
+                                          PO_SUPPLIER_LABELS[p.supplier_approval_status] ??
+                                          p.supplier_approval_status
+                                        }
+                                        tone={PO_SUPPLIER_TONES[p.supplier_approval_status]}
+                                      />
+                                    </div>
+                                  )}
+                                  {(p.first_checker_id ||
+                                    p.second_checker_id ||
+                                    p.status === "pending_review") && (
+                                    <div className="mt-1 text-[10px] text-muted-foreground">
+                                      {p.first_checker_id
+                                        ? `1: ${p.first_checker_name ?? "Approved"}`
+                                        : "1: Pending"}
+                                      {" · "}
+                                      {p.second_checker_id
+                                        ? `2: ${p.second_checker_name ?? "Approved"}`
+                                        : p.status === "pending_review"
+                                          ? "2: Pending"
+                                          : "2: —"}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="px-4 py-3 text-right">
+                                  <div className="flex justify-end gap-1">
+                                    <button
+                                      onClick={() => {
+                                        setEditing(p);
+                                        setOpen(true);
+                                      }}
+                                      className="rounded-md border border-border px-2 py-1 text-[10px] hover:border-primary hover:text-primary"
+                                    >
+                                      View
+                                    </button>
+                                    {canWrite && ["draft", "approved"].includes(p.status) && (
+                                      <button
+                                        onClick={() => {
+                                          setEditing(p);
+                                          setOpen(true);
+                                        }}
+                                        className="rounded-md border border-border px-2 py-1 text-[10px] hover:border-primary hover:text-primary"
+                                        title="Edit"
+                                      >
+                                        <Pencil className="h-3 w-3" />
+                                      </button>
+                                    )}
+                                    <button
+                                      onClick={() => downloadRowPdf(p)}
+                                      disabled={pdfId === p.id}
+                                      className="rounded-md border border-border px-2 py-1 text-[10px] hover:border-primary hover:text-primary disabled:opacity-50"
+                                      title="Download purchase order PDF"
+                                    >
+                                      <Download className="h-3 w-3" />
+                                    </button>
+                                    {canWrite &&
+                                      !["cancelled", "fully_received"].includes(p.status) && (
+                                        <button
+                                          onClick={() => cancel.mutate(p.id)}
+                                          disabled={cancel.isPending}
+                                          className="rounded-md border border-border px-2 py-1 text-[10px] text-muted-foreground hover:border-destructive hover:text-destructive"
+                                          title="Cancel"
+                                        >
+                                          Cancel
+                                        </button>
+                                      )}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </TransactionPagination>
               )}
             </Card>
           )}

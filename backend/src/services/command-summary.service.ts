@@ -64,12 +64,16 @@ export interface CommandSummary {
     payables: {
       total: number;
       count: number;
+      dueTotal: number;
+      dueCount: number;
       overdueTotal: number;
       overdueCount: number;
       partial: boolean;
     };
     salesPending: { count: number; value: number };
     purchasePending: { count: number };
+    dispatchPending: { count: number };
+    tallyIrnPending: { count: number };
     inventory: { outOfStock: number; lowStock: number; skuCount: number; partial: boolean };
     tally: { awaitingExport: number; needsReview: number; failed: number; partial: boolean };
     irn: { pending: number };
@@ -78,6 +82,7 @@ export interface CommandSummary {
   };
   actions: CommandAction[];
   actionCounts: Record<CommandArea, number>;
+  actionsPartial: boolean;
 }
 
 const WF_LABELS: Record<string, string> = {
@@ -203,9 +208,11 @@ async function readBounded(
       pageSize: 500,
     })) as any[];
     return { items, partial: false };
-  } catch {
-    // DynamoReadLimitError: the dataset is larger than the summary budget.
-    return { items: [], partial: true };
+  } catch (error) {
+    if (error instanceof db.DynamoReadLimitError) {
+      return { items: [], partial: true };
+    }
+    throw error;
   }
 }
 
@@ -262,18 +269,19 @@ export async function getCommandSummary(opts: {
   const clientId = opts.clientId;
   const tallyClientId = opts.tallyClientId ?? "";
 
-  const [invoicePage, purchasePage, productPage, movementPage, tasks, tallyData, exceptionData, syncData, cash] =
+  const [invoicePage, purchasePage, productPage, movementPage, tasks, tallyData, exceptionResult, syncData, cash] =
     await Promise.all([
       readBounded("Invoice", clientId, config.commandCentre.maxInvoiceItems),
       readBounded("PurchaseInvoice", clientId, config.commandCentre.maxPurchaseInvoiceItems),
       readBounded("Product", clientId, config.commandCentre.maxProductItems),
       readBounded("StockMovement", clientId, config.commandCentre.maxStockMovementItems),
-      WorkflowTask.listOpen(clientId).catch(() => [] as WorkflowTask.WorkflowTask[]),
+      WorkflowTask.listOpen(clientId),
       loadTally(tallyClientId),
       loadMarketplace(tallyClientId),
       loadMarketplaceSync(tallyClientId),
       CashFlowEngine.getSummary(undefined).catch(() => null),
     ]);
+  const exceptionData = exceptionResult.items;
 
   const today = todayYMD();
 
@@ -293,7 +301,7 @@ export async function getCommandSummary(opts: {
   }
 
   // ── Payables: open purchase-invoice balances ──────────────────────────────
-  const payables = { total: 0, count: 0, overdueTotal: 0, overdueCount: 0 };
+  const payables = { total: 0, count: 0, dueTotal: 0, dueCount: 0, overdueTotal: 0, overdueCount: 0 };
   for (const pi of purchasePage.items as PurchaseInvoice.PurchaseInvoice[]) {
     const status = String(pi.status ?? "");
     if (["paid", "cancelled"].includes(status)) continue;
@@ -304,9 +312,14 @@ export async function getCommandSummary(opts: {
     if (balance <= 0.005) continue;
     payables.total = round2(payables.total + balance);
     payables.count += 1;
-    if (pi.dueDate && String(pi.dueDate).slice(0, 10) < today) {
-      payables.overdueTotal = round2(payables.overdueTotal + balance);
-      payables.overdueCount += 1;
+    const dueDate = pi.dueDate ? String(pi.dueDate).slice(0, 10) : null;
+    if (dueDate && dueDate <= today) {
+      payables.dueTotal = round2(payables.dueTotal + balance);
+      payables.dueCount += 1;
+      if (dueDate < today) {
+        payables.overdueTotal = round2(payables.overdueTotal + balance);
+        payables.overdueCount += 1;
+      }
     }
   }
 
@@ -353,18 +366,22 @@ export async function getCommandSummary(opts: {
   let salesPending = 0;
   let salesPendingValue = 0;
   let purchasePending = 0;
+  let dispatchPending = 0;
+  let tallyIrnPending = 0;
   let irnPending = 0;
   let ewayPending = 0;
 
   for (const t of tasks) {
     const area = areaForTask(t);
     const stage = String(t.stage ?? "");
-    if (area === "Sales") {
+    if (t.docType === "sales_order") {
       salesPending += 1;
       salesPendingValue += Number(t.amount || 0);
-    } else if (area === "Procurement") {
+    } else if (t.docType === "purchase_order") {
       purchasePending += 1;
     }
+    if (t.docType === "dispatch") dispatchPending += 1;
+    if (area === "Tally") tallyIrnPending += 1;
     if (/irn/i.test(stage) || /irn/i.test(String(t.requiredAction ?? ""))) irnPending += 1;
     if (/eway|ewb/i.test(stage) || /eway|ewb/i.test(String(t.requiredAction ?? ""))) ewayPending += 1;
 
@@ -386,8 +403,8 @@ export async function getCommandSummary(opts: {
     });
   }
 
-  // Inventory alerts become warehouse actions (top 5 only).
-  for (const alert of inventoryAlerts.slice(0, 5)) {
+  // Inventory alerts become warehouse actions; the response list is capped below.
+  for (const alert of inventoryAlerts) {
     actions.push({
       id: `inventory-${alert.id}`,
       area: "Warehouse",
@@ -429,11 +446,28 @@ export async function getCommandSummary(opts: {
     });
   }
 
-  actions.sort((a, b) => {
-    const p = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
-    if (p !== 0) return p;
+  // Count each actionable document stage once across workflow and alert sources.
+  const uniqueActions = Array.from(
+    new Map(
+      actions.map((action) => [
+        `${action.area}|${action.documentType}|${action.documentId}|${action.stage ?? ""}`,
+        action,
+      ]),
+    ).values(),
+  );
+  uniqueActions.sort((a, b) => {
     const da = a.dueDate ?? "9999-12-31";
     const dbb = b.dueDate ?? "9999-12-31";
+    const groupRank = (action: CommandAction) => {
+      const dueDate = action.dueDate ? String(action.dueDate).slice(0, 10) : null;
+      if (action.priority === "Critical" || (dueDate && dueDate < today)) return 0;
+      if (dueDate === today) return 1;
+      return 2;
+    };
+    const groupDifference = groupRank(a) - groupRank(b);
+    if (groupDifference !== 0) return groupDifference;
+    const p = PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
+    if (p !== 0) return p;
     if (da !== dbb) return da.localeCompare(dbb);
     return b.ageDays - a.ageDays;
   });
@@ -445,19 +479,34 @@ export async function getCommandSummary(opts: {
   ).length;
 
   const reasons: string[] = [];
-  if (receivables.overdueCount > 0)
+  if (persona.areas.includes("Finance") && receivables.overdueCount > 0)
     reasons.push(`${receivables.overdueCount} overdue receivable${receivables.overdueCount === 1 ? "" : "s"}`);
-  if (payables.overdueCount > 0)
+  if (persona.areas.includes("Finance") && payables.overdueCount > 0)
     reasons.push(`${payables.overdueCount} overdue payable${payables.overdueCount === 1 ? "" : "s"}`);
-  if (outOfStock > 0) reasons.push(`${outOfStock} SKU${outOfStock === 1 ? "" : "s"} out of stock`);
-  if (tallyData.kpis.failed > 0) reasons.push(`${tallyData.kpis.failed} Tally item${tallyData.kpis.failed === 1 ? "" : "s"} failed`);
-  if (openExceptions.length > 0)
+  if (persona.areas.includes("Warehouse") && outOfStock > 0)
+    reasons.push(`${outOfStock} SKU${outOfStock === 1 ? "" : "s"} out of stock`);
+  if (persona.areas.includes("Tally") && tallyData.kpis.failed > 0)
+    reasons.push(`${tallyData.kpis.failed} Tally item${tallyData.kpis.failed === 1 ? "" : "s"} failed`);
+  if (persona.areas.includes("Marketplace") && openExceptions.length > 0)
     reasons.push(`${openExceptions.length} marketplace exception${openExceptions.length === 1 ? "" : "s"}`);
 
   const cashStatus = String((cash as any)?.cashStatus ?? "").toUpperCase();
   let health: CommandSummary["health"]["status"] = "Healthy";
-  if (cashStatus === "RED" || criticalExceptions > 0 || tallyData.kpis.failed > 0) health = "Critical";
-  else if (reasons.length > 0) health = "Attention";
+  if (
+    (persona.areas.includes("Finance") && cashStatus === "RED") ||
+    (persona.areas.includes("Marketplace") && criticalExceptions > 0) ||
+    (persona.areas.includes("Tally") && tallyData.kpis.failed > 0)
+  )
+    health = "Critical";
+  else if (
+    reasons.length > 0 ||
+    (persona.areas.includes("Finance") &&
+      (!cash || invoicePage.partial || purchasePage.partial)) ||
+    (persona.areas.includes("Warehouse") && !inventoryComplete) ||
+    (persona.areas.includes("Tally") && tallyData.partial) ||
+    (persona.areas.includes("Marketplace") && exceptionResult.partial)
+  )
+    health = "Attention";
 
   const actionCounts: Record<CommandArea, number> = {
     Sales: 0,
@@ -467,13 +516,16 @@ export async function getCommandSummary(opts: {
     Tally: 0,
     Marketplace: 0,
   };
-  for (const action of actions) {
+  for (const action of uniqueActions) {
     if (persona.areas.includes(action.area)) actionCounts[action.area] += 1;
   }
 
-  const visibleActions = actions.filter(
+  const visibleActions = uniqueActions.filter(
     (a) => persona.areas.includes(a.area) && (!opts.area || a.area === opts.area),
   );
+  const actionsPartial =
+    (persona.areas.includes("Warehouse") && !inventoryComplete) ||
+    (persona.areas.includes("Marketplace") && exceptionResult.partial);
 
   const lastRefresh: Record<string, string | null> = {
     cash: null,
@@ -501,6 +553,8 @@ export async function getCommandSummary(opts: {
       payables: { ...payables, partial: purchasePage.partial },
       salesPending: { count: salesPending, value: round2(salesPendingValue) },
       purchasePending: { count: purchasePending },
+      dispatchPending: { count: dispatchPending },
+      tallyIrnPending: { count: tallyIrnPending },
       inventory: { outOfStock, lowStock, skuCount: activeProducts, partial: productPage.partial || movementPage.partial },
       tally: { ...tallyData.kpis, partial: tallyData.partial },
       irn: { pending: irnPending },
@@ -508,11 +562,12 @@ export async function getCommandSummary(opts: {
       marketplace: {
         openExceptions: openExceptions.length,
         critical: criticalExceptions,
-        partial: exceptionData.length >= 500,
+        partial: exceptionResult.partial,
       },
     },
     actions: visibleActions.slice(0, maxActions),
     actionCounts,
+    actionsPartial,
   };
 
   if (ttl > 0) cache.set(key, { expiresAt: Date.now() + ttl, value: summary });
@@ -547,12 +602,16 @@ async function loadTally(clientId: string): Promise<{
   }
 }
 
-async function loadMarketplace(clientId: string): Promise<AmazonException.MarketplaceAmazonException[]> {
-  if (!clientId) return [];
+async function loadMarketplace(clientId: string): Promise<{
+  items: AmazonException.MarketplaceAmazonException[];
+  partial: boolean;
+}> {
+  if (!clientId) return { items: [], partial: true };
   try {
-    return await AmazonException.list(clientId);
+    const items = await AmazonException.list(clientId);
+    return { items, partial: items.length >= 500 };
   } catch {
-    return [];
+    return { items: [], partial: true };
   }
 }
 

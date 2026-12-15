@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -17,6 +17,10 @@ import api from "@/lib/api-client";
 import { taskTarget } from "@/lib/workflow-target";
 
 export const Route = createFileRoute("/app/tasks")({
+  validateSearch: (search: Record<string, unknown>) => ({
+    area: typeof search.area === "string" ? search.area : undefined,
+    workflow: typeof search.workflow === "string" ? search.workflow : undefined,
+  }),
   component: TasksPage,
 });
 
@@ -101,7 +105,8 @@ function taskOwner(task: WorkflowTask): string {
 function taskArea(task: WorkflowTask): Area {
   const role = String(task.owner_role ?? "").toLowerCase();
   const stage = String(task.stage ?? "").toLowerCase();
-  if (role.includes("tally") || stage.includes("tally")) return "Tally";
+  const action = String(task.required_action ?? "").toLowerCase();
+  if (/irn|eway|ewb|tally/.test(`${stage} ${action}`) || role.includes("tally")) return "Tally";
   if (role.includes("marketplace") || stage.includes("marketplace")) return "Marketplace";
   if (role.includes("warehouse")) return "Warehouse";
   if (role.includes("procurement")) return "Procurement";
@@ -153,12 +158,20 @@ function KpiTile({
 export function TasksPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { user } = useAuth();
   const navigate = useNavigate();
+  const searchParams = Route.useSearch();
   const [tab, setTab] = useState<QueueTab>("open");
   const [search, setSearch] = useState("");
-  const [area, setArea] = useState("all");
+  const [area, setArea] = useState(searchParams.area ?? "all");
   const [priority, setPriority] = useState("all");
-  const [workflow, setWorkflow] = useState("all");
+  const [workflow, setWorkflow] = useState(searchParams.workflow ?? "all");
   const [page, setPage] = useState(1);
+
+  useEffect(() => {
+    setArea(searchParams.area ?? "all");
+    setWorkflow(searchParams.workflow ?? "all");
+    setTab("open");
+    setPage(1);
+  }, [searchParams.area, searchParams.workflow]);
 
   const openQuery = useQuery({
     queryKey: ["workflow-tasks", "open"],
@@ -216,8 +229,15 @@ export function TasksPage({ embedded = false }: { embedded?: boolean } = {}) {
     );
   }, [area, priority, search, source, tab, today, user?.id, workflow]);
 
-  const areaOptions = useMemo(() => [...new Set(openTasks.map(taskArea))].sort(), [openTasks]);
-  const workflowOptions = useMemo(() => [...new Set(openTasks.map(taskType))].sort(), [openTasks]);
+  const areaOptions = useMemo(
+    () => [...new Set([...openTasks.map(taskArea), ...(area === "all" ? [] : [area])])].sort(),
+    [area, openTasks],
+  );
+  const workflowOptions = useMemo(
+    () =>
+      [...new Set([...openTasks.map(taskType), ...(workflow === "all" ? [] : [workflow])])].sort(),
+    [openTasks, workflow],
+  );
   const totalPages = Math.max(1, Math.ceil(filteredTasks.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
   const pageItems = filteredTasks.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
@@ -234,6 +254,11 @@ export function TasksPage({ embedded = false }: { embedded?: boolean } = {}) {
     setPriority("all");
     setWorkflow("all");
     setPage(1);
+    void navigate({
+      to: "/app/tasks",
+      search: { area: undefined, workflow: undefined },
+      replace: true,
+    });
   }
 
   function openTask(task: WorkflowTask) {

@@ -43,7 +43,11 @@ import {
   toPayload as toTermsPayload,
 } from "@/components/payment-terms";
 import { SearchableSelect } from "@/components/ui/searchable-select";
-import { TransactionFilters, type TxFiltersConfig } from "@/components/transaction-filters";
+import {
+  TransactionFilters,
+  TransactionPagination,
+  type TxFiltersConfig,
+} from "@/components/transaction-filters";
 import { PurchaseReturnModal } from "@/components/purchase-return-modal";
 
 export const Route = createFileRoute("/app/purchases")({
@@ -407,193 +411,219 @@ function PurchasesPageContent({
           {(filtered) => (
             <Card>
               {piQ.isLoading ? (
-                <TableSkeleton rows={6} cols={9} />
+                <TableSkeleton rows={6} cols={6} />
               ) : filtered.length === 0 ? (
                 <div className="py-10 text-center text-sm text-muted-foreground">
-                  No purchase invoices.
+                  {(piQ.data ?? []).length === 0
+                    ? "No purchase invoices."
+                    : "No purchase invoices match these filters."}
                 </div>
               ) : (
-                <div className="-mx-5 overflow-x-auto table-wrap">
-                  <table className="table-premium w-full text-sm">
-                    <thead className="text-xs uppercase tracking-widest text-muted-foreground">
-                      <tr className="border-b border-border">
-                        <th className="px-5 py-2 text-left font-normal">Invoice</th>
-                        <th className="px-5 py-2 text-left font-normal">Supplier</th>
-                        <th className="px-5 py-2 text-left font-normal">PO</th>
-                        <th className="px-5 py-2 text-left font-normal">GRN</th>
-                        <th className="px-5 py-2 text-right font-normal">Grand total</th>
-                        <th className="px-5 py-2 text-right font-normal">Balance remaining</th>
-                        <th className="px-5 py-2 text-left font-normal">Due</th>
-                        <th className="px-5 py-2 text-left font-normal">Status</th>
-                        <th className="px-5 py-2 text-left font-normal">Linked sales</th>
-                        <th className="px-5 py-2 text-right font-normal">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filtered.map((p: any) => {
-                        const dpd =
-                          p.due_date && !["paid", "cancelled"].includes(p.status)
-                            ? daysBetween(p.due_date)
-                            : 0;
-                        let lateDays = Math.max(0, dpd);
-                        if (p.status === "paid" && p.due_date && p.paid_date) {
-                          const ms =
-                            new Date(p.paid_date).getTime() - new Date(p.due_date).getTime();
-                          lateDays = Math.max(0, Math.round(ms / 86400000));
-                        }
-                        const links = linkedSales(p.id);
-                        const canEdit = canCreate && ["draft", "verified"].includes(p.status);
-                        const grn = grnById.get(p.linked_goods_receipt_id ?? "");
-                        return (
-                          <tr key={p.id} className="border-b border-border/60 hover:bg-muted/30">
-                            <td className="px-5 py-3">
-                              <div className="font-mono text-xs">{p.invoice_number}</div>
-                              {p.tally_voucher_ref && (
-                                <div className="mt-1 text-[10px] text-muted-foreground">
-                                  Tally voucher {p.tally_voucher_ref}
-                                </div>
-                              )}
-                              {Number(p.advance_deducted ?? 0) > 0 && (
-                                <div className="text-[10px] text-muted-foreground">
-                                  Less advance {fmtMoney(p.advance_deducted)}
-                                </div>
-                              )}
-                            </td>
-                            <td className="px-5 py-3">
-                              {p.bill_to_contact_person ?? p.bill_to_name ?? p.supplier_name ?? p.vendor?.name ?? "—"}
-                              {(p.bill_to_contact_person || p.bill_to_name) && (p.supplier_name ?? p.vendor?.name) ? (
-                                <div className="text-[10px] text-muted-foreground">
-                                  via {p.supplier_name ?? p.vendor?.name}
-                                </div>
-                              ) : null}
-                            </td>
-                            <td className="px-5 py-3">
-                              {(p.goods_po_number ?? p.po_number) ? (
-                                <div>
-                                  <div className="font-mono text-xs">
-                                    {p.goods_po_number ?? p.po_number}
-                                  </div>
-                                  {p.po_date ? (
+                <TransactionPagination data={filtered} getKey={(invoice) => invoice.id}>
+                  {(pageInvoices) => (
+                    <div className="-mx-5 overflow-x-auto table-wrap">
+                      <table className="table-premium w-full text-sm">
+                        <thead className="text-xs uppercase tracking-widest text-muted-foreground">
+                          <tr className="border-b border-border">
+                            <th className="px-4 py-2 text-left font-normal">Invoice</th>
+                            <th className="px-4 py-2 text-left font-normal">Supplier</th>
+                            <th className="px-4 py-2 text-left font-normal">References</th>
+                            <th className="px-4 py-2 text-right font-normal">Amounts</th>
+                            <th className="px-4 py-2 text-left font-normal">Due / status</th>
+                            <th className="px-4 py-2 text-right font-normal">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {pageInvoices.map((p: any) => {
+                            const links = linkedSales(p.id);
+                            const canEdit = canCreate && ["draft", "verified"].includes(p.status);
+                            const grn = grnById.get(p.linked_goods_receipt_id ?? "");
+                            const supplier =
+                              p.bill_to_contact_person ??
+                              p.bill_to_name ??
+                              p.supplier_name ??
+                              p.vendor?.name ??
+                              "—";
+                            const supplierAccount = p.supplier_name ?? p.vendor?.name;
+                            const balance = Math.max(
+                              0,
+                              Number(
+                                p.amount ??
+                                  Number(p.grand_total ?? 0) - Number(p.advance_deducted ?? 0),
+                              ) - Number(p.amount_paid ?? 0),
+                            );
+                            return (
+                              <tr
+                                key={p.id}
+                                className="border-b border-border/60 hover:bg-muted/30"
+                              >
+                                <td className="max-w-[190px] px-4 py-3">
+                                  <div className="font-mono text-xs">{p.invoice_number}</div>
+                                  {p.issue_date && (
                                     <div className="text-[10px] text-muted-foreground">
-                                      {fmtDate(p.po_date)}
-                                    </div>
-                                  ) : null}
-                                </div>
-                              ) : (
-                                <span className="text-muted-foreground">—</span>
-                              )}
-                            </td>
-                            <td className="px-5 py-3">
-                              {p.linked_goods_receipt_number ? (
-                                <div>
-                                  <div className="font-mono text-xs">
-                                    {p.linked_goods_receipt_number}
-                                  </div>
-                                  {grn && grn.status === "confirmed" ? (
-                                    <div className="text-[10px] text-sem-success">Stock credited</div>
-                                  ) : (
-                                    <div className="text-[10px] text-muted-foreground">
-                                      {grn?.status ?? ""}
+                                      Issued {fmtDate(p.issue_date)}
                                     </div>
                                   )}
-                                </div>
-                              ) : (
-                                <span className="text-muted-foreground">—</span>
-                              )}
-                            </td>
-                            <td className="px-5 py-3 text-right num">
-                              {fmtMoney(p.grand_total ?? p.amount)}
-                            </td>
-                            <td className="px-5 py-3 text-right num">
-                              {fmtMoney(Math.max(0, Number(p.amount ?? (Number(p.grand_total ?? 0) - Number(p.advance_deducted ?? 0))) - Number(p.amount_paid ?? 0)))}
-                            </td>
-                            <td className="px-5 py-3 text-sm">{fmtDate(p.due_date)}</td>
-                            <td className="px-5 py-3">
-                              <StatusPill
-                                status={p.status}
-                                label={PI_STATUS_LABELS[p.status] ?? p.status}
-                              />
-                            </td>
-                            <td className="px-5 py-3">
-                              {links.length === 0 ? (
-                                <span className="text-muted-foreground">—</span>
-                              ) : (
-                                <div className="space-y-0.5">
+                                  {p.tally_voucher_ref && (
+                                    <div
+                                      className="truncate text-[10px] text-muted-foreground"
+                                      title={`Tally voucher ${p.tally_voucher_ref}`}
+                                    >
+                                      Tally {p.tally_voucher_ref}
+                                    </div>
+                                  )}
+                                  {Number(p.advance_deducted ?? 0) > 0 && (
+                                    <div className="text-[10px] text-muted-foreground">
+                                      Advance {fmtMoney(p.advance_deducted)}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="max-w-[200px] px-4 py-3">
+                                  <div className="truncate font-medium" title={supplier}>
+                                    {supplier}
+                                  </div>
+                                  {(p.bill_to_contact_person || p.bill_to_name) &&
+                                    supplierAccount && (
+                                      <div
+                                        className="truncate text-[10px] text-muted-foreground"
+                                        title={`Supplier account: ${supplierAccount}`}
+                                      >
+                                        via {supplierAccount}
+                                      </div>
+                                    )}
+                                </td>
+                                <td className="max-w-[220px] px-4 py-3">
+                                  {(p.goods_po_number ?? p.po_number) && (
+                                    <div className="truncate">
+                                      <span className="text-[10px] text-muted-foreground">PO </span>
+                                      <span className="font-mono text-xs">
+                                        {p.goods_po_number ?? p.po_number}
+                                      </span>
+                                      {p.po_date && (
+                                        <span className="text-[10px] text-muted-foreground">
+                                          {" · "}
+                                          {fmtDate(p.po_date)}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                  {p.linked_goods_receipt_number && (
+                                    <div className="truncate">
+                                      <span className="text-[10px] text-muted-foreground">
+                                        GRN{" "}
+                                      </span>
+                                      <span className="font-mono text-xs">
+                                        {p.linked_goods_receipt_number}
+                                      </span>
+                                      <div
+                                        className={`text-[10px] ${grn?.status === "confirmed" ? "text-sem-success" : "text-muted-foreground"}`}
+                                      >
+                                        {grn?.status === "confirmed"
+                                          ? "Stock credited"
+                                          : (grn?.status ?? "")}
+                                      </div>
+                                    </div>
+                                  )}
                                   {links.map((s: any) => (
                                     <Link
                                       key={s.id}
                                       to="/app/invoices"
-                                      className="flex items-center gap-1 text-xs text-primary hover:underline"
+                                      className="flex max-w-full items-center gap-1 truncate text-[10px] text-primary hover:underline"
                                     >
-                                      <Link2 className="h-3 w-3" />
-                                      {s.invoice_number}
-                                      <span className="text-muted-foreground">
-                                        → {s.debtor?.name ?? "?"}
+                                      <Link2 className="h-3 w-3 shrink-0" />
+                                      <span className="truncate">
+                                        {s.invoice_number} → {s.debtor?.name ?? "?"}
                                       </span>
                                     </Link>
                                   ))}
-                                </div>
-                              )}
-                            </td>
-                            <td className="px-5 py-3 text-right">
-                              <div className="inline-flex flex-wrap justify-end gap-1">
-                                <button
-                                  onClick={() => setViewing(p)}
-                                  className="rounded-md border border-border px-2 py-1 text-[10px] hover:border-primary hover:text-primary"
-                                >
-                                  View
-                                </button>
-                                {canCreate &&
-                                  !["draft", "cancelled"].includes(p.status) &&
-                                  (p.lines ?? []).length > 0 && (
+                                  {!p.goods_po_number &&
+                                    !p.po_number &&
+                                    !p.linked_goods_receipt_number &&
+                                    links.length === 0 && (
+                                      <span className="text-muted-foreground">—</span>
+                                    )}
+                                </td>
+                                <td className="whitespace-nowrap px-4 py-3 text-right">
+                                  <div className="num font-medium">
+                                    {fmtMoney(p.grand_total ?? p.amount)}
+                                  </div>
+                                  <div className="num text-[10px] text-muted-foreground">
+                                    Balance {fmtMoney(balance)}
+                                  </div>
+                                </td>
+                                <td className="px-4 py-3">
+                                  <div className="text-xs">Due {fmtDate(p.due_date)}</div>
+                                  <div className="mt-1">
+                                    <StatusPill
+                                      status={p.status}
+                                      label={PI_STATUS_LABELS[p.status] ?? p.status}
+                                    />
+                                  </div>
+                                </td>
+                                <td className="px-4 py-3 text-right">
+                                  <div className="ml-auto flex max-w-[240px] flex-wrap justify-end gap-1">
                                     <button
-                                      onClick={() => setReturning(p)}
-                                      className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[10px] hover:border-sem-attention hover:text-sem-attention"
-                                      title="Return goods to the supplier and raise a debit note"
+                                      onClick={() => setViewing(p)}
+                                      className="rounded-md border border-border px-2 py-1 text-[10px] hover:border-primary hover:text-primary"
                                     >
-                                      <RotateCcw className="h-3 w-3" /> Return
+                                      View
                                     </button>
-                                  )}
-                                {canEdit && (
-                                  <button
-                                    onClick={() => setEditing(p)}
-                                    className="rounded-md border border-border px-2 py-1 text-[10px] hover:border-primary hover:text-primary"
-                                  >
-                                    Edit
-                                  </button>
-                                )}
-                                {canCreate && p.status === "draft" && (
-                                  <button
-                                    onClick={() =>
-                                      setStatus.mutate({ id: p.id, status: "approved_for_payment" })
-                                    }
-                                    disabled={setStatus.isPending}
-                                    className="inline-flex items-center gap-1 rounded-md border border-primary/50 px-2 py-1 text-[10px] text-primary hover:bg-primary/10 disabled:opacity-60"
-                                    title="Approve the invoice for payment (no checker review)"
-                                  >
-                                    <CheckCircle2 className="h-3 w-3" /> Approve for payment
-                                  </button>
-                                )}
-                                {(canCreate || isAdmin) &&
-                                  ["draft", "verified"].includes(p.status) && (
-                                    <button
-                                      onClick={() =>
-                                        setStatus.mutate({ id: p.id, status: "cancelled" })
-                                      }
-                                      disabled={setStatus.isPending}
-                                      className="rounded-md border border-border px-2 py-1 text-[10px] text-muted-foreground hover:border-destructive hover:text-destructive"
-                                    >
-                                      Cancel
-                                    </button>
-                                  )}
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                                    {canCreate &&
+                                      !["draft", "cancelled"].includes(p.status) &&
+                                      (p.lines ?? []).length > 0 && (
+                                        <button
+                                          onClick={() => setReturning(p)}
+                                          className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[10px] hover:border-sem-attention hover:text-sem-attention"
+                                          title="Return goods to the supplier and raise a debit note"
+                                        >
+                                          <RotateCcw className="h-3 w-3" /> Return
+                                        </button>
+                                      )}
+                                    {canEdit && (
+                                      <button
+                                        onClick={() => setEditing(p)}
+                                        className="rounded-md border border-border px-2 py-1 text-[10px] hover:border-primary hover:text-primary"
+                                      >
+                                        Edit
+                                      </button>
+                                    )}
+                                    {canCreate && p.status === "draft" && (
+                                      <button
+                                        onClick={() =>
+                                          setStatus.mutate({
+                                            id: p.id,
+                                            status: "approved_for_payment",
+                                          })
+                                        }
+                                        disabled={setStatus.isPending}
+                                        className="inline-flex items-center gap-1 rounded-md border border-primary/50 px-2 py-1 text-[10px] text-primary hover:bg-primary/10 disabled:opacity-60"
+                                        title="Approve the invoice for payment (no checker review)"
+                                      >
+                                        <CheckCircle2 className="h-3 w-3" /> Approve for payment
+                                      </button>
+                                    )}
+                                    {(canCreate || isAdmin) &&
+                                      ["draft", "verified"].includes(p.status) && (
+                                        <button
+                                          onClick={() =>
+                                            setStatus.mutate({ id: p.id, status: "cancelled" })
+                                          }
+                                          disabled={setStatus.isPending}
+                                          className="rounded-md border border-border px-2 py-1 text-[10px] text-muted-foreground hover:border-destructive hover:text-destructive"
+                                        >
+                                          Cancel
+                                        </button>
+                                      )}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </TransactionPagination>
               )}
             </Card>
           )}
