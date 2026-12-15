@@ -1,16 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { useAuth } from "@/lib/auth-context";
 import api from "@/lib/api-client";
-import {
-  Card,
-  EmptyState,
-  fmtMoney,
-} from "@/components/ledger-ui";
+import { Card, EmptyState, fmtMoney, fmtDate } from "@/components/ledger-ui";
 import { TableSkeleton } from "@/components/skeletons";
 import { useNavigate } from "@tanstack/react-router";
-import { Shield } from "lucide-react";
+import { ArrowRight, Shield } from "lucide-react";
 
 type CdnStatus = "pending" | "approved" | "rejected";
 type CdnKind = "credit" | "debit";
@@ -49,6 +44,12 @@ const FILTERS = [
   { key: "rejected", label: "Rejected" },
 ];
 
+function humanizeStatus(status: string): string {
+  return String(status ?? "")
+    .replace(/_/g, " ")
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
 export const Route = createFileRoute("/app/credit-debit-notes-workbench")({
   component: CreditDebitNotesWorkbenchPage,
 });
@@ -57,7 +58,6 @@ export function CreditDebitNotesWorkbenchPage({
   cdns: openCdn,
   onCdnHandled,
 }: { cdns?: string; onCdnHandled?: () => void } = {}) {
-  const { user } = useAuth();
   const navigate = useNavigate();
   const [tab, setTab] = useState("list");
   const [filter, setFilter] = useState("all");
@@ -68,14 +68,14 @@ export function CreditDebitNotesWorkbenchPage({
     queryKey: ["credit-debit-notes-list"],
     queryFn: async () => {
       const data = await api.creditDebitNotes.list();
-      return data.sort(
-        (a: any, b: any) => new Date(b.note_date).getTime() - new Date(a.note_date).getTime(),
+      return (data as Cdn[]).sort(
+        (a: Cdn, b: Cdn) => new Date(b.note_date).getTime() - new Date(a.note_date).getTime(),
       );
     },
     refetchInterval: 60_000,
   });
 
-  const cdns: Cdn[] = (cdnsQ.data ?? []) as Cdn[];
+  const cdns: Cdn[] = useMemo(() => (cdnsQ.data ?? []) as Cdn[], [cdnsQ.data]);
   const filteredCdns = useMemo(() => {
     let list = cdns;
     if (filter === "credit") list = list.filter((c) => c.kind === "credit");
@@ -122,7 +122,67 @@ export function CreditDebitNotesWorkbenchPage({
     }
     return (
       <div className="-mx-5 overflow-x-auto">
-        <TableSkeleton rows={6} cols={8} />
+        <table className="table-premium w-full min-w-[720px] text-sm">
+          <thead className="text-left text-[10px] uppercase tracking-wider text-muted-foreground">
+            <tr className="border-b border-border bg-muted/30">
+              <th className="px-4 py-3 font-semibold">Note number</th>
+              <th className="px-4 py-3 font-semibold">Kind</th>
+              <th className="px-4 py-3 font-semibold">Status</th>
+              <th className="px-4 py-3 text-right font-semibold">Amount</th>
+              <th className="px-4 py-3 font-semibold">Supplier</th>
+              <th className="px-4 py-3 text-right font-semibold">Date</th>
+              <th className="px-4 py-3 font-semibold">Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {pageItems.map((c) => (
+              <tr key={c.id} className="border-b border-border/60 transition hover:bg-muted/30">
+                <td className="px-4 py-3 font-medium">{c.note_number}</td>
+                <td className="px-4 py-3">
+                  <span
+                    className={`inline-flex h-6 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                      c.kind === "credit"
+                        ? "border-primary/20 bg-primary/5 text-primary"
+                        : "border-sem-attention/20 bg-sem-attention/5 text-sem-attention"
+                    }`}
+                  >
+                    {c.kind === "credit" ? "Credit Note" : "Debit Note"}
+                  </span>
+                </td>
+                <td className="px-4 py-3">
+                  <span
+                    className={`inline-flex h-6 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                      c.status === "approved"
+                        ? "border-sem-success/20 bg-sem-success/5 text-sem-success"
+                        : c.status === "rejected"
+                          ? "border-sem-critical/20 bg-sem-critical/5 text-sem-critical"
+                          : "border-border bg-muted/5 text-muted-foreground"
+                    }`}
+                  >
+                    {humanizeStatus(c.status)}
+                  </span>
+                </td>
+                <td className="px-4 py-3 text-right num">{fmtMoney(c.amount)}</td>
+                <td className="px-4 py-3">{c.supplier_name || "—"}</td>
+                <td className="px-4 py-3 text-muted-foreground">{fmtDate(c.note_date)}</td>
+                <td className="px-4 py-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => setTab("details")}
+                    className="text-xs font-semibold text-primary hover:underline"
+                  >
+                    View <ArrowRight className="h-3 w-3 ml-1" />
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div className="flex items-center justify-between mt-3 px-4">
+          <span className="text-xs text-muted-foreground">
+            Showing {pageItems.length} of {filteredCdns.length} notes
+          </span>
+        </div>
       </div>
     );
   }
@@ -141,7 +201,12 @@ export function CreditDebitNotesWorkbenchPage({
       );
     }
     const kindClass = cdns[0]?.kind === "credit" ? "text-primary" : "text-sem-attention";
-    const statusClass = cdns[0]?.status === "approved" ? "text-sem-success" : cdns[0]?.status === "rejected" ? "text-destructive" : "text-sem-attention";
+    const statusClass =
+      cdns[0]?.status === "approved"
+        ? "text-sem-success"
+        : cdns[0]?.status === "rejected"
+          ? "text-destructive"
+          : "text-sem-attention";
     return (
       <div className="p-4">
         <p className="text-xs uppercase text-gray-500">Kind</p>
@@ -149,9 +214,7 @@ export function CreditDebitNotesWorkbenchPage({
           {cdns[0]?.kind === "credit" ? "Credit Note" : "Debit Note"}
         </span>
         <p className="text-xs uppercase text-gray-500 mt-2">Status</p>
-        <span className={statusClass}>
-          {cdns[0]?.status || "—"}
-        </span>
+        <span className={statusClass}>{cdns[0]?.status || "—"}</span>
         <p className="text-xs uppercase text-gray-500 mt-2">Amount</p>
         <span className="font-medium">{fmtMoney(cdns[0]?.amount || 0)}</span>
         <p className="text-xs uppercase text-gray-500 mt-2">Supplier</p>
@@ -169,7 +232,7 @@ export function CreditDebitNotesWorkbenchPage({
             <span className="text-xl font-semibold">Credit/Debit Notes</span>
           </div>
           <span className="text-sm text-gray-500">
-            {(new Date()).toLocaleDateString()} · {(new Date()).toLocaleTimeString()}
+            {new Date().toLocaleDateString()} · {new Date().toLocaleTimeString()}
           </span>
         </div>
       </div>

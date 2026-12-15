@@ -8,6 +8,32 @@
  * All reads are capped. When a cap is reached the affected section is marked
  * `partial: true` and the UI displays "Not available" rather than a guessed
  * number (as required by the brief).
+ *
+ * METRIC REGISTRY — one definition, one backend source, one calculation, one
+ * user-facing label per metric displayed on the Command Centre.
+ *
+ * | Label                  | Definition                                                        | Backend source                        | Calculation                                                              |
+ * |------------------------|-------------------------------------------------------------------|---------------------------------------|--------------------------------------------------------------------------|
+ * | Cash available         | Current available cash balance                                    | CashFlowEngine.getSummary             | currentAvailableCash                                                     |
+ * | Expected in 30 days    | Projected cash inflows over the next 30 days                      | CashFlowEngine.getSummary             | sum of expected inflows                                                  |
+ * | Expected out 30 days   | Projected cash outflows over the next 30 days                     | CashFlowEngine.getSummary             | sum of expected outflows                                                 |
+ * | Receivables overdue    | Total overdue open customer invoice balance                       | Invoice model                         | sum of balances where dueDate < today and status is open                 |
+ * | Receivables overdue ct | Number of overdue open customer invoices                          | Invoice model                         | count where dueDate < today and status is open                           |
+ * | Payables due           | Total purchase-invoice balance due now or overdue                 | PurchaseInvoice model                 | sum of balanceDue where dueDate <= today and status is open              |
+ * | Payables due count     | Number of purchase invoices due now                               | PurchaseInvoice model                 | count where dueDate <= today and status is open                          |
+ * | Requires attention     | Open actions visible to the user's work areas                     | WorkflowTask.listOpen + alerts        | distinct count of actionable items (workflow tasks, out-of-stock, etc.)  |
+ * | Sales pending          | Open sales orders count                                           | WorkflowTask (docType sales_order)    | count                                                                    |
+ * | Purchases pending      | Open purchase orders count                                        | WorkflowTask (docType purchase_order) | count                                                                    |
+ * | Dispatches pending     | Open dispatches count                                             | WorkflowTask (docType dispatch)       | count                                                                    |
+ * | Tally / IRN pending    | Tally and IRN tasks pending                                       | WorkflowTask (area Tally / stage irn) | count                                                                    |
+ *
+ * Consolidation rules:
+ * - "Attention", "Operations pending", "Command Insights", "Requires Attention",
+ *   "Inventory alerts", and "Receivables risk" are consolidated into a single
+ *   "Requires attention — [count]" queue sourced from the same action list.
+ * - Inventory out-of-stock / low-stock counts live only in the Warehouse
+ *   workspace; they are not surfaced as competing numbers on the Command Centre.
+ * - No fixed or demonstration values are used anywhere on the dashboard.
  */
 import * as db from "../dynamodb.js";
 import { config } from "../config.js";
@@ -70,14 +96,14 @@ export interface CommandSummary {
       overdueCount: number;
       partial: boolean;
     };
-    salesPending: { count: number; value: number };
-    purchasePending: { count: number };
-    dispatchPending: { count: number };
-    tallyIrnPending: { count: number };
+    salesPending: { count: number; value: number; partial: boolean };
+    purchasePending: { count: number; partial: boolean };
+    dispatchPending: { count: number; partial: boolean };
+    tallyIrnPending: { count: number; partial: boolean };
     inventory: { outOfStock: number; lowStock: number; skuCount: number; partial: boolean };
     tally: { awaitingExport: number; needsReview: number; failed: number; partial: boolean };
-    irn: { pending: number };
-    ewayBill: { pending: number };
+    irn: { pending: number; partial: boolean };
+    ewayBill: { pending: number; partial: boolean };
     marketplace: { openExceptions: number; critical: number; partial: boolean };
   };
   actions: CommandAction[];
@@ -551,14 +577,14 @@ export async function getCommandSummary(opts: {
       },
       receivables: { ...receivables, partial: invoicePage.partial },
       payables: { ...payables, partial: purchasePage.partial },
-      salesPending: { count: salesPending, value: round2(salesPendingValue) },
-      purchasePending: { count: purchasePending },
-      dispatchPending: { count: dispatchPending },
-      tallyIrnPending: { count: tallyIrnPending },
+      salesPending: { count: salesPending, value: round2(salesPendingValue), partial: false },
+      purchasePending: { count: purchasePending, partial: false },
+      dispatchPending: { count: dispatchPending, partial: false },
+      tallyIrnPending: { count: tallyIrnPending, partial: false },
       inventory: { outOfStock, lowStock, skuCount: activeProducts, partial: productPage.partial || movementPage.partial },
       tally: { ...tallyData.kpis, partial: tallyData.partial },
-      irn: { pending: irnPending },
-      ewayBill: { pending: ewayPending },
+      irn: { pending: irnPending, partial: false },
+      ewayBill: { pending: ewayPending, partial: false },
       marketplace: {
         openExceptions: openExceptions.length,
         critical: criticalExceptions,

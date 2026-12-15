@@ -3,6 +3,7 @@ import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowRight,
+  Activity,
   Building2,
   CheckCircle2,
   FileCheck2,
@@ -38,14 +39,22 @@ type Section =
   | "activity"
   | "crm";
 type SalesOrderSummary = {
+  id?: string | null;
+  order_number?: string | null;
+  docNumber?: string | null;
+  number?: string | null;
+  customer_name?: string | null;
+  counterparty?: string | null;
   status?: string | null;
   grand_total?: number | null;
   grandTotal?: number | null;
   amount?: number | null;
+  due_date?: string | null;
 };
 type SalesInvoiceSummary = {
   id: string;
   invoice_number?: string | null;
+  docNumber?: string | null;
   debtor_id?: string | null;
   debtor?: { name?: string | null } | null;
   status?: string | null;
@@ -53,7 +62,17 @@ type SalesInvoiceSummary = {
   grand_total?: number | null;
   due_date?: string | null;
 };
-type SalesProformaSummary = { side?: string | null };
+type SalesProformaSummary = {
+  id?: string | null;
+  number?: string | null;
+  docNumber?: string | null;
+  customer?: string | null;
+  amount?: number | null;
+  grand_total?: number | null;
+  status?: string | null;
+  due_date?: string | null;
+  side?: string | null;
+};
 type SalesCustomerSummary = { id: string; name?: string | null };
 
 const CustomersPanel = lazy(() =>
@@ -146,6 +165,22 @@ function ClientAgeingPanel({
     () => new Map(customers.map((customer) => [customer.id, customer.name ?? "Customer"])),
     [customers],
   );
+
+  const BUCKETS: Array<{ key: string; label: string; min: number; max: number | null }> = [
+    { key: "current", label: "Current", min: 0, max: 0 },
+    { key: "1-30", label: "1-30 days", min: 1, max: 30 },
+    { key: "31-60", label: "31-60 days", min: 31, max: 60 },
+    { key: "61-90", label: "61-90 days", min: 61, max: 90 },
+    { key: "90-plus", label: "90+ days", min: 91, max: null },
+  ];
+
+  function bucketForDays(days: number): string {
+    for (const b of BUCKETS) {
+      if (days >= b.min && (b.max === null || days <= b.max)) return b.key;
+    }
+    return "current";
+  }
+
   const balances = useMemo(() => {
     const grouped = new Map<
       string,
@@ -156,6 +191,7 @@ function ClientAgeingPanel({
         balance: number;
         overdue: number;
         oldestDays: number;
+        buckets: Record<string, number>;
       }
     >();
 
@@ -171,6 +207,7 @@ function ClientAgeingPanel({
         dueDate && !Number.isNaN(dueDate.getTime())
           ? Math.max(0, daysBetween(invoice.due_date!))
           : 0;
+      const bucketKey = bucketForDays(overdueDays);
       const row = grouped.get(customerId) ?? {
         customerId,
         customer,
@@ -178,10 +215,12 @@ function ClientAgeingPanel({
         balance: 0,
         overdue: 0,
         oldestDays: 0,
+        buckets: Object.fromEntries(BUCKETS.map((b) => [b.key, 0])),
       };
       row.invoices += 1;
       row.balance += amount;
-      if (String(invoice.status ?? "").toLowerCase() === "overdue" || overdueDays > 0) {
+      row.buckets[bucketKey] = (row.buckets[bucketKey] ?? 0) + amount;
+      if (overdueDays > 0) {
         row.overdue += amount;
         row.oldestDays = Math.max(row.oldestDays, overdueDays);
       }
@@ -190,6 +229,18 @@ function ClientAgeingPanel({
 
     return [...grouped.values()].sort((a, b) => b.overdue - a.overdue || b.balance - a.balance);
   }, [customerNames, invoices]);
+
+  const bucketTotals = useMemo(
+    () =>
+      BUCKETS.reduce(
+        (acc, b) => {
+          acc[b.key] = balances.reduce((sum, row) => sum + (row.buckets[b.key] ?? 0), 0);
+          return acc;
+        },
+        {} as Record<string, number>,
+      ),
+    [balances],
+  );
 
   const totals = useMemo(
     () => ({
@@ -220,8 +271,8 @@ function ClientAgeingPanel({
         />
         <StatTile
           label="Over 60 days"
-          value={totals.overSixty}
-          detail="Customers with aged invoices"
+          value={fmtMoney(bucketTotals["61-90"] + bucketTotals["90-plus"])}
+          detail="Amount aged beyond 60 days"
           icon={<Building2 className="h-4 w-4" />}
           onClick={onViewInvoices}
         />
@@ -240,6 +291,66 @@ function ClientAgeingPanel({
           onClick={onViewInvoices}
         />
       </section>
+
+      <Card
+        title="Ageing buckets"
+        action={
+          <button
+            type="button"
+            onClick={onViewInvoices}
+            className="text-xs font-semibold text-primary hover:underline"
+          >
+            View invoices
+          </button>
+        }
+      >
+        <div className="-mx-4 overflow-x-auto">
+          <table className="table-premium w-full min-w-[720px] text-sm">
+            <thead className="text-left text-[10px] uppercase tracking-wider text-muted-foreground">
+              <tr className="border-b border-border bg-muted/30">
+                <th className="px-4 py-3 font-semibold">Bucket</th>
+                <th className="px-4 py-3 text-right font-semibold">Invoices</th>
+                <th className="px-4 py-3 text-right font-semibold">Amount</th>
+                <th className="px-4 py-3 text-right font-semibold">% of receivables</th>
+              </tr>
+            </thead>
+            <tbody>
+              {BUCKETS.map((bucket) => {
+                const amount = bucketTotals[bucket.key];
+                const invoiceCount = balances.reduce(
+                  (sum, row) => sum + ((row.buckets[bucket.key] ?? 0 > 0) ? 1 : 0),
+                  0,
+                );
+                const percent =
+                  totals.balance > 0 ? ((amount / totals.balance) * 100).toFixed(0) : "0";
+                return (
+                  <tr
+                    key={bucket.key}
+                    className={`border-b border-border/60 transition hover:bg-muted/30 ${
+                      bucket.key === "90-plus" || bucket.key === "61-90" ? "text-sem-critical" : ""
+                    }`}
+                  >
+                    <td className="px-4 py-3 font-medium">{bucket.label}</td>
+                    <td className="num px-4 py-3 text-right text-muted-foreground">
+                      {invoiceCount}
+                    </td>
+                    <td className="num px-4 py-3 text-right font-medium">{fmtMoney(amount)}</td>
+                    <td className="px-4 py-3 text-right text-muted-foreground">{percent}%</td>
+                  </tr>
+                );
+              })}
+              <tr className="border-t border-border font-semibold bg-muted/50">
+                <td className="px-4 py-3">Total</td>
+                <td className="num px-4 py-3 text-right text-muted-foreground">
+                  {balances.reduce((sum, row) => sum + row.invoices, 0)}
+                </td>
+                <td className="num px-4 py-3 text-right">{fmtMoney(totals.balance)}</td>
+                <td className="px-4 py-3 text-right text-muted-foreground">100%</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </Card>
 
       <Card
         title="Customer exposure"
@@ -261,12 +372,17 @@ function ClientAgeingPanel({
           />
         ) : (
           <div className="-mx-5 overflow-x-auto">
-            <table className="table-premium w-full min-w-[680px] text-sm">
+            <table className="table-premium w-full min-w-[820px] text-sm">
               <thead className="text-left text-[10px] uppercase tracking-wider text-muted-foreground">
                 <tr className="border-b border-border bg-muted/30">
                   <th className="px-5 py-3 font-semibold">Customer</th>
                   <th className="px-4 py-3 text-right font-semibold">Open invoices</th>
                   <th className="px-4 py-3 text-right font-semibold">Balance</th>
+                  {BUCKETS.map((b) => (
+                    <th className="px-4 py-3 text-right font-semibold" key={b.key}>
+                      {b.label}
+                    </th>
+                  ))}
                   <th className="px-4 py-3 text-right font-semibold">Overdue</th>
                   <th className="px-4 py-3 text-right font-semibold">Oldest</th>
                 </tr>
@@ -284,6 +400,19 @@ function ClientAgeingPanel({
                     <td className="num px-4 py-3 text-right font-medium">
                       {fmtMoney(row.balance)}
                     </td>
+                    {BUCKETS.map((b) => (
+                      <td
+                        className={`num px-4 py-3 text-right font-medium ${
+                          (b.key === "61-90" || b.key === "90-plus") &&
+                          (row.buckets[b.key] ?? 0) > 0
+                            ? "text-sem-critical"
+                            : "text-muted-foreground"
+                        }`}
+                        key={b.key}
+                      >
+                        {fmtMoney(row.buckets[b.key] ?? 0)}
+                      </td>
+                    ))}
                     <td
                       className={`num px-4 py-3 text-right font-medium ${
                         row.overdue > 0 ? "text-sem-critical" : "text-muted-foreground"
@@ -302,6 +431,151 @@ function ClientAgeingPanel({
         )}
       </Card>
     </main>
+  );
+}
+
+function humanizeStatus(status: string): string {
+  return String(status ?? "")
+    .replace(/_/g, " ")
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function ActivityPanel({
+  orders,
+  invoices,
+  proformas,
+  onViewOrders,
+  onViewInvoices,
+  onViewProformas,
+}: {
+  orders: SalesOrderSummary[];
+  invoices: SalesInvoiceSummary[];
+  proformas: SalesProformaSummary[];
+  onViewOrders: () => void;
+  onViewInvoices: () => void;
+  onViewProformas: () => void;
+}) {
+  const activity = useMemo(() => {
+    const items: Array<{
+      type: "Sales Order" | "Sales Invoice" | "Sales Proforma";
+      number: string;
+      customer: string;
+      value: number;
+      status: string;
+      date: string;
+      id: string | null;
+      onView: () => void;
+    }> = [];
+
+    for (const o of orders) {
+      items.push({
+        type: "Sales Order",
+        number: o.order_number ?? o.docNumber ?? o.number ?? "—",
+        customer: o.customer_name ?? o.counterparty ?? "Customer",
+        value: Number(o.grand_total ?? o.grandTotal ?? o.amount ?? 0),
+        status: String(o.status ?? "open"),
+        date: o.due_date ?? "",
+        id: o.id ?? null,
+        onView: onViewOrders,
+      });
+    }
+    for (const inv of invoices) {
+      items.push({
+        type: "Sales Invoice",
+        number: inv.invoice_number ?? inv.docNumber ?? "—",
+        customer: inv.debtor?.name ?? inv.debtor_id ?? "Customer",
+        value: Number(inv.amount ?? inv.grand_total ?? 0),
+        status: String(inv.status ?? "open"),
+        date: inv.due_date ?? "",
+        id: inv.id ?? null,
+        onView: onViewInvoices,
+      });
+    }
+    for (const p of proformas) {
+      items.push({
+        type: "Sales Proforma",
+        number: p.number ?? p.docNumber ?? "—",
+        customer: p.customer ?? "Customer",
+        value: Number(p.amount ?? p.grand_total ?? 0),
+        status: String(p.status ?? "draft"),
+        date: p.due_date ?? "",
+        id: p.id ?? null,
+        onView: onViewProformas,
+      });
+    }
+
+    return items.sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 15);
+  }, [orders, invoices, proformas, onViewOrders, onViewInvoices, onViewProformas]);
+
+  return (
+    <Card title="Recent sales activity">
+      {activity.length === 0 ? (
+        <EmptyState
+          icon={<Activity className="h-6 w-6" />}
+          title="No recent sales activity"
+          description="Sales orders, invoices, and proformas will appear here as they are created."
+        />
+      ) : (
+        <div className="-mx-4 overflow-x-auto">
+          <table className="table-premium w-full min-w-[700px] text-sm">
+            <thead className="text-left text-[10px] uppercase tracking-wider text-muted-foreground">
+              <tr className="border-b border-border bg-muted/30">
+                <th className="px-4 py-3 font-semibold">Document</th>
+                <th className="px-4 py-3 font-semibold">Number</th>
+                <th className="px-4 py-3 font-semibold">Customer</th>
+                <th className="px-4 py-3 text-right font-semibold">Value</th>
+                <th className="px-4 py-3 font-semibold">Status</th>
+                <th className="px-4 py-3 font-semibold">Date</th>
+                <th className="px-4 py-3 text-right font-semibold">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {activity.map((item) => {
+                const status = String(item.status ?? "open");
+                return (
+                  <tr
+                    key={`${item.type}-${item.number}-${item.date}`}
+                    className="border-b border-border/60 transition hover:bg-muted/30"
+                  >
+                    <td className="px-4 py-3 font-medium">{item.type}</td>
+                    <td className="px-4 py-3">{item.number}</td>
+                    <td className="px-4 py-3">{item.customer}</td>
+                    <td className="px-4 py-3 text-right">{fmtMoney(item.value)}</td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`inline-flex h-6 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                          status === "completed" || status === "paid"
+                            ? "border-sem-success/20 bg-sem-success/5 text-sem-success"
+                            : status === "cancelled" || status === "rejected"
+                              ? "border-sem-critical/20 bg-sem-critical/5 text-sem-critical"
+                              : status === "draft" || status === "pending"
+                                ? "border-border bg-muted/5 text-muted-foreground"
+                                : "border-sem-attention/20 bg-sem-attention/5 text-sem-attention"
+                        }`}
+                      >
+                        {humanizeStatus(status)}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-muted-foreground">
+                      {item.date ? fmtDate(item.date) : "—"}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <button
+                        type="button"
+                        onClick={item.onView}
+                        className="text-xs font-semibold text-primary hover:underline"
+                      >
+                        View {item.type}
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
   );
 }
 
@@ -478,70 +752,105 @@ function SalesWorkbenchPage() {
               </section>
 
               <section className="grid gap-5 lg:grid-cols-[1.4fr_1fr]">
-                <Card title="Sales workspace">
-                  <p className="mb-4 text-sm text-muted-foreground">
-                    Keep the existing sales process moving across each document stage.
-                  </p>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    {availableSections
-                      .filter((item) => item.key !== "workbench")
-                      .map((item) => (
-                        <button
-                          key={item.key}
-                          type="button"
-                          onClick={() => setSection(item.key)}
-                          className="group flex items-center justify-between rounded-xl border border-border bg-background px-4 py-3 text-left transition hover:border-primary/35 hover:bg-primary/5"
-                        >
-                          <span className="flex items-center gap-3">
-                            <span className="flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-card text-primary">
-                              {item.key === "customers" ? (
-                                <Building2 className="h-4 w-4" />
-                              ) : item.key === "orders" ? (
-                                <ShoppingBag className="h-4 w-4" />
-                              ) : item.key === "invoices" ? (
-                                <FileText className="h-4 w-4" />
-                              ) : item.key === "proformas" ? (
-                                <FileCheck2 className="h-4 w-4" />
-                              ) : item.key === "notes" ? (
-                                <FileText className="h-4 w-4" />
-                              ) : item.key === "ageing" ? (
-                                <FileCheck2 className="h-4 w-4" />
-                              ) : item.key === "activity" ? (
-                                <Users className="h-4 w-4" />
-                              ) : (
-                                <Users className="h-4 w-4" />
-                              )}
-                            </span>
-                            <span className="text-sm font-semibold">{item.label}</span>
-                          </span>
-                          <ArrowRight className="h-4 w-4 text-muted-foreground transition group-hover:translate-x-0.5 group-hover:text-primary" />
-                        </button>
-                      ))}
+                <Card title="Recent sales orders">
+                  <div className="-mx-4 overflow-x-auto">
+                    <table className="table-premium w-full min-w-[640px] text-sm">
+                      <thead className="text-left text-[10px] uppercase tracking-wider text-muted-foreground">
+                        <tr className="border-b border-border bg-muted/30">
+                          <th className="px-4 py-3 font-semibold">Order</th>
+                          <th className="px-4 py-3 font-semibold">Customer</th>
+                          <th className="px-4 py-3 text-right font-semibold">Value</th>
+                          <th className="px-4 py-3 font-semibold">Status</th>
+                          <th className="px-4 py-3 font-semibold">Due</th>
+                          <th className="px-4 py-3 text-right font-semibold">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {salesOrders.slice(0, 8).map((order) => {
+                          const orderNumber =
+                            order.order_number ?? order.docNumber ?? order.number ?? "—";
+                          const customerName =
+                            order.customer_name ?? order.counterparty ?? "Customer";
+                          const orderValue = fmtMoney(
+                            order.grand_total ?? order.grandTotal ?? order.amount ?? 0,
+                          );
+                          const status = String(order.status ?? "open");
+                          const dueDate = order.due_date ? fmtDate(order.due_date) : "—";
+                          return (
+                            <tr
+                              key={String(order.id ?? orderNumber)}
+                              className="border-b border-border/60 transition hover:bg-muted/30"
+                            >
+                              <td className="px-4 py-3 font-medium">{orderNumber}</td>
+                              <td className="px-4 py-3">{customerName}</td>
+                              <td className="px-4 py-3 text-right">{orderValue}</td>
+                              <td className="px-4 py-3">
+                                <span
+                                  className={`inline-flex h-6 items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                                    status === "completed" || status === "paid"
+                                      ? "border-sem-success/20 bg-sem-success/5 text-sem-success"
+                                      : status === "cancelled" || status === "rejected"
+                                        ? "border-sem-critical/20 bg-sem-critical/5 text-sem-critical"
+                                        : "border-border bg-muted/5 text-muted-foreground"
+                                  }`}
+                                >
+                                  {humanizeStatus(status)}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3 text-muted-foreground">{dueDate}</td>
+                              <td className="px-4 py-3 text-right">
+                                <Link
+                                  to="/app/sales-orders"
+                                  search={{ id: String(order.id) }}
+                                  className="text-xs font-semibold text-primary hover:underline"
+                                >
+                                  View <ArrowRight className="h-3 w-3 ml-1" />
+                                </Link>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {salesOrders.length === 0 && (
+                          <tr>
+                            <td colSpan={6} className="px-4 py-8 text-center text-muted-foreground">
+                              No recent sales orders.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setSection("orders")}
+                    className="mt-4 inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
+                  >
+                    View all sales orders <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
                 </Card>
 
-                <Card title="Quick access">
+                <Card title="Quick actions">
                   <div className="space-y-3">
                     <Link
                       to="/app/sales-orders"
                       search={{ new: "1" }}
                       className="flex items-center justify-between rounded-xl border border-primary/20 bg-primary/5 px-4 py-3 text-sm font-semibold text-primary transition hover:bg-primary/10"
                     >
-                      Create a sales order <ArrowRight className="h-4 w-4" />
+                      Create sales order <ArrowRight className="h-4 w-4" />
                     </Link>
-                    <button
-                      type="button"
-                      onClick={() => setSection("customers")}
-                      className="flex w-full items-center justify-between rounded-xl border border-border px-4 py-3 text-left text-sm font-medium transition hover:border-primary/30 hover:text-primary"
-                    >
-                      Find a customer <ArrowRight className="h-4 w-4" />
-                    </button>
                     <button
                       type="button"
                       onClick={() => setSection("invoices")}
                       className="flex w-full items-center justify-between rounded-xl border border-border px-4 py-3 text-left text-sm font-medium transition hover:border-primary/30 hover:text-primary"
                     >
                       Review sales invoices <ArrowRight className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSection("customers")}
+                      className="flex w-full items-center justify-between rounded-xl border border-border px-4 py-3 text-left text-sm font-medium transition hover:border-primary/30 hover:text-primary"
+                    >
+                      Find a customer <ArrowRight className="h-4 w-4" />
                     </button>
                   </div>
                 </Card>
@@ -564,7 +873,16 @@ function SalesWorkbenchPage() {
               />
             )}
             {section === "notes" && <CreditDebitNotesPanel />}
-            {section === "activity" && <CRMPanel initialTab="activities" />}
+            {section === "activity" && (
+              <ActivityPanel
+                orders={salesOrders}
+                invoices={salesInvoices}
+                proformas={salesProformas}
+                onViewOrders={() => setSection("orders")}
+                onViewInvoices={() => setSection("invoices")}
+                onViewProformas={() => setSection("proformas")}
+              />
+            )}
             {section === "crm" && <CRMPanel />}
           </div>
         </Suspense>
