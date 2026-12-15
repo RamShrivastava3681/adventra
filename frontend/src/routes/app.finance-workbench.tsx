@@ -13,6 +13,16 @@ import {
   ExternalLink,
   TriangleAlert,
   Shield,
+  LayoutDashboard,
+  Gauge,
+  Landmark,
+  Layers,
+  Receipt,
+  CreditCard,
+  Truck,
+  FileDiff,
+  Store,
+  type LucideIcon,
 } from "lucide-react";
 import api from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
@@ -22,7 +32,10 @@ import {
   EmptyState,
   StatusPill,
   fmtMoney,
+  EmbeddedPageContext,
 } from "@/components/ledger-ui";
+import { StatTile } from "@/components/workbench";
+import { TransactionPagination } from "@/components/transaction-filters";
 import { TableSkeleton, StatSkeleton } from "@/components/skeletons";
 import {
   DropdownMenu,
@@ -376,54 +389,18 @@ function FinanceWorkbenchPage() {
 
       {/* ── Finance navigation — same-page sections, no route change ── */}
       <div className="border-b border-border bg-background">
-        <div className="mx-auto w-full max-w-[1440px] overflow-x-auto px-4 md:px-8">
-          <nav className="flex min-w-max gap-1" aria-label="Finance sections">
-            {canMatch && <NavTab label="Marketplace settlements" active={section === "amazon-settlements"} onClick={() => setSection("amazon-settlements")} />}
-            <NavTab
-              label="Workbench"
-              active={section === "workbench"}
-              onClick={() => setSection("workbench")}
-            />
-            <NavTab
-              label="Cash Command"
-              active={section === "cash"}
-              onClick={() => setSection("cash")}
-            />
-            <NavTab
-              label="Treasury"
-              active={section === "treasury"}
-              onClick={() => setSection("treasury")}
-            />
-            <NavTab
-              label="Bulk Payments"
-              active={section === "bulk"}
-              onClick={() => setSection("bulk")}
-            />
-            <NavTab
-              label="Sales Invoices"
-              active={section === "sales-invoices"}
-              onClick={() => setSection("sales-invoices")}
-            />
-            <NavTab
-              label="Purchase Invoices"
-              active={section === "purchase-invoices"}
-              onClick={() => setSection("purchase-invoices")}
-            />
-            <NavTab
-              label="Expenses"
-              active={section === "expenses"}
-              onClick={() => setSection("expenses")}
-            />
-            <NavTab
-              label="Dispatch Orders"
-              active={section === "dispatches"}
-              onClick={() => setSection("dispatches")}
-            />
-            <NavTab
-              label="Credit / Debit Notes"
-              active={section === "credit-debit-notes"}
-              onClick={() => setSection("credit-debit-notes")}
-            />
+        <div className="mx-auto w-full max-w-[1440px] px-4 py-2.5 md:px-8">
+          <nav className="flex flex-wrap gap-1" aria-label="Finance sections">
+            <NavTab label="Workbench" icon={LayoutDashboard} active={section === "workbench"} onClick={() => setSection("workbench")} />
+            <NavTab label="Cash Command" icon={Gauge} active={section === "cash"} onClick={() => setSection("cash")} />
+            <NavTab label="Treasury" icon={Landmark} active={section === "treasury"} onClick={() => setSection("treasury")} />
+            <NavTab label="Bulk Payments" icon={Layers} active={section === "bulk"} onClick={() => setSection("bulk")} />
+            <NavTab label="Sales Invoices" icon={FileText} active={section === "sales-invoices"} onClick={() => setSection("sales-invoices")} />
+            <NavTab label="Purchase Invoices" icon={Receipt} active={section === "purchase-invoices"} onClick={() => setSection("purchase-invoices")} />
+            <NavTab label="Expenses" icon={CreditCard} active={section === "expenses"} onClick={() => setSection("expenses")} />
+            <NavTab label="Dispatch Orders" icon={Truck} active={section === "dispatches"} onClick={() => setSection("dispatches")} />
+            <NavTab label="Credit / Debit Notes" icon={FileDiff} active={section === "credit-debit-notes"} onClick={() => setSection("credit-debit-notes")} />
+            {canMatch && <NavTab label="Marketplace settlements" icon={Store} active={section === "amazon-settlements"} onClick={() => setSection("amazon-settlements")} />}
           </nav>
         </div>
       </div>
@@ -441,35 +418,35 @@ function FinanceWorkbenchPage() {
             </>
           ) : (
             <>
-              <KpiCard
-                label="Sales Invoices Awaiting Approval"
+              <StatTile
+                label="Sales invoices to approve"
                 value={kpis.salesAwaiting}
-                sub="Needs checker review"
-                icon={<ClipboardList className="h-[18px] w-[18px]" />}
+                hint="Needs checker review"
+                icon={<ClipboardList className="h-4 w-4" />}
                 tone="amber"
                 onClick={() => setFilter("sales_invoices")}
               />
-              <KpiCard
-                label="Purchase Invoices Pending"
+              <StatTile
+                label="Purchase invoices pending"
                 value={kpis.purchasePending}
-                sub="Awaiting processing"
-                icon={<FileText className="h-[18px] w-[18px]" />}
+                hint="Awaiting processing"
+                icon={<FileText className="h-4 w-4" />}
                 tone="amber"
                 onClick={() => setFilter("purchase_invoices")}
               />
-              <KpiCard
-                label="Open Payments"
+              <StatTile
+                label="Open payments"
                 value={kpis.paymentsOpen}
-                sub="Treasury handoffs"
-                icon={<Banknote className="h-[18px] w-[18px]" />}
+                hint="Treasury handoffs"
+                icon={<Banknote className="h-4 w-4" />}
                 tone="blue"
                 onClick={() => setFilter("payments")}
               />
-              <KpiCard
-                label="Overdue Invoices"
+              <StatTile
+                label="Overdue invoices"
                 value={kpis.overdue}
-                sub="Past due date"
-                icon={<ArrowRightLeft className="h-[18px] w-[18px]" />}
+                hint="Past due date"
+                icon={<TriangleAlert className="h-4 w-4" />}
                 tone="amber"
                 onClick={() => setFilter("all")}
               />
@@ -545,16 +522,16 @@ function FinanceWorkbenchPage() {
                   Invoices and payments that need action before the next step.
                 </p>
                 <div className="-mx-5 overflow-x-auto table-wrap">
-                  <table className="table-premium w-full text-sm">
+                  <table className="table-premium w-full text-sm [&_td]:!px-3 [&_th]:!px-3">
                     <thead className="text-[11px] uppercase tracking-wider text-muted-foreground">
                       <tr className="border-b border-border bg-muted/40">
-                        <th className="px-4 py-2 text-left font-medium">Document</th>
-                        <th className="px-4 py-2 text-left font-medium">Counterparty</th>
-                        <th className="px-4 py-2 text-right font-medium">Value</th>
-                        <th className="px-4 py-2 text-left font-medium">Current Status</th>
-                        <th className="px-4 py-2 text-left font-medium">Next Step</th>
-                        <th className="px-4 py-2 text-left font-medium">Owner</th>
-                        <th className="px-4 py-2 text-right font-medium">Action</th>
+                        <th className="px-3 py-2 text-left font-medium">Document</th>
+                        <th className="px-3 py-2 text-left font-medium">Counterparty</th>
+                        <th className="px-3 py-2 text-right font-medium">Value</th>
+                        <th className="px-3 py-2 text-left font-medium">Current Status</th>
+                        <th className="px-3 py-2 text-left font-medium">Next Step</th>
+                        <th className="px-3 py-2 text-left font-medium">Owner</th>
+                        <th className="px-3 py-2 text-right font-medium">Action</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -564,7 +541,7 @@ function FinanceWorkbenchPage() {
                           className="border-b border-border/60 transition-colors hover:bg-muted/30"
                         >
                           {/* Document */}
-                          <td className="px-4 py-2.5">
+                          <td className="px-3 py-2.5">
                             <button
                               onClick={() => openDoc(t)}
                               className="text-left font-mono text-[13px] font-semibold tracking-tight text-foreground hover:text-primary"
@@ -586,17 +563,17 @@ function FinanceWorkbenchPage() {
                           </td>
 
                           {/* Counterparty */}
-                          <td className="px-4 py-2.5 text-[13px]">{t.counterparty ?? "—"}</td>
+                          <td className="px-3 py-2.5 text-[13px]">{t.counterparty ?? "—"}</td>
 
                           {/* Value */}
-                          <td className="px-4 py-2.5 text-right">
+                          <td className="px-3 py-2.5 text-right">
                             <span className="num text-[13px] font-medium">
                               {t.amount != null ? fmtMoney(t.amount) : "—"}
                             </span>
                           </td>
 
                           {/* Current Status */}
-                          <td className="px-4 py-2.5">
+                          <td className="px-3 py-2.5">
                             {t.doc_status ? (
                               <StatusPill status={t.doc_status} />
                             ) : (
@@ -606,19 +583,19 @@ function FinanceWorkbenchPage() {
 
                           {/* Next Step — the engine's own required action */}
                           <td
-                            className="max-w-[220px] truncate px-4 py-2.5 text-[13px] text-muted-foreground"
+                            className="max-w-[220px] truncate px-3 py-2.5 text-[13px] text-muted-foreground"
                             title={t.required_action}
                           >
                             {t.required_action}
                           </td>
 
                           {/* Owner */}
-                          <td className="px-4 py-2.5 text-[13px] text-muted-foreground">
+                          <td className="px-3 py-2.5 text-[13px] text-muted-foreground">
                             {OWNER_LABEL[t.owner_role] ?? t.owner_role}
                           </td>
 
                           {/* Action */}
-                          <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                          <td className="whitespace-nowrap px-3 py-2.5 text-right">
                             <div className="inline-flex items-center gap-1.5">
                               <button
                                 onClick={() => openDoc(t)}
@@ -786,6 +763,7 @@ function FinanceWorkbenchPage() {
         </div>
         </div>
       ) : (
+        <EmbeddedPageContext.Provider value={true}>
         <Suspense fallback={<SectionFallback />}>
           {section === "amazon-settlements" && canMatch && <AmazonOrderSettlementPanel />}
           {section === "cash" && <CashPanel />}
@@ -833,6 +811,7 @@ function FinanceWorkbenchPage() {
             </div>
           )}
         </Suspense>
+        </EmbeddedPageContext.Provider>
       )}
     </div>
   );
@@ -863,13 +842,20 @@ function AmazonOrderSettlementPanel() {
   });
   const reset = () => { preview.reset(); match.reset(); setAmount(""); setReference(""); setCreditedOn(""); setVerified(false); };
   const fmt = (p: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(p / 100);
-  const input = "block w-full rounded border px-3 py-2";
+  const input = "mt-1 block w-full rounded-lg border border-border bg-card px-3 py-2 focus:border-primary focus:outline-none";
   const button = "rounded bg-primary px-3 py-2 text-primary-foreground disabled:opacity-50";
   return <>
+  <PageHeader
+    eyebrow="Finance"
+    title="Marketplace settlements"
+    icon={<Store className="h-5 w-5" />}
+    description="Match delivered marketplace orders to their payout, then close them."
+  />
+  <div className="mx-auto w-full max-w-[1440px] space-y-6 px-4 py-6 md:px-8 md:py-8">
   <DemoSettlementPanel />
-  <div className="mx-auto my-6 max-w-4xl space-y-4 rounded border bg-card p-6 text-sm">
-    <h2 className="text-lg font-semibold">Match a delivered Amazon order</h2>
-    <p>Review the Amazon V2 settlement report, then verify the deposit on your bank statement. This does not post an invoice or export to Tally.</p>
+  <Card title="Match a delivered Amazon order">
+  <div className="space-y-4 text-sm">
+    <p className="text-muted-foreground">Review the Amazon V2 settlement report, then verify the deposit on your bank statement. This does not post an invoice or export to Tally.</p>
     <fieldset disabled={preview.isPending || match.isPending} className="grid gap-3 sm:grid-cols-2">
       <label>Amazon order ID<input className={input} value={orderId} onChange={(e) => { reset(); setOrderId(e.target.value); }} /></label>
       <label>Amazon report ID<input className={input} list="amazon-payout-reports" value={reportId} onChange={(e) => { reset(); setReportId(e.target.value); }} /></label>
@@ -894,6 +880,8 @@ function AmazonOrderSettlementPanel() {
         </fieldset>}
     </section>}
   </div>
+  </Card>
+  </div>
   </>;
 }
 
@@ -914,26 +902,49 @@ function DemoSettlementPanel() {
   if (!orders.isLoading && !rows.length) return null;
   const fmt = (p: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(p / 100);
   const data = preview.data;
-  return <div className="mx-auto my-6 max-w-4xl space-y-4 rounded border bg-card p-6 text-sm">
-    <h2 className="text-lg font-semibold">DEMO marketplace orders awaiting settlement</h2>
-    <p className="rounded border border-sem-attention/30 bg-sem-attention/10 p-2 text-xs">
+  const awaiting = rows.filter((o: any) => o.workflow_status !== "closed").length;
+  return <Card
+    title="DEMO marketplace settlements"
+    action={<span className="text-xs text-muted-foreground">{awaiting} awaiting match · {rows.length - awaiting} closed</span>}
+  >
+    <div className="space-y-4 text-sm">
+    <p className="rounded-lg border border-sem-attention/30 bg-sem-attention/10 px-3 py-2 text-xs">
       Simulated settlements for DEMO orders only. No marketplace report is read, and no invoice, receipt, bank entry or Tally posting is created.
     </p>
     {orders.isError && <p role="alert">{orders.error.message}</p>}
-    <table className="w-full text-left">
-      <thead><tr className="border-b text-xs text-muted-foreground"><th className="py-2">Sales order</th><th>Channel</th><th className="text-right">Order total</th><th>Status</th><th /></tr></thead>
-      <tbody>{rows.map((o: any) => <tr key={o.id} className="border-b border-border/60">
-        <td className="py-2">{o.so_number} <span className="ml-1 rounded border border-sem-attention/40 bg-sem-attention/10 px-1.5 py-0.5 text-[10px] font-semibold text-sem-attention">DEMO</span></td>
-        <td>{o.channel}</td>
-        <td className="text-right">{fmtMoney(o.grand_total)}</td>
-        <td>{o.workflow_status === "closed" ? `Closed · ${o.marketplace_settlement?.settlement_id ?? "matched"}` : "Delivered · awaiting match"}</td>
-        <td className="text-right"><button className="text-primary underline" onClick={() => { close.reset(); setSelected(o.id); }}>
-          {o.workflow_status === "closed" ? "View settlement" : "Match settlement"}</button></td>
-      </tr>)}</tbody>
-    </table>
+    {orders.isLoading ? <TableSkeleton rows={3} /> :
+    <TransactionPagination data={rows} getKey={(o: any) => String(o.id)}>
+      {(pageRows) => (
+        <div className="-mx-5 overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="text-[11px] uppercase tracking-wider text-muted-foreground">
+              <tr className="border-b border-border bg-muted/40">
+                <th className="px-5 py-2 text-left font-medium">Sales order</th>
+                <th className="px-4 py-2 text-left font-medium">Channel</th>
+                <th className="px-4 py-2 text-right font-medium">Order total</th>
+                <th className="px-4 py-2 text-left font-medium">Status</th>
+                <th className="px-5 py-2 text-right font-medium">Action</th>
+              </tr>
+            </thead>
+            <tbody>{pageRows.map((o: any) => <tr key={o.id} className={`border-b border-border/60 hover:bg-muted/30 ${selected === o.id ? "bg-primary/5" : ""}`}>
+              <td className="px-5 py-2.5 font-mono text-[13px]">{o.so_number} <span className="ml-1 rounded border border-sem-attention/40 bg-sem-attention/10 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-sem-attention">DEMO</span></td>
+              <td className="px-4 py-2.5">{o.channel}</td>
+              <td className="num px-4 py-2.5 text-right">{fmtMoney(o.grand_total)}</td>
+              <td className="px-4 py-2.5">{o.workflow_status === "closed"
+                ? <span className="inline-flex flex-col"><span className="inline-flex w-fit rounded-full bg-sem-success/15 px-2 py-0.5 text-[11px] font-medium text-sem-success">Closed</span>
+                    <span className="mt-0.5 font-mono text-[11px] text-muted-foreground">{o.marketplace_settlement?.settlement_id ?? "matched"}</span></span>
+                : <span className="inline-flex rounded-full bg-sem-attention/15 px-2 py-0.5 text-[11px] font-medium text-sem-attention">Delivered · awaiting match</span>}</td>
+              <td className="px-5 py-2.5 text-right"><button className={o.workflow_status === "closed" ? "text-xs font-medium text-primary hover:underline" : "rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground"}
+                onClick={() => { close.reset(); setSelected(o.id); }}>
+                {o.workflow_status === "closed" ? "View settlement" : "Match settlement"}</button></td>
+            </tr>)}</tbody>
+          </table>
+        </div>
+      )}
+    </TransactionPagination>}
     {selected && preview.isLoading && <p>Loading the simulated settlement…</p>}
     {preview.isError && <p role="alert">{preview.error.message}</p>}
-    {data && <section className="grid gap-2 border-t pt-4">
+    {data && <section className="grid gap-2 rounded-lg border border-border bg-muted/30 p-4">
       <strong>{data.soNumber} · {data.channel} order {data.externalOrderId} · Settlement {data.settlementId}</strong>
       <p>Order total: {fmt(data.grossPaise)} · {data.feeDescription}: −{fmt(data.feePaise)} · Net payout: <strong>{fmt(data.netPaise)}</strong></p>
       <p>Bank reference (simulated UTR): {data.bankReference}</p>
@@ -942,15 +953,18 @@ function DemoSettlementPanel() {
           onClick={() => close.mutate(data.salesOrderId)}>{close.isPending ? "Closing…" : "Match settlement & close order (simulated)"}</button>}
       {close.isError && <p role="alert">{close.error.message}</p>}
     </section>}
-  </div>;
+    </div>
+  </Card>;
 }
 
 function NavTab({
   label,
+  icon: Icon,
   active = false,
   onClick,
 }: {
   label: string;
+  icon?: LucideIcon;
   active?: boolean;
   onClick?: () => void;
 }) {
@@ -958,63 +972,15 @@ function NavTab({
     <button
       onClick={onClick}
       aria-current={active ? "page" : undefined}
-      className={`whitespace-nowrap border-b-2 px-3.5 py-2.5 text-[13px] font-medium transition-colors ${
-        active ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:border-border hover:text-foreground"
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-[13px] font-medium transition-colors ${
+        active
+          ? "bg-primary text-primary-foreground shadow-sm"
+          : "text-muted-foreground hover:bg-muted/70 hover:text-foreground"
       }`}
     >
+      {Icon && <Icon className="h-4 w-4" />}
       {label}
     </button>
   );
 }
 
-/* ── KPI card — white, thin border, icon tile, big number ── */
-function KpiCard({
-  label,
-  value,
-  sub,
-  icon,
-  tone = "neutral",
-  onClick,
-}: {
-  label: string;
-  value: number;
-  sub: string;
-  icon: React.ReactNode;
-  tone?: "neutral" | "amber" | "blue" | "green";
-  onClick?: () => void;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      className={`rounded-xl border bg-card p-5 text-left shadow-card transition-all duration-200 hover:shadow-card-hover ${
-        onClick ? "cursor-pointer" : "cursor-default"
-      } ${tone === "amber" ? "border-sem-attention/30" : tone === "green" ? "border-sem-success/25" : "border-border"}`}
-    >
-      <div className="flex items-start justify-between gap-3">
-        <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-          {label}
-        </p>
-        <div
-          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${toneCls(tone)}`}
-        >
-          {icon}
-        </div>
-      </div>
-      <div className="num mt-2 text-3xl font-semibold tracking-tight text-foreground">{value}</div>
-      <p className="mt-1 text-xs text-muted-foreground">{sub}</p>
-    </button>
-  );
-}
-
-function toneCls(tone: "neutral" | "amber" | "blue" | "green"): string {
-  switch (tone) {
-    case "amber":
-      return "border-sem-attention/25 bg-sem-attention/10 text-sem-attention";
-    case "blue":
-      return "border-primary/20 bg-primary-soft text-primary";
-    case "green":
-      return "border-sem-success/25 bg-sem-success/10 text-sem-success";
-    default:
-      return "border-primary/20 bg-primary-soft text-primary";
-  }
-}
