@@ -140,14 +140,21 @@ function actionGroup(action: CommandSummary["actions"][number]): ActionGroup {
   return "Upcoming";
 }
 
-function activityType(task: ActivityTask): string {
-  return String(task.doc_type ?? task.docType ?? task.workflow_type ?? task.workflowType ?? "");
+function actionGroupLabel(group: ActionGroup): string {
+  switch (group) {
+    case "Critical":
+      return "Critical";
+    case "Due today":
+      return "Due today";
+    case "Upcoming":
+      return "Upcoming";
+  }
 }
 
 function activityArea(task: ActivityTask): Area {
   const stage = String(task.stage ?? "").toLowerCase();
   const action = String(task.required_action ?? task.requiredAction ?? "").toLowerCase();
-  const type = activityType(task);
+  const type = task.doc_type ?? task.docType ?? "";
   if (/irn|eway|ewb|tally/.test(stage) || /irn|eway|ewb|tally/.test(action)) return "Tally";
   switch (type) {
     case "marketplace_order":
@@ -178,10 +185,6 @@ function activityArea(task: ActivityTask): Area {
     default:
       return "Finance";
   }
-}
-
-function activityTimestamp(task: ActivityTask): string | null {
-  return task.completed_at ?? task.completedAt ?? task.updated_at ?? task.updatedAt ?? null;
 }
 
 export function CommandCentrePage() {
@@ -228,12 +231,13 @@ export function CommandCentrePage() {
   const activities = useMemo(() => {
     const tasks = (activityQuery.data ?? []) as ActivityTask[];
     return tasks
-      .filter((task) => visibleAreas.includes(activityArea(task)))
       .sort((a, b) =>
-        String(activityTimestamp(b) ?? "").localeCompare(String(activityTimestamp(a) ?? "")),
+        String(a.completed_at ?? a.completedAt ?? a.updated_at ?? a.updatedAt ?? "").localeCompare(
+          String(b.completed_at ?? b.completedAt ?? b.updated_at ?? b.updatedAt ?? ""),
+        ),
       )
       .slice(0, 5);
-  }, [activityQuery.data, visibleAreas]);
+  }, [activityQuery.data]);
 
   const forecast = cashForecastQuery.data as CashForecast | undefined;
   const forecastTotals = forecast?.periods
@@ -245,6 +249,8 @@ export function CommandCentrePage() {
         { inflows: 0, outflows: 0 },
       )
     : null;
+
+  const today = localToday();
 
   function openDocument(
     docType: string,
@@ -273,7 +279,7 @@ export function CommandCentrePage() {
 
   function openActivity(task: ActivityTask) {
     openDocument(
-      activityType(task),
+      task.doc_type ?? task.docType ?? "",
       String(task.doc_id ?? task.docId ?? ""),
       task.stage,
       task.linked_docs ?? task.linkedDocs,
@@ -314,7 +320,6 @@ export function CommandCentrePage() {
     (total, area) => total + (summary.actionCounts[area] ?? 0),
     0,
   );
-  const today = localToday();
   const healthDescription =
     summary.health.status === "Healthy"
       ? "Key business indicators are reporting normally."
@@ -360,7 +365,110 @@ export function CommandCentrePage() {
         }
       />
 
-      <main className="mx-auto w-full max-w-[1600px] space-y-6 px-4 py-6 md:px-8 md:py-8">
+      <main className="mx-auto w-full max-w-[1600px] space-y-8 px-4 py-6 md:px-8 md:py-8">
+        {/* ── Four primary KPI cards ── */}
+        <section
+          aria-label="Primary business metrics"
+          className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"
+        >
+          {financeVisible && (
+            <button
+              type="button"
+              onClick={() => void navigate({ to: "/app/cash-flow" })}
+              className="rounded-2xl border border-border bg-card p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Cash available
+                </span>
+                <Banknote className="h-4 w-4 text-primary" />
+              </div>
+              <div className="mt-2 flex items-baseline gap-1">
+                <span className="text-2xl font-semibold tracking-tight">{cashValue}</span>
+              </div>
+              <div className="mt-3 block border-t border-border/70 pt-3 text-xs text-muted-foreground">
+                {cashForecastQuery.isLoading
+                  ? "Loading 30-day forecast…"
+                  : cashForecastQuery.isError
+                    ? "Forecast unavailable"
+                    : forecastTotals
+                      ? `Next 30d: in ${fmtMoney(forecastTotals.inflows)} · out ${fmtMoney(forecastTotals.outflows)}`
+                      : "Forecast unavailable"}
+              </div>
+              <span className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-primary">
+                View cash forecast <ArrowRight className="h-3.5 w-3.5" />
+              </span>
+            </button>
+          )}
+          {financeVisible && (
+            <button
+              type="button"
+              onClick={() => void navigate({ to: "/app/invoices" })}
+              className="rounded-2xl border border-border bg-card p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Receivables overdue
+                </span>
+                <FileCheck2 className="h-4 w-4 text-primary" />
+              </div>
+              <div className="mt-2 flex items-baseline gap-1">
+                <span className="text-2xl font-semibold tracking-tight">{receivablesValue}</span>
+              </div>
+              <div className="mt-3 block border-t border-border/70 pt-3 text-xs text-muted-foreground">
+                {summary.kpis.receivables.partial
+                  ? "Invoice data is incomplete"
+                  : `${summary.kpis.receivables.overdueCount} overdue customer invoices`}
+              </div>
+            </button>
+          )}
+          {financeVisible && (
+            <button
+              type="button"
+              onClick={() => void navigate({ to: "/app/purchases" })}
+              className="rounded-2xl border border-border bg-card p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Payables due
+                </span>
+                <FileCheck2 className="h-4 w-4 text-primary" />
+              </div>
+              <div className="mt-2 flex items-baseline gap-1">
+                <span className="text-2xl font-semibold tracking-tight">{payablesValue}</span>
+              </div>
+              <div className="mt-3 block border-t border-border/70 pt-3 text-xs text-muted-foreground">
+                {summary.kpis.payables.partial
+                  ? "Supplier invoice data is incomplete"
+                  : `${summary.kpis.payables.dueCount} due now · ${summary.kpis.payables.overdueCount} overdue`}
+              </div>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void navigate({ to: "/app/tasks" })}
+            className="rounded-2xl border border-border bg-card p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                Requires attention
+              </span>
+              <Activity className="h-4 w-4 text-primary" />
+            </div>
+            <div className="mt-2 flex items-baseline gap-1">
+              <span className="text-2xl font-semibold tracking-tight">
+                {summary.actionsPartial ? "Unavailable" : actionCount}
+              </span>
+            </div>
+            <div className="mt-3 block border-t border-border/70 pt-3 text-xs text-muted-foreground">
+              {summary.actionsPartial
+                ? "Some attention sources could not be checked"
+                : "Open actions across your work areas"}
+            </div>
+          </button>
+        </section>
+
+        {/* ── Business health band ── */}
         <section className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between sm:p-5">
           <div className="flex items-start gap-3">
             <span
@@ -391,114 +499,20 @@ export function CommandCentrePage() {
           </span>
         </section>
 
-        <section
-          aria-label="Primary business metrics"
-          className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"
-        >
-          {financeVisible && (
-            <button
-              type="button"
-              onClick={() => void navigate({ to: "/app/cash-flow" })}
-              className="rounded-2xl border border-border bg-card p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md sm:p-5"
-            >
-              <span className="flex items-center justify-between gap-3">
-                <span className="text-xs font-medium text-muted-foreground">Cash available</span>
-                <Banknote className="h-4 w-4 text-primary" />
-              </span>
-              <span className="num mt-3 block text-2xl font-semibold tracking-tight">
-                {cashValue}
-              </span>
-              <span className="mt-3 block border-t border-border/70 pt-3 text-xs text-muted-foreground">
-                {cashForecastQuery.isLoading
-                  ? "Loading 30-day forecast…"
-                  : cashForecastQuery.isError
-                    ? "30-day forecast unavailable"
-                    : forecastTotals
-                      ? `Next 30d: in ${fmtMoney(forecastTotals.inflows)} · out ${fmtMoney(forecastTotals.outflows)}`
-                      : "30-day forecast unavailable"}
-              </span>
-              <span className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-primary">
-                View cash forecast <ArrowRight className="h-3.5 w-3.5" />
-              </span>
-            </button>
-          )}
-
-          {financeVisible && (
-            <button
-              type="button"
-              onClick={() => void navigate({ to: "/app/invoices" })}
-              className="rounded-2xl border border-border bg-card p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md sm:p-5"
-            >
-              <span className="flex items-center justify-between gap-3">
-                <span className="text-xs font-medium text-muted-foreground">
-                  Receivables overdue
-                </span>
-                <FileCheck2 className="h-4 w-4 text-primary" />
-              </span>
-              <span className="num mt-3 block text-2xl font-semibold tracking-tight">
-                {receivablesValue}
-              </span>
-              <span className="mt-3 block border-t border-border/70 pt-3 text-xs text-muted-foreground">
-                {summary.kpis.receivables.partial
-                  ? "Invoice data is incomplete"
-                  : `${summary.kpis.receivables.overdueCount} overdue customer invoices`}
-              </span>
-            </button>
-          )}
-
-          {financeVisible && (
-            <button
-              type="button"
-              onClick={() => void navigate({ to: "/app/purchases" })}
-              className="rounded-2xl border border-border bg-card p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md sm:p-5"
-            >
-              <span className="flex items-center justify-between gap-3">
-                <span className="text-xs font-medium text-muted-foreground">Payables due</span>
-                <FileCheck2 className="h-4 w-4 text-primary" />
-              </span>
-              <span className="num mt-3 block text-2xl font-semibold tracking-tight">
-                {payablesValue}
-              </span>
-              <span className="mt-3 block border-t border-border/70 pt-3 text-xs text-muted-foreground">
-                {summary.kpis.payables.partial
-                  ? "Supplier invoice data is incomplete"
-                  : `${summary.kpis.payables.dueCount} due now · ${summary.kpis.payables.overdueCount} overdue`}
-              </span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => void navigate({ to: "/app/tasks" })}
-            className="rounded-2xl border border-border bg-card p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md sm:p-5"
-          >
-            <span className="flex items-center justify-between gap-3">
-              <span className="text-xs font-medium text-muted-foreground">Requires attention</span>
-              <Activity className="h-4 w-4 text-primary" />
-            </span>
-            <span className="num mt-3 block text-2xl font-semibold tracking-tight">
-              {summary.actionsPartial ? "Unavailable" : actionCount}
-            </span>
-            <span className="mt-3 block border-t border-border/70 pt-3 text-xs text-muted-foreground">
-              {summary.actionsPartial
-                ? "Some attention sources could not be checked"
-                : "Open actions across your work areas"}
-            </span>
-          </button>
-        </section>
-
+        {/* ── Requires attention — single central queue ── */}
         <section className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
           <div className="flex flex-col gap-3 border-b border-border/70 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
             <div>
               <div className="flex flex-wrap items-baseline gap-2">
-                <h2 className="text-lg font-semibold tracking-tight">Requires attention</h2>
-                <span className="num text-sm font-semibold text-muted-foreground">
-                  {summary.actionsPartial ? "Unavailable" : actionCount}
-                </span>
+                <h2 className="text-lg font-semibold tracking-tight">
+                  Requires attention
+                  <span className="ml-2 text-sm font-semibold text-muted-foreground">
+                    {summary.actionsPartial ? "—" : actionCount}
+                  </span>
+                </h2>
               </div>
               <p className="mt-1 text-sm text-muted-foreground">
-                Workflow tasks, stock alerts and marketplace exceptions; showing the five most
-                urgent.
+                Workflow tasks, stock alerts and marketplace exceptions; each issue appears once.
               </p>
             </div>
             <Link
@@ -522,7 +536,7 @@ export function CommandCentrePage() {
                     : "border-border text-muted-foreground hover:border-primary/30 hover:text-foreground"
                 }`}
               >
-                {group}
+                {group === "All" ? "All" : actionGroupLabel(group)}
               </button>
             ))}
           </div>
@@ -549,7 +563,7 @@ export function CommandCentrePage() {
                 return (
                   <section key={group} aria-label={`${group} actions`}>
                     <h3 className="mb-2 text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-                      {group}
+                      {actionGroupLabel(group)}
                     </h3>
                     <div className="space-y-2">
                       {rows.map((action) => {
@@ -622,10 +636,11 @@ export function CommandCentrePage() {
           </div>
         </section>
 
+        {/* ── Today's operational summary ── */}
         <section className="grid gap-6 xl:grid-cols-[1.05fr_0.95fr]">
           <div className="rounded-2xl border border-border bg-card p-4 shadow-sm sm:p-5">
             <div className="mb-4">
-              <h2 className="text-lg font-semibold tracking-tight">Today’s operational summary</h2>
+              <h2 className="text-lg font-semibold tracking-tight">Today's operational summary</h2>
               <p className="mt-1 text-sm text-muted-foreground">
                 Open workflow tasks only; each count opens its filtered register.
               </p>
@@ -694,6 +709,7 @@ export function CommandCentrePage() {
             </div>
           </div>
 
+          {/* ── Recent activity ── */}
           <div className="rounded-2xl border border-border bg-card p-4 shadow-sm sm:p-5">
             <div className="mb-4 flex items-start justify-between gap-3">
               <div>
@@ -728,8 +744,13 @@ export function CommandCentrePage() {
             ) : (
               <ul className="divide-y divide-border/70">
                 {activities.map((task, index) => {
-                  const date = activityTimestamp(task);
-                  const docType = activityType(task);
+                  const date =
+                    task.completed_at ??
+                    task.completedAt ??
+                    task.updated_at ??
+                    task.updatedAt ??
+                    null;
+                  const docType = task.doc_type ?? task.docType ?? "";
                   const docNumber = task.doc_number ?? task.docNumber;
                   return (
                     <li

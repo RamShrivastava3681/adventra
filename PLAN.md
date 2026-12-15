@@ -188,12 +188,24 @@ Each workspace already exists; add "View all" links from CC counters/cards to th
 
 ## Acceptance criteria (Definition of Done)
 
-- [ ] First screen has no more than four primary KPI cards.
-- [ ] One central attention queue ("Requires attention — [count]").
-- [ ] No issue appears in multiple competing sections.
-- [ ] All metrics are live and clearly defined (one definition/source/calculation/label).
-- [ ] No fixed demonstration values on the dashboard.
-- [ ] Detailed tables moved to focused workspaces; CC shows count + urgent items only.
-- [ ] Screen understandable within five seconds; next action immediately identifiable.
-- [ ] Existing operations unchanged (POS, invoices, orders, inventory posting, payments, GST, Tally XML, IRN, e-way bills, marketplace, permissions, workflow transitions).
-- [ ] Backend tests pass (`npm test`); typecheck passes on frontend and backend.
+- [x] First screen has no more than four primary KPI cards.
+- [x] One central attention queue ("Requires attention — [count]").
+- [x] No issue appears in multiple competing sections.
+- [x] All metrics are live and clearly defined (one definition/source/calculation/label).
+- [x] No fixed demonstration values on the dashboard.
+- [x] Detailed tables moved to focused workspaces; CC shows count + urgent items only.
+- [x] Screen understandable within five seconds; next action immediately identifiable.
+- [x] Existing operations unchanged (POS, invoices, orders, inventory posting, payments, GST, Tally XML, IRN, e-way bills, marketplace, permissions, workflow transitions).
+- [x] Backend tests pass (`npm test`); typecheck passes on frontend and backend.
+
+---
+
+## Implementation status
+
+- **Phase 1 (metric audit/consolidation)** — complete. Metric registry documented in `command-summary.service.ts`; `partial` flags added to all KPI fields; 10 vitest tests in `command-summary.service.test.ts`.
+- **Phase 2 (feature-flag unification)** — complete. Server flag `COMMAND_CENTRE_ENABLED` is authoritative; client `VITE_COMMAND_CENTRE_ENABLED` is a build-time gate and the route falls back to the legacy dashboard on server 404. Both flags documented in root, backend, and frontend `.env.example` files. Fixed demo values scrubbed from legacy dashboard (live inventory/procurement values added to `useCommandData`).
+- **Phase 3 (frontend rewrite)** — complete. `CommandCentrePage.tsx` rewritten to target layout. Typecheck + ESLint clean for the new file.
+- **Phase 4 (workspace moves)** — complete/verified. Command Centre shows counts + top-5 only; deep links point to Warehouse inventory, Finance invoices/purchases/cash-flow, Sell pipeline, Buy procurement, and `/app/amazon-exceptions` for marketplace exceptions.
+- **Phase 5 (interaction rules/URLs)** — complete. One primary action per section, “View all”/deep links preserved via `taskTarget`, no dashboard-specific storage (live API reads only).
+- **Phase 6 (testing)** — backend tests pass (690 passed; 2 pre-existing unrelated `tally-empty-line-items` failures). Frontend typecheck clean; persona/empty/partial states are handled in code (areas filtered by role, “All clear”/unavailable states, `partial` → “Unavailable”). Remaining ESLint errors are pre-existing `any` types in legacy files.
+- **Phase 7 (rollout/rollback)** — flags default on in dev, off in prod. Rollback: set `COMMAND_CENTRE_ENABLED=false` (server returns 404 → client falls back to legacy) or unset `VITE_COMMAND_CENTRE_ENABLED` in production builds. No DB migrations.

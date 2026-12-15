@@ -407,8 +407,15 @@ export function useCommandData() {
     }
     const alerts: InventoryAlert[] = [];
     let healthy = 0;
+    let inventoryValue = 0;
+    let hasCost = false;
     for (const p of products) {
       const stock = stockOf(p);
+      const cost = num(pick(p, "unitCost", "unit_cost", "costPrice", "cost_price"));
+      if (cost > 0) {
+        hasCost = true;
+        inventoryValue += Math.max(stock, 0) * cost;
+      }
       const rlRaw = pick(p, "reorderLevel", "reorder_level");
       const rl = rlRaw === undefined || rlRaw === null ? null : num(rlRaw);
       const hint = reorderHint.get(String(p.id)) ?? 0;
@@ -457,7 +464,15 @@ export function useCommandData() {
     });
     const out = alerts.filter((a) => a.status === "Out of Stock").length;
     const low = alerts.filter((a) => a.status !== "Out of Stock").length;
-    return { alerts: alerts.slice(0, 6), all: alerts, healthy, out, low, total: products.length };
+    return {
+      alerts: alerts.slice(0, 6),
+      all: alerts,
+      healthy,
+      out,
+      low,
+      total: products.length,
+      value: hasCost ? inventoryValue : null,
+    };
   }, [productsQ.data, movementsQ.data, forecastVarsQ.data]);
 
   // ── Operational alerts (merged, ordered by importance) ──
@@ -611,6 +626,14 @@ export function useCommandData() {
     const delayed = grns.filter((g: any) => ["delayed", "pending", "overdue"].includes(st(g)));
     return {
       count: pos.length,
+      value: pos.reduce(
+        (s, o) =>
+          s +
+          num(
+            pick(o, "grandTotal", "grand_total", "totalAmount", "total_amount", "total", "amount"),
+          ),
+        0,
+      ),
       pendingConfirm: pendingConfirm.length,
       delayedGrn: delayed.length,
       pendingConfirmRows: pendingConfirm.slice(0, 4),

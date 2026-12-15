@@ -624,7 +624,7 @@ function ProcurementWorkbenchPage() {
       </div>
 
       {section === "workbench" ? (
-        <div className="mx-auto w-full max-w-[1440px] space-y-8 px-4 py-8 md:px-10 md:py-10">
+        <div className="mx-auto w-full max-w-[1440px] space-y-6 px-4 py-6 md:px-8 md:py-8 xl:px-10 xl:py-10">
           {/* ── KPI cards — premium round design ── */}
           <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
             {loading ? (
@@ -669,22 +669,22 @@ function ProcurementWorkbenchPage() {
           </div>
 
           {/* ── Search & filters — compact row ── */}
-          <div className="flex flex-wrap items-center gap-4">
-            <div className="relative flex-1 min-w-[260px]">
+          <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-border bg-card p-3 shadow-sm">
+            <div className="relative min-w-[260px] flex-1">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search document, supplier…"
                 aria-label="Search procurement work items"
-                className="w-full h-10 pl-10 pr-4 rounded-xl border border-border bg-card px-4 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+                className="h-10 w-full rounded-xl border border-border bg-background pl-10 pr-4 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
               />
             </div>
             <select
               value={supplier}
               onChange={(e) => setSupplier(e.target.value)}
               aria-label="Filter by supplier"
-              className="h-10 min-w-[200px] rounded-xl border border-border bg-card px-4 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+              className="h-10 min-w-[200px] rounded-xl border border-border bg-background px-4 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
             >
               <option value="all">All suppliers</option>
               {supplierOptions.map((n) => (
@@ -697,7 +697,7 @@ function ProcurementWorkbenchPage() {
               value={owner}
               onChange={(e) => setOwner(e.target.value)}
               aria-label="Filter by owner"
-              className="h-10 min-w-[180px] rounded-xl border border-border bg-card px-4 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
+              className="h-10 min-w-[180px] rounded-xl border border-border bg-background px-4 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
             >
               <option value="all">All owners</option>
               {ownerOptions.map((o) => (
@@ -709,9 +709,9 @@ function ProcurementWorkbenchPage() {
           </div>
 
           {/* ── Main content: work items + right rail ── */}
-          <div className="grid gap-8 lg:grid-cols-[3fr_340px]">
+          <div className="grid min-w-0 grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_320px] xl:gap-8">
             {/* LEFT — Procurement work items */}
-            <section className="space-y-5">
+            <section className="min-w-0 space-y-5">
               <div className="flex items-center justify-between">
                 <div>
                   <h2 className="text-lg font-semibold text-foreground">Procurement work items</h2>
@@ -740,7 +740,7 @@ function ProcurementWorkbenchPage() {
                   </p>
                 </div>
               ) : (
-                <div className="-mx-4 overflow-x-auto">
+                <div className="overflow-x-auto rounded-2xl border border-border bg-card shadow-sm">
                   <table className="table-premium w-full min-w-[720px] text-sm">
                     <thead className="text-left text-[10px] uppercase tracking-wider text-muted-foreground">
                       <tr className="border-b border-border/60">
@@ -864,8 +864,8 @@ function ProcurementWorkbenchPage() {
             </section>
 
             {/* RIGHT rail — Priority attention + Upcoming deliveries */}
-            <div className="space-y-8">
-              <section className="space-y-5">
+            <div className="grid min-w-0 gap-6 md:grid-cols-2 xl:grid-cols-1">
+              <section className="min-w-0 space-y-5 rounded-2xl border border-border bg-card p-5 shadow-sm">
                 <div className="flex items-center justify-between">
                   <h2 className="text-lg font-semibold text-foreground">Priority attention</h2>
                   <button
@@ -968,7 +968,7 @@ function ProcurementWorkbenchPage() {
 
               {/* Upcoming deliveries */}
               {hasDeliveryData && (
-                <section>
+                <section className="min-w-0 rounded-2xl border border-border bg-card p-5 shadow-sm">
                   <div className="flex items-center justify-between mb-4">
                     <h2 className="text-lg font-semibold text-foreground">Upcoming deliveries</h2>
                     <button
@@ -1153,29 +1153,27 @@ function PremiumKpiCard({
   tone?: "neutral" | "amber" | "blue" | "green";
 }) {
   return (
-    <button
-      className={`rounded-xl border border-border bg-card p-5 text-left shadow-sm hover:border-primary/30 transition-all cursor-default`}
-    >
+    <div className="rounded-2xl border border-border/80 bg-card p-5 text-left shadow-sm transition-all hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md">
       <div className="flex items-start justify-between gap-3">
         <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
           {label}
         </p>
         <div
-          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${toneCls(tone)}`}
+          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${toneCls(tone)}`}
         >
           {icon}
         </div>
       </div>
-      <div className="num mt-2 text-2xl font-semibold tracking-tight text-foreground">{value}</div>
+      <div className="num mt-3 text-2xl font-semibold tracking-tight text-foreground">{value}</div>
       <p className="mt-1 text-xs text-muted-foreground">{sub}</p>
-    </button>
+    </div>
   );
 }
 
 /* ── Premium KPI Skeleton ── */
 function PremiumKpiSkeleton() {
   return (
-    <div className="rounded-xl border border-border bg-card p-5 text-left shadow-sm">
+    <div className="rounded-2xl border border-border/80 bg-card p-5 text-left shadow-sm">
       <div className="flex items-start justify-between gap-3">
         <div className="h-3 w-32 rounded-full bg-muted/40 animate-pulse" />
         <div className="h-9 w-9 rounded-full bg-muted/40 animate-pulse" />
