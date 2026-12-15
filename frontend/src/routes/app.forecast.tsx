@@ -1014,10 +1014,9 @@ function SKUTable({
       </div>
 
       {/* ── Tablet & desktop: full table ── */}
-      {/* Scrolls horizontally on tablet / narrow-desktop widths; falls back to
-          clip on xl+ where the table fits so the sticky thead can stick to the
-          viewport instead of to this wrapper's scrollport */}
-      <div className="hidden overflow-x-auto rounded-t-xl md:block xl:overflow-x-clip">
+      {/* Always scrolls horizontally: real catalogue names are long, so the
+          table can be wider than the screen even on large monitors. */}
+      <div className="hidden overflow-x-auto rounded-t-xl md:block">
         <table className="w-full min-w-[980px] text-sm">
           <thead className="sticky top-14 z-10 md:top-0">
             <tr className="border-b border-border bg-muted/40">
@@ -1213,8 +1212,8 @@ function TableRow({
                 {product.sku.slice(0, 2).toUpperCase() || "?"}
               </div>
             )}
-            <div className="min-w-0">
-              <div className="truncate text-sm font-semibold text-foreground">{product.name}</div>
+            <div className="min-w-0 max-w-[340px]">
+              <div className="truncate text-sm font-semibold text-foreground" title={product.name}>{product.name}</div>
               <div className="mt-0.5 truncate text-xs text-muted-foreground">
                 {product.sku}
                 {product.category && <> · {product.category}</>}
