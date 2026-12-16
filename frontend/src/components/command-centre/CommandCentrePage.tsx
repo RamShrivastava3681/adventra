@@ -418,7 +418,6 @@ export function CommandCentrePage() {
   return (
     <div className="min-h-full bg-background pb-10">
       <PageHeader
-        eyebrow="Command Centre"
         title={`Good ${new Date().getHours() < 12 ? "morning" : new Date().getHours() < 17 ? "afternoon" : "evening"}, ${userName}`}
         description={user?.companyName ? user.companyName : "Your live operating overview"}
         icon={<Activity className="h-5 w-5" />}

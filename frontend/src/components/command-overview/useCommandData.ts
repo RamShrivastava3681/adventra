@@ -18,10 +18,6 @@ function apiRows(value: unknown, resource: string): ApiRow[] {
   return value;
 }
 
-function nullableString(value: unknown): string | null {
-  return typeof value === "string" ? value : null;
-}
-
 export function pick(obj: unknown, ...keys: string[]): unknown {
   if (!isApiRow(obj)) return undefined;
   for (const key of keys) {
@@ -33,12 +29,6 @@ export function pick(obj: unknown, ...keys: string[]): unknown {
 export function num(value: unknown): number {
   const parsed = Number(value);
   return Number.isNaN(parsed) ? 0 : parsed;
-}
-
-function parseYMD(value?: string | null): number {
-  if (!value) return Infinity;
-  const timestamp = Date.parse(String(value).slice(0, 10));
-  return Number.isNaN(timestamp) ? Infinity : timestamp;
 }
 
 export type AreaKey = "Sales" | "Procurement" | "Warehouse" | "Finance" | "Checker";
@@ -79,35 +69,6 @@ export interface OpAlert {
   to: string;
 }
 
-const DOC_PATH: Record<string, string> = {
-  sales_order: "/app/sales-orders",
-  sales_invoice: "/app/invoices",
-  proforma: "/app/proformas",
-  purchase_order: "/app/purchase-orders",
-  purchase_invoice: "/app/purchases",
-  payment: "/app/queue",
-  grn: "/app/grn",
-  dispatch: "/app/dispatches",
-};
-
-const TASK_AREA: Record<string, AreaKey> = {
-  sales_order: "Sales",
-  sales_invoice: "Sales",
-  proforma: "Sales",
-  purchase_order: "Procurement",
-  purchase_invoice: "Procurement",
-  payment: "Finance",
-  grn: "Warehouse",
-  dispatch: "Warehouse",
-};
-
-function taskDocLabel(task: ApiRow): string {
-  const number = task.doc_number ?? task.docNumber ?? null;
-  const type = String(task.doc_type ?? task.docType ?? "");
-  const label = type.replace(/_/g, " ").replace(/\b\w/g, (letter: string) => letter.toUpperCase());
-  return number ? `${label} ${number}` : label || "Document";
-}
-
 /**
  * Fallback data used only while the unified Command Centre endpoint is disabled.
  * The detailed inventory, alert and finance registers remain in their workspaces.
@@ -141,11 +102,6 @@ export function useCommandData() {
     queryFn: async () => apiRows(await api.purchaseInvoices.list("all"), "purchase invoices"),
     staleTime: 30_000,
   });
-  const debtorsQ = useQuery({
-    queryKey: ["cmd-debtors"],
-    queryFn: async () => apiRows(await api.debtors.list(), "debtors"),
-    staleTime: 60_000,
-  });
   const salesOrdersQ = useQuery({
     queryKey: ["cmd-sales-orders"],
     queryFn: async () => apiRows(await api.goodsSalesOrders.list(), "sales orders"),
@@ -170,7 +126,6 @@ export function useCommandData() {
     cashForecastQ.isLoading ||
     invoicesQ.isLoading ||
     purchasesQ.isLoading ||
-    debtorsQ.isLoading ||
     salesOrdersQ.isLoading ||
     dispatchesQ.isLoading ||
     tasksQ.isLoading;
@@ -224,7 +179,6 @@ export function useCommandData() {
       dueSoonTotal: dueSoon.reduce((sum, invoice) => sum + num(invoice.amount), 0),
       overdueCount: overdue.length,
       overdueTotal: overdue.reduce((sum, invoice) => sum + num(invoice.amount), 0),
-      overdue,
     };
   }, [invoicesQ.data]);
 
@@ -251,93 +205,6 @@ export function useCommandData() {
       overdueTotal: overdue.reduce((sum, purchase) => sum + num(purchase.amount), 0),
     };
   }, [purchasesQ.data]);
-
-  const debtorName = useMemo(() => {
-    const names = new Map<string, string>();
-    for (const debtor of debtorsQ.data ?? []) {
-      if (typeof debtor.id === "string") {
-        names.set(debtor.id, typeof debtor.name === "string" ? debtor.name : debtor.id);
-      }
-    }
-    return (id?: string | null) => (id ? (names.get(id) ?? "—") : "—");
-  }, [debtorsQ.data]);
-
-  const priorities = useMemo<PriorityRow[]>(() => {
-    const rows: PriorityRow[] = [];
-    for (const task of tasksQ.data ?? []) {
-      const docType = String(task.doc_type ?? task.docType ?? "");
-      const area: AreaKey = TASK_AREA[docType] ?? "Finance";
-      const ownerRole = String(task.owner_role ?? task.ownerRole ?? "");
-      const finalArea: AreaKey =
-        /checker/i.test(ownerRole) ||
-        (/review|approval/i.test(String(task.required_action ?? "")) && area !== "Warehouse")
-          ? /checker/i.test(ownerRole)
-            ? "Checker"
-            : area
-          : area;
-      const due = nullableString(task.due_date ?? task.dueDate);
-      const overdue = (!!due && daysBetween(due) > 0) || String(task.priority) === "urgent";
-      rows.push({
-        id: String(task.id),
-        area: finalArea,
-        item: taskDocLabel(task),
-        itemSub: String(task.counterparty ?? task.required_action ?? "").slice(0, 80) || undefined,
-        owner: ownerRole
-          ? ownerRole.replace(/_/g, " ").replace(/\b\w/g, (letter: string) => letter.toUpperCase())
-          : "Operations",
-        nextStep: String(task.required_action ?? task.requiredAction ?? "Review document"),
-        targetDate: due,
-        overdue,
-        approaching: !!due && !overdue && daysBetween(due) >= -3,
-        to: DOC_PATH[docType] ?? "/app/tasks",
-      });
-    }
-    if (rows.length < 4) {
-      for (const invoice of receivables.overdue.slice(0, 3)) {
-        rows.push({
-          id: `recv-${invoice.id}`,
-          area: "Finance",
-          item: `Overdue invoice ${invoice.invoice_number ?? ""}`.trim(),
-          itemSub: typeof invoice.debtor_id === "string" ? debtorName(invoice.debtor_id) : "—",
-          owner: "Treasury",
-          nextStep: "Follow up with customer",
-          targetDate: nullableString(invoice.due_date),
-          overdue: true,
-          approaching: false,
-          to: "/app/invoices",
-        });
-      }
-    }
-    if (rows.length < 6) {
-      for (const dispatch of (dispatchesQ.data ?? [])
-        .filter((item) =>
-          ["on_hold", "hold"].includes(
-            String(item.status ?? item.shipping_status ?? "").toLowerCase(),
-          ),
-        )
-        .slice(0, 2)) {
-        rows.push({
-          id: `disp-${dispatch.id}`,
-          area: "Warehouse",
-          item: `Dispatch ${pick(dispatch, "dispatchNumber", "dispatch_number", "dispatch_no") ?? ""} on hold`.trim(),
-          itemSub: nullableString(pick(dispatch, "customerName", "customer_name")) ?? undefined,
-          owner: "Warehouse",
-          nextStep: "Prepare dispatch",
-          targetDate: nullableString(
-            pick(dispatch, "expectedDate", "expected_date", "createdAt", "created_at"),
-          ),
-          overdue: false,
-          approaching: true,
-          to: "/app/dispatches",
-        });
-      }
-    }
-    rows.sort((a, b) => {
-      const rank = (row: PriorityRow) => (row.overdue ? 0 : row.approaching ? 1 : 2);
-      return rank(a) - rank(b) || parseYMD(a.targetDate) - parseYMD(b.targetDate);
-    });
-    return rows.slice(0, 8);
-  }, [tasksQ.data, receivables.overdue, dispatchesQ.data, debtorName]);
 
   const sales = useMemo(() => {
     const orders = salesOrdersQ.data ?? [];
@@ -409,8 +276,6 @@ export function useCommandData() {
     cashForecast: cashForecastQ.data,
     receivables,
     payables,
-    debtorName,
-    priorities,
     sales,
     pendingByWorkflow,
     openTaskCount: (tasksQ.data ?? []).length,
@@ -421,7 +286,6 @@ export function useCommandData() {
         void cashForecastQ.refetch();
         void invoicesQ.refetch();
         void purchasesQ.refetch();
-        void debtorsQ.refetch();
         void salesOrdersQ.refetch();
         void dispatchesQ.refetch();
         void tasksQ.refetch();

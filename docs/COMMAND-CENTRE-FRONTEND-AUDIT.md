@@ -106,7 +106,8 @@ The recent activity source is limited to completed workflow tasks, so it cannot 
 - Added work-area filtering to the attention queue, corrected recent activity to newest-first using a copied array, and clarified the 30-day cash-forecast values.
 - Replaced the legacy dashboard's repeated, static and mock-data sections with a compact live-data fallback. API failures are presented as unavailable, and the feature-flag/404 compatibility gate and existing workspace navigation remain intact.
 - Removed the separate “Business health unavailable” banner from the fallback dashboard.
-- Reduced the legacy fallback hook to the nine data families it still displays; inventory, suppliers, purchase orders, stock movement and alert aggregations remain in their dedicated workspaces.
+- Removed the fallback-only “Requires attention” KPI and section, which could only display unavailable workflow data; the enabled Command Centre retains its live attention queue.
+- Reduced the legacy fallback hook to the eight data families it still displays; inventory, suppliers, purchase orders, debtors, stock movement, and alert aggregations remain in their dedicated workspaces.
 - Procurement workbench presentation and KPI cards were also refined separately: active purchase orders, open supplier invoices, proformas and suppliers link to their registers.
 - No backend files, API contracts, role scopes or transactional workflows were changed.
 

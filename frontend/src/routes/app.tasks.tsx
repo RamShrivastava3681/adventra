@@ -50,6 +50,7 @@ type QueueTab = "open" | "mine" | "due_today" | "overdue" | "completed";
 type Area = "Sales" | "Procurement" | "Warehouse" | "Finance" | "Tally" | "Marketplace" | "Other";
 
 const PAGE_SIZE = 15;
+const TASK_OVERDUE_AFTER_MS = 24 * 60 * 60 * 1000;
 const AREA_BY_TYPE: Record<string, Area> = {
   sales_order: "Sales",
   sales_invoice: "Sales",
@@ -81,9 +82,35 @@ function dueDay(task: WorkflowTask): string | null {
   return task.due_date ? String(task.due_date).slice(0, 10) : null;
 }
 
-function isOverdue(task: WorkflowTask): boolean {
+function taskCreatedAt(task: WorkflowTask): number | null {
+  if (!task.created_at) return null;
+  const timestamp = Date.parse(task.created_at);
+  return Number.isNaN(timestamp) ? null : timestamp;
+}
+
+function taskDueDate(task: WorkflowTask): string | null {
+  const createdAt = taskCreatedAt(task);
+  return createdAt === null
+    ? (task.due_date ?? null)
+    : new Date(createdAt + TASK_OVERDUE_AFTER_MS).toISOString();
+}
+
+function isOverdue(task: WorkflowTask, now = Date.now()): boolean {
+  if (task.status === "done") return false;
+  const createdAt = taskCreatedAt(task);
+  if (createdAt !== null) return now - createdAt >= TASK_OVERDUE_AFTER_MS;
   const due = dueDay(task);
-  return !!task.overdue || (!!due && due < localToday() && task.status !== "done");
+  return !!task.overdue || (!!due && due < localToday());
+}
+
+function isDueToday(task: WorkflowTask, today: string, now: number): boolean {
+  if (task.status === "done") return false;
+  const createdAt = taskCreatedAt(task);
+  if (createdAt !== null) {
+    const age = now - createdAt;
+    return age >= 0 && age < TASK_OVERDUE_AFTER_MS;
+  }
+  return dueDay(task) === today && !isOverdue(task, now);
 }
 
 function taskType(task: WorkflowTask): string {
@@ -165,6 +192,12 @@ export function TasksPage({ embedded = false }: { embedded?: boolean } = {}) {
   const [priority, setPriority] = useState("all");
   const [workflow, setWorkflow] = useState(searchParams.workflow ?? "all");
   const [page, setPage] = useState(1);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     setArea(searchParams.area ?? "all");
@@ -193,15 +226,15 @@ export function TasksPage({ embedded = false }: { embedded?: boolean } = {}) {
   );
   const today = localToday();
   const mineCount = openTasks.filter((task) => task.assigned_user === user?.id).length;
-  const dueTodayCount = openTasks.filter((task) => dueDay(task) === today).length;
-  const overdueCount = openTasks.filter(isOverdue).length;
+  const dueTodayCount = openTasks.filter((task) => isDueToday(task, today, now)).length;
+  const overdueCount = openTasks.filter((task) => isOverdue(task, now)).length;
 
   const source = tab === "completed" ? completedTasks : openTasks;
   const filteredTasks = useMemo(() => {
     let rows = source;
     if (tab === "mine") rows = rows.filter((task) => task.assigned_user === user?.id);
-    if (tab === "due_today") rows = rows.filter((task) => dueDay(task) === today);
-    if (tab === "overdue") rows = rows.filter(isOverdue);
+    if (tab === "due_today") rows = rows.filter((task) => isDueToday(task, today, now));
+    if (tab === "overdue") rows = rows.filter((task) => isOverdue(task, now));
     if (area !== "all") rows = rows.filter((task) => taskArea(task) === area);
     if (priority !== "all")
       rows = rows.filter((task) => String(task.priority ?? "normal").toLowerCase() === priority);
@@ -223,11 +256,11 @@ export function TasksPage({ embedded = false }: { embedded?: boolean } = {}) {
     }
     return [...rows].sort(
       (a, b) =>
-        Number(isOverdue(b)) - Number(isOverdue(a)) ||
+        Number(isOverdue(b, now)) - Number(isOverdue(a, now)) ||
         String(a.due_date ?? "9999").localeCompare(String(b.due_date ?? "9999")) ||
         String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")),
     );
-  }, [area, priority, search, source, tab, today, user?.id, workflow]);
+  }, [area, now, priority, search, source, tab, today, user?.id, workflow]);
 
   const areaOptions = useMemo(
     () => [...new Set([...openTasks.map(taskArea), ...(area === "all" ? [] : [area])])].sort(),
@@ -308,7 +341,7 @@ export function TasksPage({ embedded = false }: { embedded?: boolean } = {}) {
         <KpiTile
           label="Due today"
           value={dueTodayCount}
-          detail="Tasks due today"
+          detail="Created within the last 24 hours"
           icon={<Clock3 className="h-4 w-4" />}
           active={tab === "due_today"}
           onClick={() => changeTab("due_today")}
@@ -316,7 +349,7 @@ export function TasksPage({ embedded = false }: { embedded?: boolean } = {}) {
         <KpiTile
           label="Overdue"
           value={overdueCount}
-          detail="Past due or marked overdue"
+          detail="Open for 24+ hours or past due"
           icon={<AlertTriangle className="h-4 w-4" />}
           active={tab === "overdue"}
           onClick={() => changeTab("overdue")}
@@ -488,54 +521,58 @@ export function TasksPage({ embedded = false }: { embedded?: boolean } = {}) {
                   </tr>
                 </thead>
                 <tbody>
-                  {pageItems.map((task) => (
-                    <tr
-                      key={task.id}
-                      className="border-b border-border/60 transition hover:bg-muted/30"
-                    >
-                      <td className="px-5 py-3">
-                        <div className="font-medium">{taskTitle(task)}</div>
-                        <div className="text-xs text-muted-foreground">
-                          {task.counterparty ?? task.doc_status ?? "Workflow task"}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-muted-foreground">{taskArea(task)}</td>
-                      <td className="px-4 py-3">
-                        <div>{task.required_action ?? task.next_action ?? "Review document"}</div>
-                        <div
-                          className={`mt-0.5 text-[10px] font-semibold ${
-                            taskPriority(task).toLowerCase() === "urgent" ||
-                            taskPriority(task).toLowerCase() === "high"
-                              ? "text-sem-attention"
-                              : "text-muted-foreground"
-                          }`}
-                        >
-                          {taskPriority(task)}
-                          {task.amount != null ? ` · ${fmtMoney(task.amount)}` : ""}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-muted-foreground">{taskOwner(task)}</td>
-                      <td className="px-4 py-3">
-                        {task.due_date ? (
-                          <span className={isOverdue(task) ? "font-medium text-sem-critical" : ""}>
-                            {isOverdue(task) ? "Overdue · " : ""}
-                            {fmtDate(task.due_date)}
-                          </span>
-                        ) : (
-                          <span className="text-muted-foreground">—</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => openTask(task)}
-                          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground transition hover:-translate-y-px hover:shadow-sm"
-                        >
-                          Open <ArrowRight className="h-3.5 w-3.5" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {pageItems.map((task) => {
+                    const overdue = isOverdue(task, now);
+                    const dueDate = taskDueDate(task);
+                    return (
+                      <tr
+                        key={task.id}
+                        className="border-b border-border/60 transition hover:bg-muted/30"
+                      >
+                        <td className="px-5 py-3">
+                          <div className="font-medium">{taskTitle(task)}</div>
+                          <div className="text-xs text-muted-foreground">
+                            {task.counterparty ?? task.doc_status ?? "Workflow task"}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-muted-foreground">{taskArea(task)}</td>
+                        <td className="px-4 py-3">
+                          <div>{task.required_action ?? task.next_action ?? "Review document"}</div>
+                          <div
+                            className={`mt-0.5 text-[10px] font-semibold ${
+                              taskPriority(task).toLowerCase() === "urgent" ||
+                              taskPriority(task).toLowerCase() === "high"
+                                ? "text-sem-attention"
+                                : "text-muted-foreground"
+                            }`}
+                          >
+                            {taskPriority(task)}
+                            {task.amount != null ? ` · ${fmtMoney(task.amount)}` : ""}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-muted-foreground">{taskOwner(task)}</td>
+                        <td className="px-4 py-3">
+                          {dueDate ? (
+                            <span className={overdue ? "font-medium text-sem-critical" : ""}>
+                              {overdue ? "Overdue · " : ""}
+                              {fmtDate(dueDate)}
+                            </span>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => openTask(task)}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground transition hover:-translate-y-px hover:shadow-sm"
+                          >
+                            Open <ArrowRight className="h-3.5 w-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
