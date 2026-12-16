@@ -42,6 +42,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { format, subDays, startOfDay, endOfDay } from "date-fns";
+import { useAuth } from "@/lib/auth-context";
+import { OmsMigrationTokensPanel } from "@/components/myntra/oms-migration-tokens-panel";
 import {
   Badge,
   Button,
@@ -342,6 +344,8 @@ function PipelineTile({
 
 function MyntraDashboardPage() {
   const qc = useQueryClient();
+  const { isAdmin, isSuperAdmin } = useAuth();
+  const canManageOmsTokens = isAdmin || isSuperAdmin;
   const [range, setRange] = useState<string>("Last 30 days");
   const [tab, setTab] = useState("overview");
 
@@ -460,6 +464,11 @@ function MyntraDashboardPage() {
             <TabsTrigger value="api-health" className={tabClass}>
               <ShieldCheck className="h-3.5 w-3.5" /> API Health
             </TabsTrigger>
+            {canManageOmsTokens && (
+              <TabsTrigger value="oms-tokens" className={tabClass}>
+                <ShieldCheck className="h-3.5 w-3.5" /> OMS Tokens
+              </TabsTrigger>
+            )}
           </TabsList>
 
           <TabsContent value="overview" className="space-y-6 border-none p-0">
@@ -490,6 +499,11 @@ function MyntraDashboardPage() {
           <TabsContent value="api-health" className="border-none p-0">
             <ApiHealthSection events={eventsQ.data?.events ?? []} loading={eventsQ.isLoading} />
           </TabsContent>
+          {canManageOmsTokens && (
+            <TabsContent value="oms-tokens" className="border-none p-0">
+              <OmsMigrationTokensPanel />
+            </TabsContent>
+          )}
         </Tabs>
       </div>
     </div>

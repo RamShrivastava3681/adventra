@@ -263,6 +263,31 @@ events, API calls)
 
 ---
 
+### OMS migration token management
+
+WhizUnik-issued OMS tokens are separate from Myntra Seller API credentials and
+`MYNTRA_OUTBOUND_TOKEN`. Factor admins and super admins can manage them from the
+Myntra Dashboard → OMS Tokens tab. Tokens are associated with a Myntra seller
+account ID and a `sandbox` or `production` environment; production creation
+and rotation require explicit confirmation.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/oms/migration-tokens` | List token metadata; never returns token values or hashes |
+| POST | `/oms/migration-tokens` | Create token; raw value is returned once |
+| POST | `/oms/migration-tokens/:tokenId/revoke` | Revoke a token immediately |
+| POST | `/oms/migration-tokens/:tokenId/rotate` | Atomically revoke and replace an active token |
+| GET | `/oms/migration/:environment/:partnerAccountId/status` | Validate token, environment, and partner account using the `access_token` header |
+
+Use the standard `access_token` request header (the hyphenated
+`access-token` alias is also accepted). Tokens are stored as SHA-256 hashes in
+the existing DynamoDB single table. The status route is a connection check,
+not a substitute for Myntra's contract-specific migration data endpoints. The
+provided Nginx proxy enables underscore headers so `access_token` reaches
+Express unchanged.
+
+---
+
 ## Shopify & AJIO (shared channel dashboard)
 
 Base path: `/api/channels/:channel` where `:channel` is `shopify` or `ajio`.

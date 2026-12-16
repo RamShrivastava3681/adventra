@@ -1281,6 +1281,27 @@ const api = {
     },
   },
 
+  // WhizUnik-issued OMS migration access tokens (admin only).
+  omsMigration: {
+    listTokens: () => api.get<any>("/oms/migration-tokens").then(camelizeResponse),
+    createToken: (body: {
+      partnerAccountId: string;
+      environment: "sandbox" | "production";
+      scopes: ("migration:read" | "migration:write")[];
+      expiresInDays: number;
+      confirmProduction: boolean;
+    }) => api.post<any>("/oms/migration-tokens", body).then(camelizeResponse),
+    revokeToken: (id: string) =>
+      api.post<any>(`/oms/migration-tokens/${encodeURIComponent(id)}/revoke`, {}).then(camelizeResponse),
+    rotateToken: (input: {
+      tokenId: string;
+      body: { expiresInDays: number; confirmProduction: boolean };
+    }) =>
+      api
+        .post<any>(`/oms/migration-tokens/${encodeURIComponent(input.tokenId)}/rotate`, input.body)
+        .then(camelizeResponse),
+  },
+
   // Unified workflow queue (PDF-3) — tasks, per-doc timelines, settings
   workflowTasks: {
     list: (opts?: { scope?: "all"; status?: "open" | "done" }) => {

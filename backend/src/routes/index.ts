@@ -177,6 +177,7 @@ import AmazonIntegration from "./amazon-integration.js";
 import TallyIntegration from "./tally.js";
 import FlipkartIntegration from "./flipkart-integration.js";
 import MyntraIntegration from "./myntra-integration.js";
+import OmsMigrationRoutes from "./oms-migration.js";
 import { serializeReceiptVoucher } from "../services/tally/serializers/receiptSerializer.js";
 import { VoucherBuilder } from "../services/tally/engine.js";
 import { envelope, message, tallyDate, extractPincode } from "../services/tally/xml.js";
@@ -11695,6 +11696,7 @@ router.use(FlipkartIntegration);
 
 // ===================== MYNTRA INTEGRATION =====================
 router.use(MyntraIntegration);
+router.use(OmsMigrationRoutes);
 
 // ===================== SHOPIFY + AJIO (shared channel dashboard) =====================
 router.use(MarketplaceChannels);
