@@ -239,10 +239,13 @@ export async function assertSOStockAvailable(
  * sales orders still hold.
  */
 export async function companyStockByProduct(): Promise<{ onHand: Map<string, number>; available: Map<string, number> }> {
-  const [movements, sos] = await Promise.all([StockMovement.list(), GoodsSO.list()]);
+  const [movements, sos, locations] = await Promise.all([StockMovement.list(), GoodsSO.list(), StockLocation.list()]);
+  // Damaged stock held in a quarantine location is not sellable and must not hide a low-stock condition.
+  const quarantine = new Set(locations.filter((l) => /quarantine|damaged|inspection/i.test(String(l.name ?? ""))).map((l) => l.id));
   const onHand = new Map<string, number>();
   for (const m of movements) {
     if (!m.productId || m.status !== "confirmed") continue;
+    if (quarantine.has((m.direction === "in" ? m.destinationLocationId : m.sourceLocationId) ?? "")) continue;
     onHand.set(m.productId, (onHand.get(m.productId) ?? 0) + (m.direction === "in" ? m.quantity : -m.quantity));
   }
   const reserved = new Map<string, number>();

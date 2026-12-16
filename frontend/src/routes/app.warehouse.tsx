@@ -618,13 +618,14 @@ export function WarehousePage() {
     onSettled: () => setActingId(null),
   });
 
-  const tabs: { id: Tab; label: string; icon: any; count?: number }[] = [
+  // Badge = work still to do; `total` = rows the tab's list shows (finished ones included).
+  const tabs: { id: Tab; label: string; icon: any; count?: number; total?: number; todo?: string }[] = [
     { id: "overview", label: "Overview", icon: BarChart3 },
-    { id: "orders", label: "Pending SOs", icon: ClipboardCheck, count: pendingSignoffs.length },
-    { id: "open", label: "Open SOs", icon: FileText, count: openOrders.length },
-    { id: "pickpack", label: "Pick & pack", icon: PackageCheck, count: pickOrders.filter((o) => !o.marketplace_dispatch).length },
-    { id: "ready", label: "Ready to dispatch", icon: Truck, count: readyOrders.length + readyInvoices.length },
-    { id: "dispatches", label: "Dispatches", icon: Truck, count: openDispatches.length },
+    { id: "orders", label: "Pending SOs", icon: ClipboardCheck, count: pendingSignoffs.length, total: visibleSignoffs.length, todo: "waiting for warehouse sign-off" },
+    { id: "open", label: "Open SOs", icon: FileText, count: openOrders.length, total: openOrders.length, todo: "open" },
+    { id: "pickpack", label: "Pick & pack", icon: PackageCheck, count: pickOrders.filter((o) => !o.marketplace_dispatch).length, total: pickOrders.length, todo: "still to pick, pack and dispatch" },
+    { id: "ready", label: "Ready to dispatch", icon: Truck, count: readyOrders.length + readyInvoices.length, total: readyOrders.length + readyInvoices.length, todo: "ready to dispatch" },
+    { id: "dispatches", label: "Dispatches", icon: Truck, count: openDispatches.length, total: dispatches.length, todo: "not yet delivered" },
     ...(canWrite
       ? [{ id: "manual", label: "Manual movement", icon: PackagePlus } as const]
       : []),
@@ -699,6 +700,8 @@ export function WarehousePage() {
                   <Icon className="h-3.5 w-3.5" /> {t.label}
                   {t.count ? (
                     <span
+                      title={`${t.count} ${t.todo ?? "need action"}`}
+                      aria-label={`${t.count} ${t.todo ?? "need action"}`}
                       className={`num rounded-full px-1.5 py-px text-[10px] font-semibold ${
                         active ? "bg-white/20 text-primary-foreground" : "bg-primary/10 text-primary"
                       }`}
@@ -711,8 +714,16 @@ export function WarehousePage() {
             })}
           </div>
         </div>
-
-
+        {(() => {
+          const active = tabs.find((t) => t.id === tab);
+          if (!active || active.total === undefined) return null;
+          return (
+            <p className="mb-3 text-xs text-muted-foreground" data-testid="queue-count-note">
+              <span className="font-semibold text-foreground">{active.count ?? 0}</span> {active.todo ?? "need action"}
+              {active.total !== (active.count ?? 0) && <> · <span className="font-semibold text-foreground">{active.total}</span> in this list (finished ones included)</>}
+            </p>
+          );
+        })()}
 
         {/* ── 7. Bottom operations strip ───────────────── */}
         {/* Bottom operations strip removed. */}

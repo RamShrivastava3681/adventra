@@ -33,6 +33,12 @@ import {
   effectiveListScope,
   isStaffAccount,
 } from "../middleware/roles.js";
+// Who may change physical stock: the warehouse, the seller account that owns the stock
+// (the Inventory page's writer) and admins. Sales, finance, checkers and reporting
+// managers read stock but never move it.
+const requireStockWriter = requireRole("operations", "client", "factor_admin", "super_admin");
+// GRNs: same writers; a checker may also act (over-receipt approval).
+const requireGrnWriter = requireRole("operations", "client", "checker", "factor_admin", "super_admin");
 import { exGstPrice, inclusiveTotals } from "../lib/gst.js";
 import * as User from "../models/user.js";
 import * as Submission from "../models/submission.js";
@@ -156,6 +162,7 @@ import { checkAmazonDelivery, ConfirmationConflict, processShipmentConfirmation,
 import {
   stockBalanceByProduct,
   availableStockByProduct,
+  reservedStockByProduct,
   assertSOStockAvailable,
 } from "../services/stock-availability.js";
 import { debitedQty, checkAndAlertLowStock, debitSalesOrder } from "../services/dispatch-stock.js";
@@ -183,6 +190,8 @@ import { envelope, message, tallyDate, extractPincode } from "../services/tally/
 import MarketplaceChannels from "./marketplace-channels.js";
 import * as db from "../dynamodb.js";
 import * as AuditLog from "../models/audit-log.js";
+import * as Quarantine from "../services/quarantine-stock.service.js";
+import { MarketplaceConflict } from "../services/marketplace-order-store.js";
 
 const router = Router();
 
@@ -883,7 +892,23 @@ router.get("/stock-movements", authMiddleware, async (req, res) => {
  * from the product, never typed), a movement reason from the manual set is
  * required, and notes are mandatory.
  */
-router.post("/stock-movements", authMiddleware, async (req, res) => {
+/**
+ * A confirmed manual stock-out may not take a warehouse below zero.
+ * Returns an error message when the location does not hold enough stock.
+ */
+async function manualStockOutError(
+  clientId: string,
+  locationId: string | null | undefined,
+  productId: string | null | undefined,
+  quantity: number,
+): Promise<string | null> {
+  if (!locationId || !productId) return null;
+  const onHand = (await stockBalanceByProduct(clientId, locationId)).get(productId) ?? 0;
+  if (quantity <= onHand) return null;
+  return `Only ${onHand} in stock at this warehouse — cannot take out ${quantity}. Stock cannot go below zero.`;
+}
+
+router.post("/stock-movements", authMiddleware, requireStockWriter, async (req, res) => {
   try {
     const clientId = req.user!.userId;
     const body = req.body || {};
@@ -978,6 +1003,11 @@ router.post("/stock-movements", authMiddleware, async (req, res) => {
     }
     if (!body.warehouse) body.warehouse = def.name;
 
+    if (!isSystemFlow && body.direction === "out" && status === "confirmed") {
+      const shortfall = await manualStockOutError(clientId, def.id, body.productId, Number(body.quantity));
+      if (shortfall) return res.status(400).json({ error: shortfall });
+    }
+
     const item = await StockMovement.create({ ...body, clientId });
     trackAction(req, "stock.created", item.id, {
       entityType: "stock",
@@ -1010,7 +1040,7 @@ router.post("/stock-movements", authMiddleware, async (req, res) => {
  * Required: productId, quantity, reason="Manual addition", notes mandatory.
  * Optional: direction="in"|"out", warehouse, notes.
  */
-router.post("/stock-movements/manual", authMiddleware, async (req, res) => {
+router.post("/stock-movements/manual", authMiddleware, requireStockWriter, async (req, res) => {
   try {
     const clientId = req.user!.userId;
     const body = req.body || {};
@@ -1092,6 +1122,11 @@ router.post("/stock-movements/manual", authMiddleware, async (req, res) => {
     body.unitCost = product.unitCost || 0;
     body.reason = "Manual addition";
 
+    if (body.direction === "out" && status === "confirmed") {
+      const shortfall = await manualStockOutError(clientId, def.id, product.id, body.quantity);
+      if (shortfall) return res.status(400).json({ error: shortfall });
+    }
+
     const item = await StockMovement.create({ ...body, clientId });
     trackAction(req, "stock.manual_added", item.id, {
       entityType: "stock",
@@ -1124,7 +1159,7 @@ router.post("/stock-movements/manual", authMiddleware, async (req, res) => {
  */
 router.post(
   "/stock-movements/bulk",
-  authMiddleware,
+  authMiddleware, requireStockWriter,
   async (req, res) => {
     try {
       const clientId = req.user!.userId;
@@ -1205,6 +1240,15 @@ router.post(
       }
       const defaultWarehouse = body.warehouse || defaultLoc?.name || null;
 
+      if (status === "confirmed") {
+        const outLoc = body.sourceLocationId || defaultLoc?.id || null;
+        const netOut = validated.reduce((sum: number, v: any) => sum + (v.direction === "out" ? v.quantity : -v.quantity), 0);
+        if (netOut > 0) {
+          const shortfall = await manualStockOutError(clientId, outLoc, product.id, netOut);
+          if (shortfall) return res.status(400).json({ error: shortfall });
+        }
+      }
+
       // Create all movements
       const created: any[] = [];
       for (const v of validated) {
@@ -1266,7 +1310,7 @@ router.post(
 /** POST /stock-movements/:id/confirm — flip a draft into the live stock (atomic). */
 router.post(
   "/stock-movements/:id/confirm",
-  authMiddleware,
+  authMiddleware, requireStockWriter,
   async (req, res) => {
     try {
       const clientId = req.user!.userId;
@@ -1291,6 +1335,10 @@ router.post(
           .status(400)
           .json({ error: "Cannot confirm a cancelled movement" });
       }
+      if (current.direction === "out" && current.status === "draft") {
+        const shortfall = await manualStockOutError(current.clientId, current.sourceLocationId, current.productId, Number(current.quantity));
+        if (shortfall) return res.status(400).json({ error: shortfall });
+      }
       const flipped = await StockMovement.confirm(
         current.id,
         req.user!.userId,
@@ -1312,7 +1360,7 @@ router.post(
 );
 
 /** POST /stock-movements/:id/cancel — cancel a manual movement (drafts or confirmed). */
-router.post("/stock-movements/:id/cancel", authMiddleware, async (req, res) => {
+router.post("/stock-movements/:id/cancel", authMiddleware, requireStockWriter, async (req, res) => {
   try {
     const current = await StockMovement.get(req.params.id);
     if (!current) return res.status(404).json({ error: "Movement not found" });
@@ -1362,7 +1410,7 @@ router.post("/stock-movements/:id/cancel", authMiddleware, async (req, res) => {
   }
 });
 
-router.delete("/stock-movements/:id", authMiddleware, async (req, res) => {
+router.delete("/stock-movements/:id", authMiddleware, requireStockWriter, async (req, res) => {
   try {
     const current = await StockMovement.get(req.params.id);
     if (current) {
@@ -1417,7 +1465,7 @@ router.delete("/stock-movements/:id", authMiddleware, async (req, res) => {
  * to a GRN / invoice / purchase invoice / dispatch) are managed from their
  * source document, and cancelled movements are closed — neither can be edited.
  */
-router.put("/stock-movements/:id", authMiddleware, async (req, res) => {
+router.put("/stock-movements/:id", authMiddleware, requireStockWriter, async (req, res) => {
   try {
     const current = await StockMovement.get(req.params.id);
     if (!current) return res.status(404).json({ error: "Movement not found" });
@@ -4084,13 +4132,13 @@ function validatePurchaseInvoiceLines(po: any, rawLines: any[]) {
     const invoiceQty = Number(ln.invoiceQty);
     if (!Number.isFinite(invoiceQty) || invoiceQty <= 0) {
       throw new Error(
-        `Invoice quantity must be greater than zero for ${poLine.name}`,
+        `Invoice quantity must be greater than zero for ${poLine.name || poLine.sku || poLine.productId}`,
       );
     }
     const unitPrice = Number(ln.unitPrice);
     if (!Number.isFinite(unitPrice) || unitPrice < 0) {
       throw new Error(
-        `Unit price must be greater than or equal to zero for ${poLine.name}`,
+        `Unit price must be greater than or equal to zero for ${poLine.name || poLine.sku || poLine.productId}`,
       );
     }
     const gst =
@@ -4101,7 +4149,7 @@ function validatePurchaseInvoiceLines(po: any, rawLines: any[]) {
       Number.isFinite(Number(gst)) &&
       (Number(gst) < 0 || Number(gst) > 100)
     ) {
-      throw new Error(`GST rate must be between 0 and 100% for ${poLine.name}`);
+      throw new Error(`GST rate must be between 0 and 100% for ${poLine.name || poLine.sku || poLine.productId}`);
     }
     lines.push({
       productId: poLine.productId,
@@ -5460,6 +5508,9 @@ async function validateGoodsPOLines(clientId: string | undefined, rawLines: any[
       const hsn = l.hsnCode ?? l.hsn_code ?? poProduct.hsnCode ?? poProduct.hsn_code ?? null;
       if (hsn) l.hsnCode = hsn;
       else delete l.hsnCode;
+      // Lines must always carry the catalogue name/SKU (used in GRN messages and print).
+      if (!String(l.name ?? "").trim()) l.name = poProduct.name ?? poProduct.sku ?? l.productId;
+      if (!l.sku && poProduct.sku) l.sku = poProduct.sku;
       if (l.fabric !== undefined && l.fabric !== null && String(l.fabric).trim() === "") {
         l.fabric = null;
       }
@@ -5932,7 +5983,7 @@ function validateReceiptLines(
     const receivedQty = Number(ln.receivedQty);
     if (!Number.isFinite(receivedQty) || receivedQty <= 0)
       throw new Error(
-        `Received quantity must be greater than zero for ${poLine.name}`,
+        `Received quantity must be greater than zero for ${poLine.name || poLine.sku || poLine.productId}`,
       );
     // Empty/null accepted defaults to received (accepted is normally same as received).
     const rawAccepted = ln.acceptedQty;
@@ -5942,11 +5993,11 @@ function validateReceiptLines(
         : Number(rawAccepted);
     if (!Number.isFinite(acceptedQty) || acceptedQty < 0)
       throw new Error(
-        `Accepted quantity must be a non-negative number for ${poLine.name}`,
+        `Accepted quantity must be a non-negative number for ${poLine.name || poLine.sku || poLine.productId}`,
       );
     if (acceptedQty > receivedQty)
       throw new Error(
-        `Accepted quantity cannot exceed received quantity for ${poLine.name}`,
+        `Accepted quantity cannot exceed received quantity for ${poLine.name || poLine.sku || poLine.productId}`,
       );
     const rawRejected = ln.rejectedQty;
     const rejectedQty =
@@ -5955,22 +6006,22 @@ function validateReceiptLines(
         : Number(rawRejected);
     if (!Number.isFinite(rejectedQty) || rejectedQty < 0)
       throw new Error(
-        `Rejected quantity must be a non-negative number for ${poLine.name}`,
+        `Rejected quantity must be a non-negative number for ${poLine.name || poLine.sku || poLine.productId}`,
       );
     if (rejectedQty > receivedQty)
       throw new Error(
-        `Rejected quantity cannot exceed received quantity for ${poLine.name}`,
+        `Rejected quantity cannot exceed received quantity for ${poLine.name || poLine.sku || poLine.productId}`,
       );
     if (acceptedQty + rejectedQty > receivedQty) {
       throw new Error(
-        `Accepted + rejected cannot exceed received quantity for ${poLine.name}`,
+        `Accepted + rejected cannot exceed received quantity for ${poLine.name || poLine.sku || poLine.productId}`,
       );
     }
     const already = seen.get(poLine.productId) ?? 0;
     const pending = poLine.orderedQty - (poLine.receivedQty ?? 0) - already;
     if (acceptedQty > pending && !allowOverReceipt) {
       throw new Error(
-        `Accepting ${acceptedQty} for ${poLine.name} exceeds the ${Math.max(0, pending)} pending. Over-receipt requires checker/admin approval.`,
+        `Accepting ${acceptedQty} for ${poLine.name || poLine.sku || poLine.productId} exceeds the ${Math.max(0, pending)} pending. Over-receipt requires checker/admin approval.`,
       );
     }
     seen.set(poLine.productId, already + acceptedQty);
@@ -6173,7 +6224,7 @@ router.get("/goods-receipts", authMiddleware, async (req, res) => {
 });
 
 /** POST /goods-receipts — create a DRAFT GRN. No stock impact. */
-router.post("/goods-receipts", authMiddleware, async (req, res) => {
+router.post("/goods-receipts", authMiddleware, requireGrnWriter, async (req, res) => {
   try {
     const clientId = req.user!.userId;
     const body = req.body || {};
@@ -6247,7 +6298,7 @@ router.post("/goods-receipts", authMiddleware, async (req, res) => {
 });
 
 /** POST /goods-receipts/:id/confirm — credit stock (idempotent, race-safe). */
-router.post("/goods-receipts/:id/confirm", authMiddleware, async (req, res) => {
+router.post("/goods-receipts/:id/confirm", authMiddleware, requireGrnWriter, async (req, res) => {
   try {
     const clientId = req.user!.userId;
     const receipt = await GoodsReceipt.get(req.params.id);
@@ -6363,7 +6414,7 @@ router.post("/goods-receipts/:id/confirm", authMiddleware, async (req, res) => {
 });
 
 /** POST /goods-receipts/:id/cancel — reversing debit entries only if stock was credited. */
-router.post("/goods-receipts/:id/cancel", authMiddleware, async (req, res) => {
+router.post("/goods-receipts/:id/cancel", authMiddleware, requireGrnWriter, async (req, res) => {
   try {
     const clientId = req.user!.userId;
     const receipt = await GoodsReceipt.get(req.params.id);
@@ -6476,7 +6527,7 @@ router.post("/goods-receipts/:id/cancel", authMiddleware, async (req, res) => {
 });
 
 /** PUT /goods-receipts/:id — edit a DRAFT only (no stock impact). */
-router.put("/goods-receipts/:id", authMiddleware, async (req, res) => {
+router.put("/goods-receipts/:id", authMiddleware, requireGrnWriter, async (req, res) => {
   try {
     const receipt = await GoodsReceipt.get(req.params.id);
     if (!receipt) return res.status(404).json({ error: "GRN not found" });
@@ -6539,7 +6590,7 @@ router.put("/goods-receipts/:id", authMiddleware, async (req, res) => {
 });
 
 /** DELETE /goods-receipts/:id — delete a DRAFT only. Confirmed GRNs must be cancelled first. */
-router.delete("/goods-receipts/:id", authMiddleware, async (req, res) => {
+router.delete("/goods-receipts/:id", authMiddleware, requireGrnWriter, async (req, res) => {
   try {
     const receipt = await GoodsReceipt.get(req.params.id);
     if (!receipt) return res.status(404).json({ error: "GRN not found" });
@@ -6847,6 +6898,12 @@ router.put("/goods-sales-orders/:id", authMiddleware, async (req, res) => {
     if (body.status !== undefined && body.status !== current.status && body.status !== "cancelled") {
       return res.status(403).json({ error: "Use the sales-order workflow actions to change status" });
     }
+    // A fully dispatched order has already left the warehouse: cancelling it would
+    // not bring the stock back. Use a return / credit note instead.
+    const cancelling = body.status === "cancelled" && current.status !== "cancelled";
+    if (cancelling && current.status === "fully_dispatched") {
+      return res.status(409).json({ error: "This sales order is fully dispatched and cannot be cancelled. Record a return or credit note instead." });
+    }
     if (body.lines !== undefined) {
       let lines: any[];
       // Re-resolve the segment (payload → debtor → stored order) so a customer
@@ -6941,7 +6998,16 @@ router.put("/goods-sales-orders/:id", authMiddleware, async (req, res) => {
         body.warehouseNotes = null;
       }
     }
-    res.json(await GoodsSO.update(req.params.id, body));
+    const updated = await GoodsSO.update(req.params.id, body);
+    if (cancelling) {
+      const note = String(body.cancellationReason ?? body.cancelReason ?? "").trim();
+      timelineStatus(req, { clientId: current.clientId, docType: "sales_order", docId: current.id, docNumber: current.soNumber },
+        current.status, "cancelled", note ? `Sales order cancelled: ${note}` : "Sales order cancelled");
+      trackAction(req, "sales_order.cancelled", current.id, {
+        entityType: "sales_order", entityRef: current.soNumber, previousStatus: current.status, reason: note || null,
+      });
+    }
+    res.json(updated);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -9311,7 +9377,7 @@ router.post(
  */
 router.post(
   "/goods-dispatches/:id/shipping-status",
-  authMiddleware,
+  authMiddleware, requireStockWriter,
   async (req, res) => {
     try {
       const dispatch = await GoodsDispatch.get(req.params.id);
@@ -11718,6 +11784,32 @@ import bulkPaymentsRoutes from "./bulk-payments.js";
 router.use(bulkPaymentsRoutes);
 
 // ===================== STOCK LOCATIONS =====================
+// ===================== QUARANTINE (damaged returns) =====================
+/** GET /quarantine-stock — what each quarantine location holds, per product. */
+router.get("/quarantine-stock", authMiddleware, async (req, res) => {
+  try {
+    res.json(await Quarantine.quarantineStock(effectiveListScope(req)));
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/** POST /quarantine-stock/resolve — write off or release damaged stock (warehouse only). */
+router.post("/quarantine-stock/resolve", authMiddleware, requireStockWriter, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const result = await Quarantine.resolveQuarantineStock({
+      locationId: String(b.locationId ?? ""), productId: String(b.productId ?? ""), quantity: Number(b.quantity),
+      action: b.action, note: b.note, targetLocationId: b.targetLocationId ?? null,
+    }, { id: req.user!.userId, email: req.user!.email ?? null });
+    trackAction(req, result.action === "write_off" ? "stock.quarantine_written_off" : "stock.quarantine_released", result.reference,
+      { productId: result.product.id, sku: result.product.sku, quantity: result.quantity, from: result.from.name, to: result.to?.name ?? null, note: b.note });
+    res.status(201).json(result);
+  } catch (err: any) {
+    res.status(err instanceof MarketplaceConflict ? 409 : 500).json({ error: err.message });
+  }
+});
+
 router.get("/stock-locations", authMiddleware, async (req, res) => {
   try {
     const scope = effectiveListScope(req);
@@ -11811,12 +11903,26 @@ router.get("/stock-summary", authMiddleware, async (req, res) => {
       );
     }
 
+    // Sales-order reservations (marketplace holds + B2B orders) from the same
+    // reservation engine the warehouse uses, so every stock screen agrees.
+    // Quarantine / damaged locations hold stock that is never sellable.
+    const isQuarantineLocation = (l: any) => /quarantine|damaged|inspection/i.test(String(l.name ?? ""));
+    const sellableLocations = locations.filter((l: any) => l.status === "active" && !isQuarantineLocation(l) && l.locationType !== "transit");
+    await Promise.all(sellableLocations.map(async (loc: any) => {
+      const orderReserved = await reservedStockByProduct(loc.clientId, undefined, loc.id);
+      for (const [pid, qty] of orderReserved) {
+        const key = `${pid}::${loc.id}`;
+        reservedByLocationProduct.set(key, (reservedByLocationProduct.get(key) ?? 0) + qty);
+      }
+    }));
+
     const result: any[] = [];
     for (const p of productId ? activeProducts.filter((p: any) => p.id === productId) : activeProducts) {
       const pMovements = confirmed.filter((m: any) => m.productId === p.id);
       const locationBreakdown: any[] = [];
       let totalCompanyStock = 0;
       let totalReservedStock = 0;
+      let totalAvailableStock = 0;
 
       for (const loc of locations) {
         let qty = 0;
@@ -11828,16 +11934,20 @@ router.get("/stock-summary", authMiddleware, async (req, res) => {
           }
         }
         const reservedQuantity = reservedByLocationProduct.get(`${p.id}::${loc.id}`) ?? 0;
+        const quarantine = isQuarantineLocation(loc);
+        const availableQuantity = quarantine ? 0 : qty - reservedQuantity;
         locationBreakdown.push({
           locationId: loc.id,
           locationName: loc.name,
           locationType: loc.locationType,
           quantity: qty,
           reservedQuantity,
-          availableQuantity: qty - reservedQuantity,
+          availableQuantity,
+          quarantine,
         });
         totalCompanyStock += qty;
         totalReservedStock += reservedQuantity;
+        totalAvailableStock += availableQuantity;
       }
       // Also count movements without a location (legacy)
       let legacyStock = 0;
@@ -11849,6 +11959,7 @@ router.get("/stock-summary", authMiddleware, async (req, res) => {
       if (legacyStock !== 0) {
         locationBreakdown.unshift({ locationId: "_legacy", locationName: "Unallocated (Legacy)", locationType: "other_warehouse", quantity: legacyStock, reservedQuantity: 0, availableQuantity: legacyStock });
         totalCompanyStock += legacyStock;
+        totalAvailableStock += legacyStock;
       }
 
       result.push({
@@ -11857,7 +11968,8 @@ router.get("/stock-summary", authMiddleware, async (req, res) => {
         name: p.name,
         totalCompanyStock,
         reservedStock: totalReservedStock,
-        availableStock: totalCompanyStock - totalReservedStock,
+        // Physical stock minus reservations, excluding damaged stock in quarantine.
+        availableStock: totalAvailableStock,
         locationBreakdown,
       });
     }
@@ -11887,7 +11999,7 @@ router.get("/marketplace-allocations", authMiddleware, async (req, res) => {
  * Validates that the source location holds enough un-reserved stock so the
  * same units cannot be promised to two channels.
  */
-router.post("/marketplace-allocations", authMiddleware, async (req, res) => {
+router.post("/marketplace-allocations", authMiddleware, requireStockWriter, async (req, res) => {
   try {
     const clientId = req.user!.userId;
     const body = req.body || {};
@@ -11974,7 +12086,7 @@ router.post("/marketplace-allocations", authMiddleware, async (req, res) => {
 /** POST /marketplace-allocations/:id/reverse — release a reservation. */
 router.post(
   "/marketplace-allocations/:id/reverse",
-  authMiddleware,
+  authMiddleware, requireStockWriter,
   async (req, res) => {
     try {
       const current = await MarketplaceAllocation.get(req.params.id);
@@ -12007,7 +12119,7 @@ router.post(
  */
 router.post(
   "/marketplace-allocations/consume",
-  authMiddleware,
+  authMiddleware, requireStockWriter,
   async (req, res) => {
     try {
       const body = req.body || {};
@@ -12057,7 +12169,7 @@ router.post(
  * Creates TWO stock movements (source out + destination in) linked by transferId.
  * This is NOT a sale — Total Company Stock does not change.
  */
-router.post("/stock-transfers", authMiddleware, async (req, res) => {
+router.post("/stock-transfers", authMiddleware, requireStockWriter, async (req, res) => {
   try {
     const clientId = req.user!.userId;
     const body = req.body || {};
@@ -12182,7 +12294,7 @@ router.post("/stock-transfers", authMiddleware, async (req, res) => {
  * POST /stock-transfers/:transferId/receive — receive a transfer that is currently in transit.
  * Creates the destination stock-in movement.
  */
-router.post("/stock-transfers/:transferId/receive", authMiddleware, async (req, res) => {
+router.post("/stock-transfers/:transferId/receive", authMiddleware, requireStockWriter, async (req, res) => {
   try {
     const clientId = req.user!.userId;
     const { transferId } = req.params;

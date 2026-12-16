@@ -32,6 +32,7 @@ import * as Product from "../models/product.js";
 import { applyAmazonTerminalState } from "./marketplace-warehouse.service.js";
 import { applyEasyShipStatus, flagCancellationRequest, handleAmazonCancellation } from "./amazon-easy-ship.service.js";
 import { syncOrderTasks } from "./marketplace-action-center.js";
+import { clearOrderException, raiseOrderException } from "./marketplace-exceptions.js";
 
 export type MarketplaceChannel = "Amazon" | "Flipkart" | "Myntra";
 export type ChannelOrderState = "open" | "shipped" | "cancelled";
@@ -262,6 +263,8 @@ export async function syncChannelOrders(
   const index = products ?? (await loadProductIndex(clientId));
   const refs = await loadRefs(channel);
   const now = () => db.nowISO();
+  const touchedIds = new Set<string>();
+  const failedIds = new Set<string>();
 
   for (const order of orders) {
     const id = String(order.externalOrderId || "").trim();
@@ -328,9 +331,10 @@ export async function syncChannelOrders(
           }
           await db.updateItem(refPk(channel), id, { updatedAt: now() });
         }
-        const fields = soFields({ ...order, lines: usableLines }, index);
+        let fields: ReturnType<typeof soFields>;
         let so: GoodsSO.GoodsSalesOrder;
         try {
+          fields = soFields({ ...order, lines: usableLines }, index);
           so = await GoodsSO.create({
             clientId,
             soNumber: `SO-${SO_PREFIX[channel]}-${id}`,
@@ -354,8 +358,9 @@ export async function syncChannelOrders(
             ...fields,
           });
         } catch (err) {
-          // Release the claim so the next run retries.
-          if (claimed) await db.deleteItem(refPk(channel), id).catch(() => undefined);
+          // Release the claim (ours, or the stale one we took over) so the next run or a Retry imports it.
+          await db.deleteItem(refPk(channel), id).catch(() => undefined);
+          refs.delete(id);
           throw err;
         }
         if (order.state !== "open") {
@@ -375,6 +380,7 @@ export async function syncChannelOrders(
         // A new open order enters the warehouse approval queue of the Action Centre.
         if (channel === "Amazon" && order.state === "open") await syncOrderTasks(so, null, { created: true });
         result.created += 1;
+        touchedIds.add(id);
         continue;
       }
 
@@ -454,12 +460,37 @@ export async function syncChannelOrders(
         updatedAt: now(),
       });
       result.updated += 1;
+      touchedIds.add(id);
     } catch (err: any) {
       result.failed += 1;
       if (result.errors.length < 20) result.errors.push(`${channel} ${id}: ${err?.message || err}`);
+      // A failed Amazon import shows up in Marketplace exceptions, where Retry re-runs it.
+      if (channel === "Amazon") {
+        await raiseOrderException({ clientId, order: id, reason: "AmazonOrderImportFailure",
+          message: `Order import failed: ${String(err?.message || err).slice(0, 300)}`, owner: "Integration (IT)" }).catch(() => undefined);
+        failedIds.add(id);
+      }
+    }
+  }
+  // Orders that imported now close any import-failure exception left by an earlier run.
+  if (channel === "Amazon") {
+    for (const id of touchedIds) {
+      if (failedIds.has(id)) continue;
+      await clearOrderException(clientId, id, ["AmazonOrderImportFailure"], "Imported on a later sync", "Amazon sync").catch(() => undefined);
     }
   }
   return result;
+}
+
+/**
+ * Re-run the import of one stored Amazon order now (the Retry button of an
+ * import-failure exception). Same code path as the scheduled sync.
+ */
+export async function retryAmazonOrderImport(clientId: string, amazonOrderId: string): Promise<SalesOrderSyncResult> {
+  const stored = await AmazonOrder.findByAmazonOrderId(clientId, amazonOrderId);
+  if (!stored || (stored as any).isDemoData) throw new Error(`Amazon order ${amazonOrderId} is not stored; run an Amazon sync first`);
+  const [order] = await withAmazonLines([toChannelOrder(stored)]);
+  return syncChannelOrders(clientId, "Amazon", [order]);
 }
 
 export async function loadProductIndex(clientId: string): Promise<ProductIndex> {
@@ -513,32 +544,36 @@ export async function amazonChannelOrders(clientId: string): Promise<ChannelOrde
   const out: ChannelOrder[] = [];
   for (const o of orders as any[]) {
     if (!o?.amazonOrderId || o.isDemoData) continue;
-    out.push({
-      channel: "Amazon",
-      itemsSyncedAt: o.itemsSyncedAt ?? null,
-      easyShipStatus: o.easyShipStatus ?? null,
-      cancelRequest: o.cancelRequest ?? null,
-      externalOrderId: o.amazonOrderId,
-      orderDate: o.orderDate ?? null,
-      state: amazonState(o.amazonOrderStatus),
-      fulfilment: o.fulfilmentType ?? null,
-      address: joinAddress([
-        o.deliveryAddress?.addressLine1,
-        o.deliveryAddress?.addressLine2,
-        o.deliveryAddress?.city,
-        o.deliveryAddress?.state,
-        o.deliveryAddress?.postalCode,
-      ]),
-      city: o.deliveryAddress?.city || null,
-      stateName: o.deliveryAddress?.state || null,
-      // The order carries its first item; real item lines are loaded below
-      // only for orders that need creating or updating.
-      lines: o.amazonSku
-        ? [{ sku: o.amazonSku, name: o.productName || o.amazonSku, quantity: Number(o.quantity) || 0, unitPrice: Number(o.sellingPrice) || 0 }]
-        : [],
-    });
+    out.push(toChannelOrder(o));
   }
   return out;
+}
+
+function toChannelOrder(o: any): ChannelOrder {
+  return {
+    channel: "Amazon",
+    itemsSyncedAt: o.itemsSyncedAt ?? null,
+    easyShipStatus: o.easyShipStatus ?? null,
+    cancelRequest: o.cancelRequest ?? null,
+    externalOrderId: o.amazonOrderId,
+    orderDate: o.orderDate ?? null,
+    state: amazonState(o.amazonOrderStatus),
+    fulfilment: o.fulfilmentType ?? null,
+    address: joinAddress([
+      o.deliveryAddress?.addressLine1,
+      o.deliveryAddress?.addressLine2,
+      o.deliveryAddress?.city,
+      o.deliveryAddress?.state,
+      o.deliveryAddress?.postalCode,
+    ]),
+    city: o.deliveryAddress?.city || null,
+    stateName: o.deliveryAddress?.state || null,
+    // The order carries its first item; real item lines are loaded below
+    // only for orders that need creating or updating.
+    lines: o.amazonSku
+      ? [{ sku: o.amazonSku, name: o.productName || o.amazonSku, quantity: Number(o.quantity) || 0, unitPrice: Number(o.sellingPrice) || 0 }]
+      : [],
+  };
 }
 
 /** All item lines of one Amazon order (current OrderItemId-keyed records win over older copies). */

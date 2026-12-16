@@ -92,6 +92,7 @@ export const EXCEPTION_PLAYBOOK: Record<string, { owner: string; retryAction: st
   DuplicateOrder: { owner: "Marketplace operations", retryAction: "Re-check the order — the original is kept, the duplicate is ignored" },
   DuplicateReturn: { owner: "Returns desk", retryAction: "Re-check the return — the original is kept, the duplicate is ignored" },
   APIFailure: { owner: "Integration (IT)", retryAction: "Re-run the order import from the stored payload" },
+  AmazonOrderImportFailure: { owner: "Integration (IT)", retryAction: "Retry re-runs the import of this order now" },
   SettlementDiscrepancy: { owner: "Finance", retryAction: "Correct the bank receipt and re-run the reconciliation" },
 };
 

@@ -388,6 +388,11 @@ const api = {
     update: (id: string, data: any) => api.put<any>(`/stock-locations/${id}`, data),
     delete: (id: string) => api.delete(`/stock-locations/${id}`),
   },
+  quarantine: {
+    list: () => api.get<any[]>("/quarantine-stock"),
+    resolve: (data: { locationId: string; productId: string; quantity: number; action: "write_off" | "release"; note: string; targetLocationId?: string | null }) =>
+      api.post<any>("/quarantine-stock/resolve", data),
+  },
 
   // Stock Summary (location-wise)
   stockSummary: {

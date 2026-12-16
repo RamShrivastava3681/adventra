@@ -28,6 +28,9 @@ export interface EasyShipRouteDeps {
 
 const WAREHOUSE = requireRole("operations", "factor_admin", "super_admin");
 const FINANCE = requireRole("treasury", "factor_admin", "super_admin");
+// Order handlers (warehouse, sales, finance) may note a cancellation; clients and checkers may not.
+const ORDER_STAFF = requireRole("operations", "sales_rep", "reporting_manager", "treasury", "factor_admin", "super_admin");
+const WAREHOUSE_OR_FINANCE = requireRole("operations", "treasury", "factor_admin", "super_admin");
 const slipUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 4, parts: 6 } });
 
 const employee = (req: Request) => req.user!.email || req.user!.userId;
@@ -117,7 +120,7 @@ export function createAmazonEasyShipRouter(routeDeps: EasyShipRouteDeps) {
   }));
 
   // ── Cancellations ──
-  router.post("/goods-sales-orders/:id/cancellation/reason", authMiddleware, handle(async (req) => {
+  router.post("/goods-sales-orders/:id/cancellation/reason", authMiddleware, ORDER_STAFF, handle(async (req) => {
     const order = await EasyShip.recordCancellationReason(req.params.id, req.body?.reason, employee(req));
     return EasyShip.easyShipOrder(order.id);
   }));
@@ -125,14 +128,14 @@ export function createAmazonEasyShipRouter(routeDeps: EasyShipRouteDeps) {
     const { order } = await EasyShip.reverseCancelledOrder(req.params.id, { lines: req.body?.lines, note: req.body?.note ?? null }, employee(req));
     return EasyShip.easyShipOrder(order.id);
   }));
-  router.post("/goods-sales-orders/:id/cancellation/release-request", authMiddleware, handle(async (req) => {
+  router.post("/goods-sales-orders/:id/cancellation/release-request", authMiddleware, ORDER_STAFF, handle(async (req) => {
     const order = await EasyShip.releaseCancellationRequest(req.params.id, req.body?.note ?? null, employee(req));
     return EasyShip.easyShipOrder(order.id);
   }));
 
   // ── Returns ──
   router.get("/amazon/return-requests", authMiddleware, handle((req) => ReturnFlow.listReturnRequests(amazonClientId(req))));
-  router.post("/amazon/return-requests/sync", authMiddleware, handle((req) => ReturnFlow.syncAmazonReturns(amazonClientId(req))));
+  router.post("/amazon/return-requests/sync", authMiddleware, WAREHOUSE_OR_FINANCE, handle((req) => ReturnFlow.syncAmazonReturns(amazonClientId(req))));
   router.post("/amazon/return-requests/:id/in-transit", authMiddleware, WAREHOUSE,
     handle(async (req) => (await ReturnFlow.markReturnInTransit(req.params.id, req.body ?? {}, employee(req))).request));
   router.post("/amazon/return-requests/:id/receive", authMiddleware, WAREHOUSE,

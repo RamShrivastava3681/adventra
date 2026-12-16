@@ -363,7 +363,7 @@ export async function applyEasyShipStatus(soId: string, amazonStatus: string, cl
           : mapped === "pickup_scheduled" ? "Hand the parcel to Amazon and confirm the Easy Ship pickup"
           : "Track the Easy Ship shipment until delivery" },
       writes: [orderTimeline(so, now, `Shipment tracking: ${TRACKING_LABEL[mapped]} (Amazon Easy Ship status ${amazonStatus}).`,
-        { prevStatus: so.workflowStatus, newStatus: mapped })],
+        { prevStatus: so.workflowStatus, newStatus: mapped, actor: "Amazon Easy Ship (tracking sync)" })],
     };
   });
   if (!changed) return order;
@@ -417,7 +417,7 @@ async function finalizeEasyShipDelivery(soId: string): Promise<GoodsSalesOrder |
         expected: { updatedAt: note.updatedAt } },
       orderTimeline(so, now, `Amazon reports the parcel delivered (tracking ${so.marketplaceDispatch.awb}). ` + (paid
         ? `Invoice ${so.marketplaceInvoice!.number} is already paid: order closed.`
-        : "The order stays open until Amazon's payment is recorded against its invoice."), paid ? { prevStatus: "delivered", newStatus: "closed" } : {}),
+        : "The order stays open until Amazon's payment is recorded against its invoice."), paid ? { prevStatus: "delivered", newStatus: "closed", actor: "Amazon Easy Ship (tracking sync)" } : { actor: "Amazon Easy Ship (tracking sync)" }),
     ]);
     if (committed) return order;
   }
