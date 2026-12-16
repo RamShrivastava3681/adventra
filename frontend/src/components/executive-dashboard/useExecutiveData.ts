@@ -24,7 +24,6 @@ import {
   previousRange,
   purchaseDate,
   purchaseOutstanding,
-  purchasePaidAmount,
   purchasePaymentDate,
   purchaseValue,
   resolveDateRange,
@@ -66,8 +65,22 @@ function flowTotals(invoices: ApiRow[], purchases: ApiRow[], from: string, to: s
     revenue,
     purchases: purchasesTotal,
     grossProfit,
-    grossMargin: revenue > 0 ? (grossProfit / revenue) * 100 : 0,
   };
+}
+
+function expenseDate(expense: ApiRow): string {
+  return str(pick(expense, "expenseDate", "expense_date", "createdAt", "created_at")).slice(0, 10);
+}
+
+function expenseAmount(expense: ApiRow): number {
+  return num(pick(expense, "amount"));
+}
+
+function expensesInRange(expenses: ApiRow[], from: string, to: string): number {
+  return sum(
+    expenses.filter((expense) => inRange(expenseDate(expense), from, to)),
+    expenseAmount,
+  );
 }
 
 function invoiceOutstandingAt(invoice: ApiRow, asOf: string): number {
@@ -224,7 +237,7 @@ export interface KpiHistory {
   revenue: number[];
   purchases: number[];
   grossProfit: number[];
-  grossMargin: number[];
+  expenses: number[];
   receivables: number[];
   payables: number[];
   inventoryValue: number[];
@@ -235,7 +248,7 @@ export interface ExecutiveMetrics {
   revenue: number;
   purchases: number;
   grossProfit: number;
-  grossMargin: number;
+  expenses: number;
   receivables: number;
   payables: number;
   inventoryValue: number;
@@ -322,13 +335,6 @@ export interface ActivityItem {
   target: ReturnType<typeof taskTarget>;
 }
 
-export interface CashFlowPoint {
-  label: string;
-  received: number;
-  paid: number;
-  net: number;
-}
-
 const CHANNEL_COLORS = [
   "#2563EB",
   "#60A5FA",
@@ -362,6 +368,13 @@ export function useExecutiveData() {
   const purchasesQ = useQuery({
     queryKey: ["executive-dashboard", "purchase-invoices"],
     queryFn: async () => rows(await api.purchaseInvoices.list("all"), "purchase invoices"),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    retry: 1,
+  });
+  const expensesQ = useQuery({
+    queryKey: ["executive-dashboard", "expenses"],
+    queryFn: async () => rows(await api.expenses.list("all"), "expenses"),
     staleTime: 30_000,
     refetchInterval: 60_000,
     retry: 1,
@@ -431,6 +444,7 @@ export function useExecutiveData() {
 
   const invoices = useMemo(() => invoicesQ.data ?? [], [invoicesQ.data]);
   const purchases = useMemo(() => purchasesQ.data ?? [], [purchasesQ.data]);
+  const expenses = useMemo(() => expensesQ.data ?? [], [expensesQ.data]);
   const orders = useMemo(() => ordersQ.data ?? [], [ordersQ.data]);
   const products = useMemo(() => productsQ.data ?? [], [productsQ.data]);
   const stockSummary = useMemo(() => stockSummaryQ.data ?? [], [stockSummaryQ.data]);
@@ -458,6 +472,8 @@ export function useExecutiveData() {
     const previousReceivables = receivablesAt(invoices, prevRange.to);
     const currentPayables = payablesAt(purchases, range.to);
     const previousPayables = payablesAt(purchases, prevRange.to);
+    const currentExpenses = expensesInRange(expenses, range.from, range.to);
+    const previousExpenses = expensesInRange(expenses, prevRange.from, prevRange.to);
 
     const debtorNames = new Map<string, string>();
     for (const debtor of debtors) {
@@ -586,7 +602,7 @@ export function useExecutiveData() {
       revenue: [],
       purchases: [],
       grossProfit: [],
-      grossMargin: [],
+      expenses: [],
       receivables: [],
       payables: [],
       inventoryValue: [],
@@ -611,7 +627,14 @@ export function useExecutiveData() {
       history.revenue.push(revenue);
       history.purchases.push(purchasesTotal);
       history.grossProfit.push(revenue - purchasesTotal);
-      history.grossMargin.push(revenue > 0 ? ((revenue - purchasesTotal) / revenue) * 100 : 0);
+      history.expenses.push(
+        sum(
+          expenses.filter(
+            (expense) => expenseDate(expense) >= bucket.start && expenseDate(expense) <= bucket.end,
+          ),
+          expenseAmount,
+        ),
+      );
       history.receivables.push(receivablesAt(invoices, bucket.end));
       history.payables.push(payablesAt(purchases, bucket.end));
       history.inventoryValue.push(inventoryValueAt(bucket.end));
@@ -900,45 +923,6 @@ export function useExecutiveData() {
       topAgeing.push(other);
     }
 
-    const cashMap = new Map<string, { received: number; paid: number }>();
-    let totalReceived = 0;
-    let totalPaid = 0;
-    for (const invoice of invoices) {
-      if (!isLiveInvoice(invoice)) continue;
-      const date = invoicePaymentDate(invoice);
-      if (!inRange(date, range.from, range.to)) continue;
-      const amount = invoiceReceived(invoice);
-      if (amount <= 0) continue;
-      const key = bucketKeyForDate(date, autoBucketGranularity);
-      if (!key) continue;
-      const entry = cashMap.get(key) ?? { received: 0, paid: 0 };
-      entry.received += amount;
-      cashMap.set(key, entry);
-      totalReceived += amount;
-    }
-    for (const invoice of purchases) {
-      if (!isLivePurchase(invoice)) continue;
-      const date = purchasePaymentDate(invoice);
-      if (!inRange(date, range.from, range.to)) continue;
-      const amount = purchasePaidAmount(invoice);
-      if (amount <= 0) continue;
-      const key = bucketKeyForDate(date, autoBucketGranularity);
-      if (!key) continue;
-      const entry = cashMap.get(key) ?? { received: 0, paid: 0 };
-      entry.paid += amount;
-      cashMap.set(key, entry);
-      totalPaid += amount;
-    }
-    const cashFlow: CashFlowPoint[] = buckets.map((bucket) => {
-      const entry = cashMap.get(bucket.key) ?? { received: 0, paid: 0 };
-      return {
-        label: bucket.label,
-        received: entry.received,
-        paid: entry.paid,
-        net: entry.received - entry.paid,
-      };
-    });
-
     const availableCash = num(pick(cashSummary, "currentAvailableCash", "current_available_cash"));
     const cashStatus = cashQ.isError
       ? "Unavailable"
@@ -1183,7 +1167,7 @@ export function useExecutiveData() {
       revenue: currentFlow.revenue,
       purchases: currentFlow.purchases,
       grossProfit: currentFlow.grossProfit,
-      grossMargin: currentFlow.grossMargin,
+      expenses: currentExpenses,
       receivables: currentReceivables,
       payables: currentPayables,
       inventoryValue: currentInventoryValue,
@@ -1194,7 +1178,7 @@ export function useExecutiveData() {
       revenue: previousFlow.revenue,
       purchases: previousFlow.purchases,
       grossProfit: previousFlow.grossProfit,
-      grossMargin: previousFlow.grossMargin,
+      expenses: previousExpenses,
       receivables: previousReceivables,
       payables: previousPayables,
       inventoryValue: previousInventoryValue,
@@ -1212,7 +1196,7 @@ export function useExecutiveData() {
         revenue: changePct(metrics.revenue, previousMetrics.revenue),
         purchases: changePct(metrics.purchases, previousMetrics.purchases),
         grossProfit: changePct(metrics.grossProfit, previousMetrics.grossProfit),
-        grossMargin: metrics.grossMargin - previousMetrics.grossMargin,
+        expenses: changePct(metrics.expenses, previousMetrics.expenses),
         receivables: changePct(metrics.receivables, previousMetrics.receivables),
         payables: changePct(metrics.payables, previousMetrics.payables),
         inventoryValue: changePct(metrics.inventoryValue, previousMetrics.inventoryValue),
@@ -1265,13 +1249,6 @@ export function useExecutiveData() {
         buckets: ageingBucketTotals,
         bucketDefs: AGE_BUCKETS,
       },
-      cashFlow: {
-        data: cashFlow,
-        totalReceived,
-        totalPaid,
-        net: totalReceived - totalPaid,
-        hasData: totalReceived > 0 || totalPaid > 0,
-      },
       financialHealth: {
         availableCash,
         cashStatus,
@@ -1288,6 +1265,7 @@ export function useExecutiveData() {
       errors: {
         invoices: invoicesQ.isError,
         purchases: purchasesQ.isError,
+        expenses: expensesQ.isError,
         orders: ordersQ.isError,
         inventory: productsQ.isError || stockSummaryQ.isError,
         stockMovements: stockMovementsQ.isError,
@@ -1300,6 +1278,7 @@ export function useExecutiveData() {
       loading:
         invoicesQ.isLoading ||
         purchasesQ.isLoading ||
+        expensesQ.isLoading ||
         ordersQ.isLoading ||
         productsQ.isLoading ||
         stockSummaryQ.isLoading ||
@@ -1307,6 +1286,7 @@ export function useExecutiveData() {
       fetching:
         invoicesQ.isFetching ||
         purchasesQ.isFetching ||
+        expensesQ.isFetching ||
         ordersQ.isFetching ||
         productsQ.isFetching ||
         stockSummaryQ.isFetching ||
@@ -1319,6 +1299,7 @@ export function useExecutiveData() {
       lastUpdated: Math.max(
         invoicesQ.dataUpdatedAt,
         purchasesQ.dataUpdatedAt,
+        expensesQ.dataUpdatedAt,
         ordersQ.dataUpdatedAt,
         productsQ.dataUpdatedAt,
         stockSummaryQ.dataUpdatedAt,
@@ -1336,6 +1317,7 @@ export function useExecutiveData() {
     comparisonGranularity,
     invoices,
     purchases,
+    expenses,
     orders,
     products,
     stockSummary,
@@ -1347,6 +1329,7 @@ export function useExecutiveData() {
     cashSummary,
     invoicesQ.isError,
     purchasesQ.isError,
+    expensesQ.isError,
     ordersQ.isError,
     productsQ.isError,
     stockSummaryQ.isError,
@@ -1358,12 +1341,14 @@ export function useExecutiveData() {
     amazonExceptionsQ.isError,
     invoicesQ.isLoading,
     purchasesQ.isLoading,
+    expensesQ.isLoading,
     ordersQ.isLoading,
     productsQ.isLoading,
     stockSummaryQ.isLoading,
     openTasksQ.isLoading,
     invoicesQ.isFetching,
     purchasesQ.isFetching,
+    expensesQ.isFetching,
     ordersQ.isFetching,
     productsQ.isFetching,
     stockSummaryQ.isFetching,
@@ -1375,6 +1360,7 @@ export function useExecutiveData() {
     amazonExceptionsQ.isFetching,
     invoicesQ.dataUpdatedAt,
     purchasesQ.dataUpdatedAt,
+    expensesQ.dataUpdatedAt,
     ordersQ.dataUpdatedAt,
     productsQ.dataUpdatedAt,
     stockSummaryQ.dataUpdatedAt,
@@ -1389,6 +1375,7 @@ export function useExecutiveData() {
   const refetchAll = () => {
     void invoicesQ.refetch();
     void purchasesQ.refetch();
+    void expensesQ.refetch();
     void ordersQ.refetch();
     void productsQ.refetch();
     void stockSummaryQ.refetch();

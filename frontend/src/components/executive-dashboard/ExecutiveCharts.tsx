@@ -19,13 +19,7 @@ import {
   YAxis,
 } from "recharts";
 import { fmtCompact, fmtFull, fmtPct, fmtQty } from "./dashboard-utils";
-import type {
-  AgeingRow,
-  ChannelPoint,
-  CashFlowPoint,
-  DonutPoint,
-  TrendPoint,
-} from "./useExecutiveData";
+import type { AgeingRow, ChannelPoint, DonutPoint, TrendPoint } from "./useExecutiveData";
 
 const COLORS = {
   navy: "#142B4A",
@@ -574,69 +568,6 @@ export function ReceivablesAgeingChart({
             />
           ))}
         </BarChart>
-      </ResponsiveContainer>
-    </div>
-  );
-}
-
-export function CashFlowChart({ data }: { data: CashFlowPoint[] }) {
-  return (
-    <div className="h-[310px] w-full">
-      <ResponsiveContainer width="100%" height="100%">
-        <ComposedChart data={data} margin={{ top: 8, right: 10, left: 0, bottom: 0 }}>
-          <defs>
-            <linearGradient id="cashInArea" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={COLORS.green} stopOpacity={0.22} />
-              <stop offset="100%" stopColor={COLORS.green} stopOpacity={0.01} />
-            </linearGradient>
-            <linearGradient id="cashOutArea" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={COLORS.red} stopOpacity={0.16} />
-              <stop offset="100%" stopColor={COLORS.red} stopOpacity={0.01} />
-            </linearGradient>
-          </defs>
-          <CartesianGrid vertical={false} stroke={COLORS.grid} strokeDasharray="3 3" />
-          <XAxis
-            dataKey="label"
-            tick={{ fontSize: 11, fill: COLORS.text }}
-            tickLine={false}
-            axisLine={false}
-            minTickGap={16}
-          />
-          <YAxis
-            tickFormatter={(value) => fmtCompact(Number(value))}
-            tick={{ fontSize: 11, fill: COLORS.text }}
-            tickLine={false}
-            axisLine={false}
-            width={66}
-          />
-          <Tooltip content={<ChartTooltip />} />
-          <Legend wrapperStyle={{ fontSize: 12, paddingTop: 8 }} iconType="circle" iconSize={8} />
-          <Area
-            type="monotone"
-            dataKey="received"
-            name="Money received"
-            stroke={COLORS.green}
-            strokeWidth={2.25}
-            fill="url(#cashInArea)"
-          />
-          <Area
-            type="monotone"
-            dataKey="paid"
-            name="Money paid"
-            stroke={COLORS.red}
-            strokeWidth={2.25}
-            fill="url(#cashOutArea)"
-          />
-          <Line
-            type="monotone"
-            dataKey="net"
-            name="Net cash movement"
-            stroke={COLORS.navy}
-            strokeWidth={2.5}
-            dot={false}
-            activeDot={{ r: 4, strokeWidth: 0 }}
-          />
-        </ComposedChart>
       </ResponsiveContainer>
     </div>
   );

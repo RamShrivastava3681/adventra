@@ -14,7 +14,7 @@ import {
   Clock3,
   FileText,
   LayoutDashboard,
-  Percent,
+  Receipt,
   RefreshCw,
   Search,
   ShoppingCart,
@@ -41,7 +41,6 @@ import {
   type ExecutiveMetrics,
 } from "./useExecutiveData";
 import {
-  CashFlowChart,
   ChannelPerformanceChart,
   ChartEmpty,
   DonutChart,
@@ -67,7 +66,6 @@ type KpiCardDef = {
   spark: number[];
   color: string;
   change: number | null;
-  changeMode?: "pct" | "points";
   inverse?: boolean;
   to: string;
   unavailable?: boolean;
@@ -245,22 +243,19 @@ export function ExecutiveDashboard() {
       unavailable: data.errors.invoices || data.errors.purchases,
     },
     {
-      key: "grossMargin",
-      title: "Gross Profit Margin",
-      value:
-        data.errors.invoices || data.errors.purchases
-          ? "Unavailable"
-          : fmtPct(data.metrics.grossMargin),
-      hint: "Share of revenue retained",
-      audiences: ["finance", "sales"],
-      icon: <Percent className="h-4 w-4" />,
-      iconClassName: "bg-[#F0FDFA] text-[#0891B2]",
-      spark: data.history.grossMargin,
-      color: "#0891B2",
-      change: data.changes.grossMargin,
-      changeMode: "points",
-      to: "/app/reports",
-      unavailable: data.errors.invoices || data.errors.purchases,
+      key: "expenses",
+      title: "Expenses",
+      value: data.errors.expenses ? "Unavailable" : fmtFull(data.metrics.expenses),
+      hint: "Recorded expenses in period",
+      audiences: ["finance"],
+      icon: <Receipt className="h-4 w-4" />,
+      iconClassName: "bg-[#FFF7ED] text-[#EA580C]",
+      spark: data.history.expenses,
+      color: "#EA580C",
+      change: data.changes.expenses,
+      inverse: true,
+      to: "/app/expenses",
+      unavailable: data.errors.expenses,
     },
     {
       key: "receivables",
@@ -332,7 +327,7 @@ export function ExecutiveDashboard() {
     ? kpiCards.filter((card) => card.audiences.includes(activeAudience))
     : kpiCards;
 
-  const coreErrorKeys = ["invoices", "purchases", "orders", "inventory"] as const;
+  const coreErrorKeys = ["invoices", "purchases", "expenses", "orders", "inventory"] as const;
   const errorCount = coreErrorKeys.filter((key) => data.errors[key]).length;
   const hasErrors = errorCount > 0;
   const userName = user?.contactName || user?.email?.split("@")[0] || "there";
@@ -605,14 +600,6 @@ export function ExecutiveDashboard() {
                   title="Financial Distribution"
                   subtitle="Where the balance sheet is concentrated."
                   className="xl:col-span-4"
-                  action={
-                    <Link
-                      to="/app/cash-flow"
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#2563EB] hover:underline"
-                    >
-                      Cash flow <ChevronRight className="h-3.5 w-3.5" />
-                    </Link>
-                  }
                 >
                   {data.errors.invoices || data.errors.purchases ? (
                     <ErrorState
@@ -928,76 +915,13 @@ export function ExecutiveDashboard() {
               ) : null}
             </div>
 
-            {(showFinance || showActions) && (
+            {showActions && (
               <div className="grid gap-4 xl:grid-cols-12">
-                {showFinance ? (
-                  <Panel
-                    title="Cash Flow"
-                    subtitle="Actual money received and paid in the selected period."
-                    className={showActions ? "xl:col-span-8" : "xl:col-span-12"}
-                    action={
-                      <span
-                        className={cn(
-                          "rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide",
-                          /healthy|positive|surplus|green/i.test(data.financialHealth.cashStatus)
-                            ? "border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D]"
-                            : /critical|negative|deficit|red/i.test(data.financialHealth.cashStatus)
-                              ? "border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]"
-                              : "border-[#FDE7C7] bg-[#FFFBEB] text-[#92400E]",
-                        )}
-                      >
-                        {data.financialHealth.cashStatus.replace(/_/g, " ")}
-                      </span>
-                    }
-                  >
-                    {data.errors.invoices || data.errors.purchases ? (
-                      <ErrorState
-                        message="Cash movement data could not be loaded."
-                        onRetry={data.refetchAll}
-                      />
-                    ) : !data.cashFlow.hasData ? (
-                      <ChartEmpty
-                        title="No cash movement"
-                        description="No receipts or supplier payments were recorded in this period."
-                      />
-                    ) : (
-                      <>
-                        <CashFlowChart data={data.cashFlow.data} />
-                        <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                          <MiniStat
-                            label="Received"
-                            value={fmtFull(data.cashFlow.totalReceived)}
-                            tone="green"
-                          />
-                          <MiniStat
-                            label="Paid"
-                            value={fmtFull(data.cashFlow.totalPaid)}
-                            tone="red"
-                          />
-                          <MiniStat
-                            label="Net movement"
-                            value={fmtFull(data.cashFlow.net)}
-                            tone={data.cashFlow.net < 0 ? "red" : "navy"}
-                          />
-                          <MiniStat
-                            label="Available cash"
-                            value={
-                              data.errors.cash
-                                ? "Unavailable"
-                                : fmtFull(data.financialHealth.availableCash)
-                            }
-                          />
-                        </div>
-                      </>
-                    )}
-                  </Panel>
-                ) : null}
-
                 {showActions ? (
                   <Panel
                     title="Action Center"
                     subtitle="Priority workflow items that need a decision."
-                    className={showFinance ? "xl:col-span-4" : "xl:col-span-12"}
+                    className="xl:col-span-12"
                     action={
                       <div className="flex flex-wrap items-center justify-end gap-1.5">
                         {data.actionCenter.overdue > 0 ? (
@@ -1249,12 +1173,7 @@ function KpiCard({ card }: { card: KpiCardDef }) {
 
       <div className="mt-3 flex items-end justify-between gap-3">
         <div className="min-w-0">
-          <ChangePill
-            value={card.change}
-            mode={card.changeMode ?? "pct"}
-            inverse={card.inverse}
-            unavailable={card.unavailable}
-          />
+          <ChangePill value={card.change} inverse={card.inverse} unavailable={card.unavailable} />
           <p className="mt-1 truncate text-[10px] text-[#94A3B8]">{card.hint}</p>
         </div>
         <div className="h-8 w-20 shrink-0">
@@ -1267,12 +1186,10 @@ function KpiCard({ card }: { card: KpiCardDef }) {
 
 function ChangePill({
   value,
-  mode = "pct",
   inverse = false,
   unavailable = false,
 }: {
   value: number | null;
-  mode?: "pct" | "points";
   inverse?: boolean;
   unavailable?: boolean;
 }) {
@@ -1293,9 +1210,7 @@ function ChangePill({
       )}
     >
       <Icon className="h-3 w-3" />
-      {mode === "points"
-        ? `${up ? "+" : ""}${value.toFixed(1)} pts`
-        : `${Math.abs(value).toFixed(1)}%`}
+      {Math.abs(value).toFixed(1)}
       <span className="font-normal text-[#94A3B8]">vs prior</span>
     </span>
   );
