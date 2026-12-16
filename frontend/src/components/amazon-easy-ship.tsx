@@ -33,6 +33,7 @@ export const EASY_SHIP_STAGE_LABEL: Record<string, string> = {
   delivered: "Delivered · awaiting payment",
   delivery_exception: "Delivery exception",
   closed: "Closed · paid",
+  shipped_before_whizunik: "Shipped on Amazon before WhizUnik · no invoice or payment here",
   cancelled: "Cancelled",
   cancel_reversal_pending: "Cancelled · warehouse reversal pending",
   return_review_required: "Cancelled after dispatch · return in progress",
@@ -71,7 +72,18 @@ function Pill({ tone, children }: { tone: "ok" | "wait" | "bad" | "info"; childr
   return <span className={`inline-block whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-medium ${tones[tone]}`}>{children}</span>;
 }
 
+/**
+ * Stage of an order as shown to users. Orders that had already shipped on Amazon when they were first
+ * copied into WhizUnik are closed history records with no WhizUnik invoice or payment, so they must not
+ * read "Closed · paid".
+ */
+export function orderStage(order: { workflowStatus?: string | null; paid?: boolean }): string | null {
+  if (order.workflowStatus === "closed" && !order.paid) return "shipped_before_whizunik";
+  return order.workflowStatus ?? null;
+}
+
 function stageTone(stage: string | null): "ok" | "wait" | "bad" | "info" {
+  if (stage === "shipped_before_whizunik") return "info";
   if (["delivered", "closed"].includes(stage ?? "")) return "ok";
   if (["awaiting_stock", "pick_pack_exception", "delivery_exception", "cancelled", "cancel_reversal_pending",
     "return_review_required", "stock_reconciliation_required"].includes(stage ?? "")) return "bad";
@@ -189,7 +201,7 @@ function OrdersView({ initialOrderId }: { initialOrderId: string | null }) {
                   <div className="whitespace-nowrap text-xs text-slate-500">{row.amazonOrderId} · {inr(row.grandTotal)}</div>
                 </td>
                 <td className={td}>
-                  <Pill tone={stageTone(row.workflowStatus)}>{EASY_SHIP_STAGE_LABEL[row.workflowStatus ?? ""] ?? row.workflowStatus ?? row.status}</Pill>
+                  <Pill tone={stageTone(orderStage(row))}>{EASY_SHIP_STAGE_LABEL[orderStage(row) ?? ""] ?? row.workflowStatus ?? row.status}</Pill>
                   {row.delayed && <div className="mt-1 text-xs text-rose-600">Delayed · {row.stageHours} h in this stage</div>}
                   {row.cancelRequest && <div className="mt-1 text-xs text-rose-600">Buyer requested cancellation</div>}
                 </td>
@@ -256,7 +268,7 @@ function OrderDialog({ order, onClose }: { order: EasyShipOrder; onClose: () => 
         <DialogHeader>
           <DialogTitle>{order.soNumber}</DialogTitle>
           <DialogDescription>
-            Amazon order {order.amazonOrderId} · {EASY_SHIP_STAGE_LABEL[order.workflowStatus ?? ""] ?? order.workflowStatus} · {inr(order.grandTotal)}
+            Amazon order {order.amazonOrderId} · {EASY_SHIP_STAGE_LABEL[orderStage(order) ?? ""] ?? order.workflowStatus} · {inr(order.grandTotal)}
             {order.freight ? ` (shipping ${inr(order.freight)})` : ""}
           </DialogDescription>
         </DialogHeader>

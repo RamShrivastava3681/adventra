@@ -1058,7 +1058,8 @@ export function WarehousePage() {
                       `${EASY_SHIP_STAGE_LABEL[order.workflow_status ?? ""]}${order.easy_ship?.tracking_id ? ` · ${order.easy_ship.tracking_id}` : ""}` :
                     order.workflow_status === "return_review_required" ? "Post-dispatch return review" :
                     order.workflow_status === "delivered" ? "Delivered · Awaiting settlement match" :
-                    order.workflow_status === "closed" ? (order.marketplace_invoice?.payment?.status === "paid" ? "Closed · Paid" : "Closed · Settlement matched") :
+                    order.workflow_status === "closed" ? (order.marketplace_invoice?.payment?.status === "paid" ? "Closed · Paid"
+                      : order.marketplace_settlement ? "Closed · Settlement matched" : "Shipped on Amazon before WhizUnik · no invoice or payment here") :
                     order.workflow_status === "dispatched" ? `Dispatched · ${order.channel} accepted${order.demo ? " (simulated)" : ""}` :
                     order.workflow_status === "dispatch_failed" ? `Dispatch failed · Review ${order.channel} error` :
                     order.shipment_confirmation?.state === "unknown" ? "Dispatch requested · Result unconfirmed" :
