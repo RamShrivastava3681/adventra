@@ -26,9 +26,6 @@ import {
   Warehouse,
   ListTodo,
   Store,
-  Boxes,
-  Tag,
-  RotateCcw,
   Link as LinkIcon,
 } from "lucide-react";
 import { useTheme } from "@/lib/theme";
@@ -225,15 +222,11 @@ function buildNavSections(roles: string[]): NavSection[] {
     label: "Marketplace Hub",
     icon: Store,
     items: [
-      { to: "/app/amazon-simulator", label: "Amazon Simulator", icon: Boxes },
       { to: "/app/amazon-dashboard", label: "Amazon Dashboard", icon: LayoutDashboard },
       { to: "/app/flipkart-dashboard", label: "Flipkart Dashboard", icon: LayoutDashboard },
       { to: "/app/myntra-dashboard", label: "Myntra Dashboard", icon: LayoutDashboard },
       { to: "/app/ajio-dashboard", label: "AJIO Dashboard", icon: LayoutDashboard },
       { to: "/app/shopify-dashboard", label: "Shopify Dashboard", icon: LayoutDashboard },
-      { to: "/app/amazon-order-import", label: "Order Import", icon: ShoppingBag },
-      { to: "/app/amazon-sku-mappings", label: "SKU Mappings", icon: Tag },
-      { to: "/app/amazon-returns-settlement", label: "Returns & Settlements", icon: RotateCcw },
       { to: "/app/marketplace", label: "Multi-Channel PoC", icon: Store },
     ],
   };
