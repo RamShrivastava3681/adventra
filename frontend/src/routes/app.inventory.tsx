@@ -266,17 +266,34 @@ function useInventoryData() {
     return { masters, colourMap, sizeMap };
   }, [productsQ.data]);
 
+  // Damaged stock sits in a quarantine location and is never sellable, so it
+  // is left out of the stock and "available" figures on this page.
+  const locationsQ = useQuery({
+    queryKey: ["stock-locations"],
+    queryFn: () => api.stockLocations.list(),
+  });
+  const quarantineIds = useMemo(
+    () => new Set(((locationsQ.data ?? []) as any[])
+      .filter((l) => /quarantine|damaged|inspection/i.test(String(l.name ?? "")))
+      .map((l) => String(l.id))),
+    [locationsQ.data],
+  );
+
   // Calculate confirmed stock per product/SKU
   const confirmedMovements = useMemo(() => {
     const m = new Map<string, number>();
     for (const r of (movementsQ.data ?? []) as Movement[]) {
       if (r.status !== "confirmed") continue;
+      const loc = r.direction === "in"
+        ? (r as any).destination_location_id ?? (r as any).destinationLocationId
+        : (r as any).source_location_id ?? (r as any).sourceLocationId;
+      if (loc && quarantineIds.has(String(loc))) continue;
       const key = r.sku ?? r.product_id ?? r.productId ?? `${r.item_name ?? r.itemName}|${r.unit}`;
       const sign = r.direction === "in" ? 1 : -1;
       m.set(key, (m.get(key) ?? 0) + sign * Number(r.quantity));
     }
     return m;
-  }, [movementsQ.data]);
+  }, [movementsQ.data, quarantineIds]);
 
   // Calculate stock state per product family
   const stockByProduct = useMemo(() => {
@@ -462,7 +479,7 @@ export function InventoryPage({
 }: {
   initialViewMode?: "overview" | "detailed";
 }) {
-  const { user, isAdmin, isClient, isChecker, isTreasury } = useAuth();
+  const { user, isAdmin, isClient, isChecker, isTreasury, isOperations } = useAuth();
   const canWrite = isAdmin || (isClient && !isChecker && !isTreasury);
   const qc = useQueryClient();
   const {
@@ -818,6 +835,7 @@ export function InventoryPage({
             renderDetailedTable()
           )}
         </Card>
+        {(canWrite || isOperations) && <QuarantinePanel products={productsQ.data ?? []} />}
         {renderModals()}
       </div>
     );
@@ -829,7 +847,73 @@ export function InventoryPage({
       {renderMainContent()}
     </div>
   );
-}// ── Stock Movement Modal ────────────────────────────────────────────────
+}// ── Quarantine (damaged returns) ────────────────────────────────────────
+/** Damaged units held in the returns quarantine: write them off, or release them to sellable stock. */
+function QuarantinePanel({ products }: { products: any[] }) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["quarantine-stock"], queryFn: () => api.quarantine.list() });
+  const [form, setForm] = useState<Record<string, { qty: string; note: string }>>({});
+  const run = useMutation({
+    mutationFn: (v: { row: any; action: "write_off" | "release" }) => {
+      const f = form[`${v.row.location_id}:${v.row.product_id}`] ?? { qty: "", note: "" };
+      return api.quarantine.resolve({ locationId: v.row.location_id, productId: v.row.product_id,
+        quantity: Number(f.qty || v.row.quantity), action: v.action, note: f.note });
+    },
+    onSuccess: (r: any) => {
+      toast.success(r.action === "write_off"
+        ? `${r.quantity} unit(s) written off (${r.reference})`
+        : `${r.quantity} unit(s) released to ${r.to?.name ?? "stock"} (${r.reference})`);
+      setForm({});
+      for (const key of [["quarantine-stock"], ["stock-movements"], ["stock-summary"], ["products"]]) qc.invalidateQueries({ queryKey: key });
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Failed"),
+  });
+  const rows = q.data ?? [];
+  if (!rows.length) return null;
+  const name = (id: string) => { const p = products.find((x: any) => x.id === id); return p ? `${p.name}${p.sku ? ` · ${p.sku}` : ""}` : id; };
+  return (
+    <Card>
+      <div className="flex items-center gap-2 border-b border-border px-5 py-3">
+        <AlertTriangle className="h-4 w-4 text-amber-600" />
+        <h2 className="text-sm font-semibold">Damaged stock in quarantine</h2>
+        <span className="text-xs text-muted-foreground">Not sellable. Write it off, or release it to sellable stock after re-inspection.</span>
+      </div>
+      <table className="w-full text-sm" aria-label="Quarantine stock">
+        <thead><tr className="text-left text-xs text-muted-foreground">
+          <th className="px-5 py-2">Product</th><th className="px-3 py-2">Location</th><th className="px-3 py-2 text-right">Held</th>
+          <th className="px-3 py-2">Quantity</th><th className="px-3 py-2">Note (required)</th><th className="px-5 py-2 text-right">Action</th>
+        </tr></thead>
+        <tbody>
+          {rows.map((r: any) => {
+            const key = `${r.location_id}:${r.product_id}`;
+            const f = form[key] ?? { qty: String(r.quantity), note: "" };
+            const set = (patch: Partial<typeof f>) => setForm((all) => ({ ...all, [key]: { ...f, ...patch } }));
+            const busy = run.isPending && run.variables?.row === r;
+            return (
+              <tr key={key} className="border-t border-border">
+                <td className="px-5 py-2">{name(r.product_id)}</td>
+                <td className="px-3 py-2 text-muted-foreground">{r.location_name}</td>
+                <td className="px-3 py-2 text-right tabular-nums">{r.quantity}</td>
+                <td className="px-3 py-2"><input type="number" min={1} max={r.quantity} value={f.qty} aria-label="Quantity"
+                  onChange={(e) => set({ qty: e.target.value })} className="w-20 rounded-md border border-border bg-background px-2 py-1" /></td>
+                <td className="px-3 py-2"><input value={f.note} placeholder="e.g. torn seam, cannot repair" aria-label="Note"
+                  onChange={(e) => set({ note: e.target.value })} className="w-full min-w-[200px] rounded-md border border-border bg-background px-2 py-1" /></td>
+                <td className="px-5 py-2 text-right whitespace-nowrap">
+                  <button disabled={busy || !f.note.trim()} onClick={() => run.mutate({ row: r, action: "release" })}
+                    className="mr-2 rounded-md border border-border px-3 py-1 text-xs font-medium hover:bg-muted/40 disabled:opacity-50">Release to stock</button>
+                  <button disabled={busy || !f.note.trim()} onClick={() => run.mutate({ row: r, action: "write_off" })}
+                    className="rounded-md bg-destructive px-3 py-1 text-xs font-medium text-destructive-foreground disabled:opacity-50">Write off</button>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </Card>
+  );
+}
+
+// ── Stock Movement Modal ────────────────────────────────────────────────
 function MovementModal({
   userId,
   movement,
@@ -988,8 +1072,9 @@ function MovementModal({
         productId: resolvedProductId,
         quantity: Number(quantity) || 0,
         direction,
-        reason: reason || "Manual addition",
-        notes: `Recorded by ${userId} — ${resolvedName} (${resolvedSku ?? "no SKU"})`,
+        // The API accepts only this reason for manual entries; the typed reason is kept in the notes.
+        reason: "Manual addition",
+        notes: `${reason.trim() ? reason.trim() + " · " : ""}Recorded by ${userId} — ${resolvedName} (${resolvedSku ?? "no SKU"})`,
         status: "confirmed",
       }),
     onSuccess: () => {
@@ -1195,8 +1280,8 @@ function BulkImportModal({ userId, onClose }: { userId: string; onClose: () => v
           productId: row[0],
           quantity: Number(row[1]) || 0,
           direction: "in",
-          reason: "Bulk import",
-          notes: "Bulk imported by " + userId,
+          reason: "Manual addition",
+          notes: "Bulk import by " + userId,
           status: "confirmed",
         });
       }

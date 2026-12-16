@@ -363,7 +363,7 @@ export async function applyEasyShipStatus(soId: string, amazonStatus: string, cl
           : mapped === "pickup_scheduled" ? "Hand the parcel to Amazon and confirm the Easy Ship pickup"
           : "Track the Easy Ship shipment until delivery" },
       writes: [orderTimeline(so, now, `Shipment tracking: ${TRACKING_LABEL[mapped]} (Amazon Easy Ship status ${amazonStatus}).`,
-        { prevStatus: so.workflowStatus, newStatus: mapped })],
+        { prevStatus: so.workflowStatus, newStatus: mapped, actor: "Amazon Easy Ship (tracking sync)" })],
     };
   });
   if (!changed) return order;
@@ -417,7 +417,7 @@ async function finalizeEasyShipDelivery(soId: string): Promise<GoodsSalesOrder |
         expected: { updatedAt: note.updatedAt } },
       orderTimeline(so, now, `Amazon reports the parcel delivered (tracking ${so.marketplaceDispatch.awb}). ` + (paid
         ? `Invoice ${so.marketplaceInvoice!.number} is already paid: order closed.`
-        : "The order stays open until Amazon's payment is recorded against its invoice."), paid ? { prevStatus: "delivered", newStatus: "closed" } : {}),
+        : "The order stays open until Amazon's payment is recorded against its invoice."), paid ? { prevStatus: "delivered", newStatus: "closed", actor: "Amazon Easy Ship (tracking sync)" } : { actor: "Amazon Easy Ship (tracking sync)" }),
     ]);
     if (committed) return order;
   }
@@ -558,10 +558,23 @@ function recentRows(rows: OrderRow[]) {
   return rows.filter((row) => !["closed", "cancelled"].includes(row.workflowStatus ?? "") || Date.parse(row.updatedAt) >= recent);
 }
 
+/**
+ * Stage shown on the board. Amazon orders that had already shipped when they were first copied into
+ * WhizUnik were saved as closed history records: they never had a WhizUnik invoice or payment, so they
+ * are counted apart from orders closed by a recorded payment.
+ */
+function boardStage(row: OrderRow) {
+  if (row.workflowStatus === "closed" && !row.paid) return "shipped_before_whizunik";
+  return row.workflowStatus ?? "unknown";
+}
+
 /** Management view (plan §14): order progress, delays, cancellations and delivery exceptions. */
 function overviewOf(rows: OrderRow[]) {
   const counts = new Map<string, number>();
-  for (const row of rows) counts.set(row.workflowStatus ?? "unknown", (counts.get(row.workflowStatus ?? "unknown") ?? 0) + 1);
+  for (const row of rows) {
+    const stage = boardStage(row);
+    counts.set(stage, (counts.get(stage) ?? 0) + 1);
+  }
   // A list, not an object keyed by status: API responses re-case object keys.
   const byStage = [...counts].map(([stage, count]) => ({ stage, count }));
   const open = rows.filter((row) => !["closed", "cancelled", "delivered"].includes(row.workflowStatus ?? ""));

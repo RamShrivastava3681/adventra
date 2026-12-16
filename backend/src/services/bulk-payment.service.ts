@@ -61,32 +61,37 @@ type Closed = { id: string; invoiceNumber: string; amount: number; latePaymentDa
 type PartlyPaid = { id: string; invoiceNumber: string; amountPaid: number; remaining: number };
 type Skipped = { id: string; invoiceNumber: string; reason: string };
 
-async function closeSalesInvoice(inv: Invoice.Invoice, closeDate: string) {
+/** Invoice fields after the rest of its balance is received. */
+function closedInvoicePatch(inv: Invoice.Invoice, closeDate: string): Partial<Invoice.Invoice> {
   const balance = Invoice.balanceOutstanding(inv);
-  return Invoice.update(inv.id, {
+  return {
     status: "paid",
     amountReceived: round2((Number(inv.amountReceived) || 0) + balance),
     paidDate: closeDate,
     receiptDate: closeDate,
     lateDays: computeLateDays(inv.dueDate, closeDate),
-  });
+  };
 }
 
-async function partiallyPaySalesInvoice(inv: Invoice.Invoice, amount: number, date: string) {
-  return Invoice.update(inv.id, {
+/** Invoice fields after part of its balance is received. */
+function partlyPaidInvoicePatch(inv: Invoice.Invoice, amount: number, date: string): Partial<Invoice.Invoice> {
+  return {
     status: "partially_paid",
     amountReceived: round2((Number(inv.amountReceived) || 0) + amount),
     receiptDate: date,
-  });
+  };
 }
 
-async function settleCreditNote(noteId: string): Promise<{ ok: boolean; error?: string }> {
+/** DynamoDB allows at most 100 records in one transaction. */
+const MAX_TRANSACTION_ITEMS = 100;
+
+/** Check a credit note can be settled with this payment; returns the note when it can. */
+async function settleableCreditNote(noteId: string): Promise<{ note?: CDNote.CreditDebitNote; error?: string }> {
   const note = await CDNote.get(noteId);
-  if (!note) return { ok: false, error: "Credit note not found" };
-  if (note.kind !== "credit") return { ok: false, error: "Only credit notes can be settled as credit" };
-  if (note.status !== "approved") return { ok: false, error: `Credit note status is "${note.status}", must be approved` };
-  await CDNote.update(noteId, { status: "applied" });
-  return { ok: true };
+  if (!note) return { error: "Credit note not found" };
+  if (note.kind !== "credit") return { error: "Only credit notes can be settled as credit" };
+  if (note.status !== "approved") return { error: `Credit note status is "${note.status}", must be approved` };
+  return { note };
 }
 
 /** Read the manual allocations: one positive amount per selected invoice, never above its outstanding balance. */
@@ -119,6 +124,18 @@ export async function processCustomerPayment(input: CustomerPaymentInput) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.paymentDate)) throw new BulkPaymentError("Enter the payment date");
   const reference = typeof input.reference === "string" && input.reference.trim() ? input.reference.trim().slice(0, 64) : null;
 
+  // ── 0. One payment per bank reference (UTR) and party ──
+  if (reference) {
+    const ref = BulkPayment.normalizeReference(reference);
+    const earlier = (await BulkPayment.list(input.scope)).find((p) =>
+      p.debtorId === input.debtorId && p.reference && BulkPayment.normalizeReference(p.reference) === ref);
+    if (earlier || await db.getItem(BulkPayment.referenceKey(input.debtorId, reference), undefined, true)) {
+      throw new BulkPaymentError(`A payment with reference ${reference} is already recorded for this party` +
+        (earlier ? ` (${earlier.paymentDate}, ₹${round2(Number(earlier.amount)).toFixed(2)})` : "") +
+        ". Reverse that payment first if it was wrong.");
+    }
+  }
+
   // ── 1. Available amount (fresh cash + carried-forward leftovers) ──
   let availableAmount = input.amount;
   const consumedOld: BulkPayment.BulkPayment[] = [];
@@ -146,14 +163,16 @@ export async function processCustomerPayment(input: CustomerPaymentInput) {
   let remaining = availableAmount;
   const selectedIds = new Set(input.selectedInvoiceIds ?? []);
 
+  // Nothing is written while allocating: each invoice's new fields are collected and saved at the end.
+  const invoicePatches = new Map<string, { inv: Invoice.Invoice; patch: Partial<Invoice.Invoice>; amount: number }>();
   const fullClose = async (inv: Invoice.Invoice, closeDate: string) => {
     const balance = round2(Invoice.balanceOutstanding(inv));
-    await closeSalesInvoice(inv, closeDate);
+    invoicePatches.set(inv.id, { inv, patch: closedInvoicePatch(inv, closeDate), amount: balance });
     closed.push({ id: inv.id, invoiceNumber: inv.invoiceNumber, amount: balance, latePaymentDays: computeLateDays(inv.dueDate, closeDate) });
     remaining = round2(remaining - balance);
   };
   const partPay = async (inv: Invoice.Invoice, amount: number, balance: number) => {
-    await partiallyPaySalesInvoice(inv, amount, input.paymentDate);
+    invoicePatches.set(inv.id, { inv, patch: partlyPaidInvoicePatch(inv, amount, input.paymentDate), amount });
     partiallyPaid.push({ id: inv.id, invoiceNumber: inv.invoiceNumber, amountPaid: amount, remaining: round2(balance - amount) });
     remaining = round2(remaining - amount);
   };
@@ -202,32 +221,64 @@ export async function processCustomerPayment(input: CustomerPaymentInput) {
 
   // ── 4. Credit notes ──
   const settledCredits: string[] = [];
+  const creditNotes: CDNote.CreditDebitNote[] = [];
   const creditErrors: Array<{ id: string; error: string }> = [];
   for (const noteId of input.settleCreditNoteIds ?? []) {
-    const r = await settleCreditNote(noteId);
-    if (r.ok) settledCredits.push(noteId);
+    const r = await settleableCreditNote(noteId);
+    if (r.note) { settledCredits.push(noteId); creditNotes.push(r.note); }
     else creditErrors.push({ id: noteId, error: r.error ?? "Failed to settle" });
   }
 
-  // ── 5. Payment record, then the references on each invoice it paid ──
-  const record = await BulkPayment.create({
+  // ── 5. Save everything in one transaction: payment record, invoices, used balances, credit notes ──
+  // Either all of it is saved or none of it, so a failed save can simply be retried.
+  const now = db.nowISO();
+  const record = BulkPayment.build({
     clientId: input.clientId, debtorId: input.debtorId, amount: input.amount, paymentDate: input.paymentDate,
     remaining: round2(Math.max(0, remaining)), invoicesClosed: closed.length,
     closedInvoices: closed.map((c) => ({ id: c.id, invoiceNumber: c.invoiceNumber, amount: c.amount })),
     partialInvoices: partiallyPaid.map((p) => ({ id: p.id, invoiceNumber: p.invoiceNumber, amountPaid: p.amountPaid })),
     creditNoteIds: settledCredits, mode: input.mode, reference, source: "bulk_payment",
-  });
-  for (const old of consumedOld) await BulkPayment.consumeRemaining(old.id);
-  const applied = [...closed.map((c) => ({ id: c.id, amount: c.amount })), ...partiallyPaid.map((p) => ({ id: p.id, amount: p.amountPaid }))];
-  for (const row of applied) {
-    const inv = await Invoice.get(row.id);
-    if (!inv) continue;
-    await Invoice.update(row.id, { paymentRefs: [...(inv.paymentRefs ?? []),
-      { paymentId: record.id, date: input.paymentDate, amount: row.amount, reference }] });
-    if (inv.marketplace) await applyInvoicePayment(row.id, { paymentId: record.id, date: input.paymentDate }, input.actor);
+  }, now);
+  const writes: Parameters<typeof db.transactReplacements>[0] = [{ item: record, expected: null }];
+  if (reference) {
+    writes.push({ item: { pk: BulkPayment.referenceKey(input.debtorId, reference), sk: BulkPayment.referenceKey(input.debtorId, reference),
+      paymentId: record.id, debtorId: input.debtorId, reference, createdAt: now }, expected: null });
+  }
+  for (const { inv, patch, amount } of invoicePatches.values()) {
+    // Re-read the invoice so the saved record is complete and unchanged since it was allocated.
+    const current = await db.getItem(`INVOICE#${inv.id}`, undefined, true) as Invoice.Invoice | null;
+    if (!current || current.updatedAt !== inv.updatedAt) {
+      throw new BulkPaymentError(`Invoice ${inv.invoiceNumber} changed while this payment was being recorded. Nothing was saved; refresh and try again.`);
+    }
+    writes.push({ expected: { updatedAt: current.updatedAt }, item: { ...current, ...patch, updatedAt: now,
+      paymentRefs: [...(current.paymentRefs ?? []), { paymentId: record.id, date: input.paymentDate, amount, reference }] } });
+  }
+  for (const old of consumedOld) {
+    writes.push({ expected: { updatedAt: old.updatedAt }, item: { ...old, remaining: 0, updatedAt: now } });
+  }
+  for (const note of creditNotes) {
+    writes.push({ expected: { updatedAt: note.updatedAt }, item: { ...note, status: "applied", updatedAt: now } });
+  }
+  if (writes.length > MAX_TRANSACTION_ITEMS) {
+    throw new BulkPaymentError(`This payment touches ${writes.length} records; record it in parts of at most ${MAX_TRANSACTION_ITEMS - 10} invoices.`);
+  }
+  if (!await db.transactReplacements(writes)) {
+    throw new BulkPaymentError("Another change to these invoices, balances or credit notes was saved at the same time. Nothing was saved; refresh and try again.");
   }
 
-  return { paymentId: record.id, amount: input.amount, remaining: record.remaining, reference, closed, partiallyPaid, skipped, settledCredits, creditErrors };
+  // ── 6. Marketplace orders follow their invoice (paid → order closed). Re-running this is safe. ──
+  const orderErrors: Array<{ invoiceId: string; error: string }> = [];
+  for (const { inv } of invoicePatches.values()) {
+    if (!inv.marketplace) continue;
+    try {
+      await applyInvoicePayment(inv.id, { paymentId: record.id, date: input.paymentDate }, input.actor);
+    } catch (err: any) {
+      orderErrors.push({ invoiceId: inv.id, error: err?.message ?? "Order not updated" });
+    }
+  }
+
+  return { paymentId: record.id, amount: input.amount, remaining: record.remaining, reference, closed, partiallyPaid, skipped,
+    settledCredits, creditErrors, orderErrors };
 }
 
 /** Undo a bulk payment: invoices return to their earlier balance, credit notes become available again. */
@@ -286,6 +337,8 @@ export async function reverseBulkPayment(paymentId: string, actor: string) {
     restoredCreditNotes.push(noteId);
   }
   await BulkPayment.remove(payment.id);
+  // The bank reference can be used again once its payment is reversed.
+  if (payment.reference) await db.deleteItem(BulkPayment.referenceKey(payment.debtorId, payment.reference));
   return { success: true, paymentId: payment.id, reversedInvoices, reversalErrors, restoredCreditNotes, creditNoteErrors };
 }
 

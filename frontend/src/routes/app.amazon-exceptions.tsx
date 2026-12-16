@@ -113,15 +113,11 @@ interface ExceptionFilter {
 }
 
 export function AmazonExceptionsPage() {
-  const clientId = (useQueryClient().getQueryData(["auth", "user"]) as any)?.[0] as string | undefined;
   const qc = useQueryClient();
+  // The server scopes the list to the Amazon account; keys come back camelCased.
   const { data: exceptions, isLoading } = useQuery({
-    queryKey: ["amazon-exceptions-list", clientId],
-    queryFn: async () => {
-      if (!clientId) return [];
-      return api.get<any[]>(`/amazon/exceptions`);
-    },
-    enabled: !!clientId,
+    queryKey: ["amazon-exceptions-list"],
+    queryFn: async () => ((await api.amazonExceptions.list()) ?? []) as any[],
   });
 
   const [filter, setFilter] = useState<ExceptionFilter>({
@@ -167,16 +163,14 @@ export function AmazonExceptionsPage() {
     }
   };
 
-  const handleRetryException = async () => {
-    if (!selectedExceptionId) return;
-
+  const handleRetryException = async (exceptionId: string) => {
     try {
-      await api.put(`/amazon/exceptions/${selectedExceptionId}/retry`, {});
-
-      toast.success("Retry incremented - will re-attempt failed operation");
-      qc.invalidateQueries({ queryKey: ["amazon-exceptions-list"] });
+      const res: any = await api.put(`/amazon/exceptions/${exceptionId}/retry`, {});
+      toast.success(res?.message || "Retry recorded");
     } catch (err: any) {
-      toast.error(err.message || "Failed to increment retry");
+      toast.error(err.message || "Retry failed");
+    } finally {
+      qc.invalidateQueries({ queryKey: ["amazon-exceptions-list"] });
     }
   };
 
@@ -189,12 +183,11 @@ export function AmazonExceptionsPage() {
     );
   }
 
-  const openCount = filteredExceptions.filter(
-    (e: any) => e.currentStatus === "Open"
-  ).length;
-  const resolvedCount = filteredExceptions.filter(
-    (e: any) => e.currentStatus === "Resolved"
-  ).length;
+  // Chip counts come from the whole list (by reason when a reason is picked), not the status-filtered rows.
+  const countBase = (exceptions ?? []).filter((e: any) => !filter.reason || e.errorReason === filter.reason);
+  const allCount = countBase.length;
+  const openCount = countBase.filter((e: any) => e.currentStatus === "Open").length;
+  const resolvedCount = countBase.filter((e: any) => e.currentStatus === "Resolved").length;
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 p-4 sm:p-6 lg:p-8">
@@ -213,7 +206,7 @@ export function AmazonExceptionsPage() {
             size="sm"
             onClick={() => setFilter((f) => ({ ...f, status: "All" }))}
           >
-            All ({filteredExceptions.length})
+            All ({allCount})
           </Button>
           <Button
             variant="outline"
@@ -360,7 +353,7 @@ export function AmazonExceptionsPage() {
                         variant="ghost"
                         size="icon"
                         aria-label="Retry exception"
-                        onClick={() => handleRetryException()}
+                        onClick={() => handleRetryException(exc.id)}
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
                       </Button>

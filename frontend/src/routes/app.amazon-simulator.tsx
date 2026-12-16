@@ -466,11 +466,11 @@ export function AmazonSimulatorPage() {
             act(
               "ret",
               () => sim.createReturn(),
-              (r) => `${r.returnNumber} created`,
+              (r) => `Amazon return ${r.returnNumber} recorded`,
             )
           }
         >
-          <Undo2 className="mr-1 h-4 w-4" /> {isLive ? "Create Return" : "Create Demo Return"}
+          <Undo2 className="mr-1 h-4 w-4" /> Record Amazon Return
         </Button>
         <Button
           size="sm"
@@ -485,7 +485,7 @@ export function AmazonSimulatorPage() {
             )
           }
         >
-          <AlertTriangle className="mr-1 h-4 w-4" /> Create Damaged Return
+          <AlertTriangle className="mr-1 h-4 w-4" /> Record Damaged Amazon Return
         </Button>
         <Button
           size="sm"
@@ -715,9 +715,9 @@ export function AmazonSimulatorPage() {
             if (o.dispatchStatus === "in_transit")
               actions.push(btn("dlv", "Mark Delivered", () => sim.markDelivered(o.amazonOrderId)));
             if (o.shippedAt && !o.returnId) {
-              actions.push(btn("ret", "Return", () => sim.createReturn(o.amazonOrderId)));
+              actions.push(btn("ret", "Record Amazon return", () => sim.createReturn(o.amazonOrderId)));
               actions.push(
-                btn("dret", "Damaged return", () => sim.createDamagedReturn(o.amazonOrderId)),
+                btn("dret", "Record damaged return", () => sim.createDamagedReturn(o.amazonOrderId)),
               );
             }
             if (o.shippedAt && !o.settlementId)

@@ -17,7 +17,9 @@ import { amazonSpApi, generateTraceId } from "../services/amazon-spapi.service.j
 import { validateMarketplaceConfig } from "../lib/amazon-marketplace-config.js";
 import { classifyError, classificationToSyncStatus } from "../lib/amazon-error-classification.js";
 import { amazonApplicationStatus, type AmazonApplicationHealth } from "../lib/amazon-application-status.js";
-import { list, findOpenExceptions, findByReason, resolveException, incrementRetry } from "../models/marketplace-amazon-exception.js";
+import { list, findOpenExceptions, findByReason, resolveException, incrementRetry, get as getException } from "../models/marketplace-amazon-exception.js";
+import { retryAmazonOrderImport } from "../services/marketplace-sales-orders.service.js";
+import { EXCEPTION_PLAYBOOK } from "../services/marketplace-fulfilment.service.js";
 import { ExceptionReason } from "../models/marketplace-amazon-exception.js";
 import { list as listInvoices } from "../models/marketplace-amazon-invoice-record.js";
 import { list as listShipments } from "../models/marketplace-amazon-shipment.js";
@@ -523,7 +525,9 @@ router.get("/amazon/refunds", authMiddleware, async (req: Request, res: Response
  * POST /amazon/refunds
  * Create Amazon refund record.
  */
-router.post("/amazon/refunds", authMiddleware, async (req: Request, res: Response) => {
+// Refunds are money movements: finance only. (Defined here because route registration runs top-down.)
+const refundWriter = requireRole("treasury", "factor_admin", "super_admin");
+router.post("/amazon/refunds", authMiddleware, refundWriter, async (req: Request, res: Response) => {
   try {
     const clientId = amazonClientId(req);
     const data = req.body || {};
@@ -555,7 +559,7 @@ router.post("/amazon/refunds", authMiddleware, async (req: Request, res: Respons
  * PUT /amazon/refunds/:refundId/status
  * Update refund status.
  */
-router.put("/amazon/refunds/:refundId/status", authMiddleware, async (req: Request, res: Response) => {
+router.put("/amazon/refunds/:refundId/status", authMiddleware, refundWriter, async (req: Request, res: Response) => {
   try {
     const refundId = req.params.refundId;
     const { status, refundReference } = req.body || {};
@@ -790,14 +794,34 @@ router.put("/amazon/exceptions/:exceptionId/resolve", authMiddleware, async (req
  */
 router.put("/amazon/exceptions/:exceptionId/retry", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const exceptionId = req.params.exceptionId;
-
-    const result = await incrementRetry(exceptionId);
-    res.json({
-      success: true,
-      exception: result,
-      message: "Retry incremented successfully",
-    });
+    const current = await getException(req.params.exceptionId);
+    if (!current) return res.status(404).json({ error: "Exception not found" });
+    if (current.currentStatus === "Resolved" || current.currentStatus === "Closed") {
+      return res.status(409).json({ error: "This exception is already resolved" });
+    }
+    const exception = await incrementRetry(current.id);
+    // Import failures are re-run now, through the same code as the scheduled sync.
+    if (["AmazonOrderImportFailure", "APIFailure"].includes(current.errorReason) && current.affectedOrder) {
+      const run = await retryAmazonOrderImport(current.clientId, current.affectedOrder);
+      const fresh = await getException(current.id);
+      const imported = run.failed === 0;
+      void AuditLog.writeWorkflowAction(
+        { userId: req.user?.userId, email: req.user?.email, roles: req.user?.roles },
+        "amazon.exception_retried", current.id,
+        { amazonOrderId: current.affectedOrder, imported, created: run.created, updated: run.updated, errors: run.errors },
+        { ip: req.ip, userAgent: req.headers["user-agent"] },
+      ).catch(() => undefined);
+      return res.status(imported ? 200 : 422).json({
+        success: imported, rerun: true, exception: fresh, result: run,
+        ...(imported
+          ? { message: `Order ${current.affectedOrder} imported (${run.created ? "Sales Order created" : run.updated ? "Sales Order updated" : "already up to date"}). Exception resolved.` }
+          : { error: `Retry failed: ${run.errors[0] ?? "unknown error"}` }),
+      });
+    }
+    // Other exceptions need a fix first; Retry only records the attempt.
+    const next = EXCEPTION_PLAYBOOK[current.errorReason]?.retryAction;
+    res.json({ success: true, rerun: false, exception,
+      message: `Retry recorded. This exception is not re-run automatically${next ? `: ${next}` : "."}` });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }

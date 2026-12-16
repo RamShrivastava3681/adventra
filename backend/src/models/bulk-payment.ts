@@ -62,12 +62,18 @@ export async function get(id: string) {
   return db.getItem(`BULK_PAYMENT#${id}`) as Promise<BulkPayment | null>;
 }
 
-export async function create(
-  data: Pick<BulkPayment, "clientId" | "debtorId" | "amount" | "paymentDate" | "remaining" | "invoicesClosed" | "closedInvoices" | "partialInvoices" | "creditNoteIds" | "mode"> &
-    Partial<Pick<BulkPayment, "reference" | "source" | "voucherNumber" | "supplierName">>,
-) {
+export type BulkPaymentInput = Pick<BulkPayment, "clientId" | "debtorId" | "amount" | "paymentDate" | "remaining" | "invoicesClosed" | "closedInvoices" | "partialInvoices" | "creditNoteIds" | "mode"> &
+  Partial<Pick<BulkPayment, "reference" | "source" | "voucherNumber" | "supplierName">>;
+
+export async function create(data: BulkPaymentInput) {
+  const item = build(data);
+  await db.putItem(item);
+  return item;
+}
+
+/** The complete payment record, not yet written (for callers that save it in a transaction). */
+export function build(data: BulkPaymentInput, now = db.nowISO()): BulkPayment {
   const id = uuid();
-  const now = db.nowISO();
   const item: BulkPayment = {
     pk: `BULK_PAYMENT#${id}`,
     sk: `BULK_PAYMENT#${id}`,
@@ -92,8 +98,20 @@ export async function create(
     createdAt: now,
     updatedAt: now,
   };
-  await db.putItem(item);
   return item;
+}
+
+/**
+ * Key of the guard record that makes a bank reference (UTR) unique per party: a second payment
+ * with the same reference cannot be saved while the first one exists.
+ */
+export function referenceKey(debtorId: string, reference: string) {
+  return `BULK_PAYMENT_REF#${debtorId}#${normalizeReference(reference)}`;
+}
+
+/** UTRs are compared without case or spaces. */
+export function normalizeReference(reference: string) {
+  return reference.replace(/\s+/g, "").toUpperCase();
 }
 
 /** Zero out the carried-forward balance once it has been consumed. */
