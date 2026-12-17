@@ -160,7 +160,8 @@ type Stage =
   | "On hold"
   | "Cancelled"
   | "Rejected"
-  | "Lost";
+  | "Lost"
+  | "Returned to origin";
 
 const STAGE_COLOR: Record<Stage, string> = {
   New: "#f59e0b",
@@ -172,6 +173,7 @@ const STAGE_COLOR: Record<Stage, string> = {
   Cancelled: "#94a3b8",
   Rejected: "#f43f5e",
   Lost: "#be123c",
+  "Returned to origin": "#b45309",
 };
 
 function stageOf(o: MyntraOrder): Stage {
@@ -180,6 +182,7 @@ function stageOf(o: MyntraOrder): Stage {
   if (["CANCELLED", "C", "F", "IC"].includes(s)) return "Cancelled";
   if (["REJECTED", "R"].includes(s)) return "Rejected";
   if (["LOST", "L"].includes(s)) return "Lost";
+  if (["RTO", "RETURN_TO_ORIGIN"].includes(s)) return "Returned to origin";
   if (["DELIVERED", "DL", "D"].includes(s)) return "Delivered";
   if (["SHIPPED", "SH"].includes(s)) return "Shipped";
   if (["READY_TO_DISPATCH", "RTD", "PK", "PACKED"].includes(s)) return "Ready to dispatch";
@@ -376,6 +379,13 @@ function MyntraDashboardPage() {
   const refreshing =
     ordersQ.isFetching || returnsQ.isFetching || inventoryQ.isFetching || status.isFetching;
   const loading = ordersQ.isLoading || returnsQ.isLoading || inventoryQ.isLoading;
+  const overviewLoading = loading || ordersQ.isError || returnsQ.isError || inventoryQ.isError;
+  const dataErrors = [
+    { label: "Connection status", failed: status.isError },
+    { label: "Orders", failed: ordersQ.isError },
+    { label: "Returns", failed: returnsQ.isError },
+    { label: "Inventory", failed: inventoryQ.isError },
+  ].filter((item) => item.failed);
 
   const lastActivity = [s?.lastEventAt, s?.lastCallAt].filter(Boolean).sort().pop() as
     string | undefined;
@@ -443,6 +453,39 @@ function MyntraDashboardPage() {
         </div>
       )}
 
+      {s?.isConfigured && (!s.receivingOrders || !s.outboundAuthConfigured) && (
+        <div className="border-b border-amber-200 bg-amber-50 px-4 py-3 text-xs dark:border-amber-800/50 dark:bg-amber-900/20 sm:px-6 lg:px-8">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <div>
+              <p className="font-semibold text-amber-800 dark:text-amber-200">
+                Myntra order and return pushes are not configured
+              </p>
+              <p className="mt-0.5 text-amber-700 dark:text-amber-300">
+                Configure MYNTRA_SELLER_DOMAIN and MYNTRA_OUTBOUND_TOKEN, then complete Myntra OMS
+                webhook setup. Orders and returns arrive when Myntra pushes them; this integration
+                cannot pull historical orders or returns.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {dataErrors.length > 0 && (
+        <div
+          role="alert"
+          className="border-b border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200 sm:px-6 lg:px-8"
+        >
+          <p className="font-semibold">Some Myntra data could not be loaded:</p>
+          <ul className="mt-1 list-inside list-disc">
+            {dataErrors.map(({ label }) => (
+              <li key={label}>{label}</li>
+            ))}
+          </ul>
+          <p className="mt-1">Use Refresh Data to retry. Empty results may be incomplete.</p>
+        </div>
+      )}
+
       <div className="p-4 sm:p-6 lg:p-8">
         <Tabs value={tab} onValueChange={setTab} className="border-none">
           <TabsList className="mb-6 inline-flex h-auto flex-wrap gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-2xs dark:border-slate-800 dark:bg-slate-900">
@@ -454,6 +497,9 @@ function MyntraDashboardPage() {
             </TabsTrigger>
             <TabsTrigger value="inventory" className={tabClass}>
               <Warehouse className="h-3.5 w-3.5" /> Inventory
+            </TabsTrigger>
+            <TabsTrigger value="listings" className={tabClass}>
+              <Tag className="h-3.5 w-3.5" /> Listings
             </TabsTrigger>
             <TabsTrigger value="returns" className={tabClass}>
               <ArrowRightLeft className="h-3.5 w-3.5" /> Returns
@@ -476,22 +522,39 @@ function MyntraDashboardPage() {
               orders={orders}
               returns={returns}
               inventory={inventory}
-              loading={loading}
+              loading={overviewLoading}
               onOpen={setTab}
             />
           </TabsContent>
           <TabsContent value="orders" className="border-none p-0">
-            <OrdersSection orders={orders} loading={ordersQ.isLoading} />
+            <OrdersSection
+              orders={orders}
+              loading={ordersQ.isLoading}
+              loadError={ordersQ.isError}
+            />
           </TabsContent>
           <TabsContent value="inventory" className="border-none p-0">
             <InventorySection
               rows={inventory}
               loading={inventoryQ.isLoading}
+              loadError={inventoryQ.isError}
               connected={Boolean(s?.isConfigured)}
             />
           </TabsContent>
+          <TabsContent value="listings" className="border-none p-0">
+            <ListingsSection
+              orders={allOrders}
+              rows={inventory}
+              loading={ordersQ.isLoading || inventoryQ.isLoading}
+              loadError={ordersQ.isError || inventoryQ.isError}
+            />
+          </TabsContent>
           <TabsContent value="returns" className="border-none p-0">
-            <ReturnsSection rows={returns} loading={returnsQ.isLoading} />
+            <ReturnsSection
+              rows={returns}
+              loading={returnsQ.isLoading}
+              loadError={returnsQ.isError}
+            />
           </TabsContent>
           <TabsContent value="analytics" className="border-none p-0">
             <AnalyticsSection orders={orders} returns={returns} />
@@ -538,6 +601,7 @@ function Overview({
       Cancelled: 0,
       Rejected: 0,
       Lost: 0,
+      "Returned to origin": 0,
     };
     orders.forEach((o) => c[stageOf(o)]++);
     return c;
@@ -829,7 +893,15 @@ function dailyTrend(orders: MyntraOrder[]) {
 // Orders
 // ─────────────────────────────────────────────────────────────────────────────
 
-function OrdersSection({ orders, loading }: { orders: MyntraOrder[]; loading: boolean }) {
+function OrdersSection({
+  orders,
+  loading,
+  loadError,
+}: {
+  orders: MyntraOrder[];
+  loading: boolean;
+  loadError: boolean;
+}) {
   const qc = useQueryClient();
   const [stageFilter, setStageFilter] = useState<string>("all");
   const [query, setQuery] = useState("");
@@ -943,6 +1015,16 @@ function OrdersSection({ orders, loading }: { orders: MyntraOrder[]; loading: bo
               <TableRow>
                 <TableCell colSpan={7} className="py-10 text-center text-sm text-slate-500">
                   <Loader2 className="mx-auto h-5 w-5 animate-spin" />
+                </TableCell>
+              </TableRow>
+            ) : loadError ? (
+              <TableRow>
+                <TableCell colSpan={7}>
+                  <EmptyState
+                    title="Orders could not be loaded"
+                    subtitle="Refresh the page and check the backend connection."
+                    icon={<AlertCircle className="h-8 w-8 text-rose-400" />}
+                  />
                 </TableCell>
               </TableRow>
             ) : shown.length === 0 ? (
@@ -1221,10 +1303,12 @@ function OrdersSection({ orders, loading }: { orders: MyntraOrder[]; loading: bo
 function InventorySection({
   rows,
   loading,
+  loadError,
   connected,
 }: {
   rows: InventoryRow[];
   loading: boolean;
+  loadError: boolean;
   connected: boolean;
 }) {
   const qc = useQueryClient();
@@ -1233,6 +1317,7 @@ function InventorySection({
   const [store, setStore] = useState("");
   const [qty, setQty] = useState("");
   const [sla, setSla] = useState("3");
+  const [skuSearch, setSkuSearch] = useState("");
   const [query, setQuery] = useState("");
 
   const after = (r: ActionResponse) => {
@@ -1257,6 +1342,19 @@ function InventorySection({
   });
   const sync = useMutation({
     mutationFn: () => api.myntra.searchInventory([...new Set(rows.map((r) => r.sku))]),
+    onSuccess: after,
+    onError: (e: Error) => toast.error(e.message),
+  });
+  const requestedSkus = [
+    ...new Set(
+      skuSearch
+        .split(/[\s,;]+/)
+        .map((value) => value.trim())
+        .filter(Boolean),
+    ),
+  ];
+  const lookup = useMutation({
+    mutationFn: () => api.myntra.searchInventory(requestedSkus),
     onSuccess: after,
     onError: (e: Error) => toast.error(e.message),
   });
@@ -1340,6 +1438,49 @@ function InventorySection({
             </Button>
           </div>
         </div>
+        <div className="flex flex-wrap items-end gap-2 border-b border-slate-100 p-4 dark:border-slate-800">
+          <label className="min-w-[220px] flex-1">
+            <span className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+              Fetch live inventory by seller SKU
+            </span>
+            <Input
+              className="h-9 text-xs"
+              placeholder="Enter known SKU(s), separated by commas"
+              value={skuSearch}
+              onChange={(e) => setSkuSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (
+                  e.key === "Enter" &&
+                  connected &&
+                  !lookup.isPending &&
+                  requestedSkus.length > 0 &&
+                  requestedSkus.length <= 100
+                ) {
+                  lookup.mutate();
+                }
+              }}
+            />
+          </label>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-9 text-xs"
+            disabled={
+              !connected ||
+              requestedSkus.length === 0 ||
+              requestedSkus.length > 100 ||
+              lookup.isPending
+            }
+            onClick={() => lookup.mutate()}
+          >
+            <Search className={cn("mr-1.5 h-3.5 w-3.5", lookup.isPending && "animate-pulse")} />
+            Fetch from Myntra
+          </Button>
+          <p className="basis-full text-[11px] text-slate-500">
+            Read-only lookup; up to 100 known SKUs per request.
+            {requestedSkus.length > 100 ? " Reduce the list to 100 SKUs or fewer." : ""}
+          </p>
+        </div>
         <TableContainer className="border-0">
           <Table>
             <TableHeader>
@@ -1359,12 +1500,22 @@ function InventorySection({
                     <Loader2 className="mx-auto h-5 w-5 animate-spin text-slate-400" />
                   </TableCell>
                 </TableRow>
+              ) : loadError ? (
+                <TableRow>
+                  <TableCell colSpan={6}>
+                    <EmptyState
+                      title="Inventory could not be loaded"
+                      subtitle="Refresh the page and check the backend connection."
+                      icon={<AlertCircle className="h-8 w-8 text-rose-400" />}
+                    />
+                  </TableCell>
+                </TableRow>
               ) : shown.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={6}>
                     <EmptyState
                       title="No inventory"
-                      subtitle="Update stock to list quantities on Myntra."
+                      subtitle="Fetch inventory for a known Myntra seller SKU, or update stock."
                       icon={<Warehouse className="h-8 w-8 text-slate-300" />}
                     />
                   </TableCell>
@@ -1463,6 +1614,146 @@ function InventorySection({
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Listings
+// ─────────────────────────────────────────────────────────────────────────────
+
+function ListingsSection({
+  orders,
+  rows,
+  loading,
+  loadError,
+}: {
+  orders: MyntraOrder[];
+  rows: InventoryRow[];
+  loading: boolean;
+  loadError: boolean;
+}) {
+  const listings = useMemo(() => {
+    const bySku = new Map<
+      string,
+      { sku: string; orderLines: number; quantity: number; stores: number }
+    >();
+    const getOrCreate = (sku: string) => {
+      const current = bySku.get(sku);
+      if (current) return current;
+      const listing = { sku, orderLines: 0, quantity: 0, stores: 0 };
+      bySku.set(sku, listing);
+      return listing;
+    };
+
+    for (const order of orders) {
+      for (const line of order.orderLines) {
+        const sku = line.sku.trim();
+        if (sku) getOrCreate(sku).orderLines++;
+      }
+    }
+    for (const row of rows) {
+      const listing = getOrCreate(row.sku);
+      listing.quantity += row.quantity ?? 0;
+      listing.stores++;
+    }
+    return [...bySku.values()].sort((a, b) => a.sku.localeCompare(b.sku));
+  }, [orders, rows]);
+  const pg = usePagination(listings, 20);
+  return (
+    <div className="space-y-4">
+      <div
+        className={cn(
+          card,
+          "border-amber-200 bg-amber-50/70 p-4 dark:border-amber-900/60 dark:bg-amber-950/20",
+        )}
+      >
+        <div className="flex items-start gap-3">
+          <Tag className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Catalog listings are managed in Myntra DIY
+            </h2>
+            <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+              Myntra Omni API V4 does not provide a catalog-listing feed. The rows below are only
+              seller SKUs seen in the imported order reports or inventory data; they are not a
+              complete catalog or a confirmation that a listing is currently live.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div className={card}>
+        <div className="border-b border-slate-100 p-4 dark:border-slate-800">
+          <h2 className="font-bold text-slate-900 dark:text-slate-100">Seller SKUs observed</h2>
+          <p className="text-xs text-slate-500">
+            SKU lines from current Myntra order reports and inventory records.
+          </p>
+        </div>
+        <TableContainer className="border-0">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Seller SKU</TableHead>
+                <TableHead>Order lines</TableHead>
+                <TableHead>Current inventory</TableHead>
+                <TableHead>Inventory stores</TableHead>
+                <TableHead>Data source</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {loading ? (
+                <TableRow>
+                  <TableCell colSpan={5} className="py-10 text-center">
+                    <Loader2 className="mx-auto h-5 w-5 animate-spin text-slate-400" />
+                  </TableCell>
+                </TableRow>
+              ) : loadError ? (
+                <TableRow>
+                  <TableCell colSpan={5}>
+                    <EmptyState
+                      title="SKU inventory could not be loaded"
+                      subtitle="Refresh the page and check the backend connection."
+                      icon={<AlertCircle className="h-8 w-8 text-rose-400" />}
+                    />
+                  </TableCell>
+                </TableRow>
+              ) : listings.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={5}>
+                    <EmptyState
+                      title="No Myntra SKU data"
+                      subtitle="Import a Myntra order report or search a known seller SKU in Inventory."
+                      icon={<Tag className="h-8 w-8 text-slate-300" />}
+                    />
+                  </TableCell>
+                </TableRow>
+              ) : (
+                pg.pageRows.map((listing) => (
+                  <TableRow key={listing.sku}>
+                    <TableCell className="font-mono text-xs">{listing.sku}</TableCell>
+                    <TableCell>{listing.orderLines || "—"}</TableCell>
+                    <TableCell className="font-medium">
+                      {listing.stores ? listing.quantity : "Not synced"}
+                    </TableCell>
+                    <TableCell>{listing.stores || "—"}</TableCell>
+                    <TableCell className="text-xs">
+                      {listing.orderLines && listing.stores
+                        ? "Orders + inventory"
+                        : listing.orderLines
+                          ? "Order reports"
+                          : "Inventory"}
+                    </TableCell>
+                  </TableRow>
+                ))
+              )}
+            </TableBody>
+          </Table>
+        </TableContainer>
+        {!loading && !loadError && listings.length > 0 && (
+          <TablePagination pagination={pg} label="seller SKUs" className="px-4" />
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Returns
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -1470,7 +1761,15 @@ const isRto = (r: MyntraReturn) => /RTO|COURIER|CLOSED/i.test(r.type ?? "");
 const isClosed = (r: MyntraReturn) =>
   /RECEIVED|COMPLETE|CLOSED|RESTOCK|QC_PASS|ACCEPT/i.test(r.status ?? "");
 
-function ReturnsSection({ rows, loading }: { rows: MyntraReturn[]; loading: boolean }) {
+function ReturnsSection({
+  rows,
+  loading,
+  loadError,
+}: {
+  rows: MyntraReturn[];
+  loading: boolean;
+  loadError: boolean;
+}) {
   const rto = rows.filter(isRto).length;
   const closed = rows.filter(isClosed).length;
   const pg = usePagination(rows, 20);
@@ -1529,6 +1828,16 @@ function ReturnsSection({ rows, loading }: { rows: MyntraReturn[]; loading: bool
                 <TableRow>
                   <TableCell colSpan={7} className="py-10 text-center">
                     <Loader2 className="mx-auto h-5 w-5 animate-spin text-slate-400" />
+                  </TableCell>
+                </TableRow>
+              ) : loadError ? (
+                <TableRow>
+                  <TableCell colSpan={7}>
+                    <EmptyState
+                      title="Returns could not be loaded"
+                      subtitle="Refresh the page and check the backend connection."
+                      icon={<AlertCircle className="h-8 w-8 text-rose-400" />}
+                    />
                   </TableCell>
                 </TableRow>
               ) : rows.length === 0 ? (

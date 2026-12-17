@@ -360,6 +360,7 @@ router.get("/myntra/status", authMiddleware, async (_req: Request, res: Response
       isConfigured: m.isConfigured,
       isStage: /pretrtest|mockify/i.test(m.apiDomain),
       receivingOrders: Boolean(m.sellerDomain),
+      outboundAuthConfigured: Boolean(m.outboundToken),
       counts: { orders: orders.length, returns: returns.length },
       lastEventAt: events[0]?.receivedAt ?? null,
       lastCallAt: lastCall?.calledAt ?? null,
