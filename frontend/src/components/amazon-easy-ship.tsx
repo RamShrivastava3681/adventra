@@ -42,6 +42,17 @@ export const EASY_SHIP_STAGE_LABEL: Record<string, string> = {
   dispatched: "Dispatched",
 };
 
+/** Stages that read differently for a Flipkart order. */
+const FLIPKART_STAGE_LABEL: Record<string, string> = {
+  packed: "Packed · Flipkart label, packing slip & Ready to Dispatch",
+  shipped_before_whizunik: "Shipped on Flipkart before WhizUnik · no invoice or payment here",
+};
+
+export function stageLabel(stage: string | null | undefined, channel: string | null | undefined = "Amazon"): string {
+  const key = stage ?? "";
+  return (channel === "Flipkart" ? FLIPKART_STAGE_LABEL[key] : undefined) ?? EASY_SHIP_STAGE_LABEL[key] ?? key;
+}
+
 const RETURN_STATUS_LABEL: Record<string, string> = {
   RETURN_INITIATED: "Return initiated", WAREHOUSE_TASK_CREATED: "Warehouse task created", RETURN_IN_TRANSIT: "Return in transit",
   RECEIVED_AT_WAREHOUSE: "Received at warehouse", INSPECTION_PENDING: "Inspection pending", ACCEPTED: "Accepted",
@@ -112,8 +123,20 @@ const openFile = async (load: () => Promise<{ url: string }>) => {
 };
 
 type View = "orders" | "returns" | "finance" | "inventory";
+/** Marketplaces whose orders run this flow. Flipkart: one Sales Order per Flipkart shipment, Flipkart's own invoice. */
+export type FlowChannel = "Amazon" | "Flipkart";
 
-export function EasyShipTab({ initialOrderId }: { initialOrderId?: string | null }) {
+/** Flipkart order item statuses as Seller Hub names them. */
+const FLIPKART_STATUS_LABEL: Record<string, string> = {
+  APPROVED: "Approved", PACKING_IN_PROGRESS: "Packing in progress", PACKED: "Label generated", FORM_FAILED: "Form failed",
+  READY_TO_DISPATCH: "Ready to dispatch", PICKUP_COMPLETE: "Picked up", SHIPPED: "Shipped", DELIVERED: "Delivered",
+  RETURN_REQUESTED: "Return requested", RETURNED: "Returned", CANCELLED: "Cancelled",
+};
+
+/** Flipkart statuses before the parcel is handed to Flipkart's courier. */
+const FLIPKART_PRE_DISPATCH = ["APPROVED", "PACKING_IN_PROGRESS", "FORM_FAILED", "PACKED", "READY_TO_DISPATCH"];
+
+export function EasyShipTab({ initialOrderId, channel = "Amazon" }: { initialOrderId?: string | null; channel?: FlowChannel }) {
   const [view, setView] = useState<View>("orders");
   const views: { id: View; label: string }[] = [
     { id: "orders", label: "Orders & tracking" }, { id: "returns", label: "Returns" },
@@ -129,9 +152,9 @@ export function EasyShipTab({ initialOrderId }: { initialOrderId?: string | null
           </button>
         ))}
       </div>
-      {view === "orders" && <OrdersView initialOrderId={initialOrderId ?? null} />}
-      {view === "returns" && <ReturnsView />}
-      {view === "finance" && <FinanceView />}
+      {view === "orders" && <OrdersView initialOrderId={initialOrderId ?? null} channel={channel} />}
+      {view === "returns" && <ReturnsView channel={channel} />}
+      {view === "finance" && <FinanceView channel={channel} />}
       {view === "inventory" && <InventoryView />}
     </div>
   );
@@ -139,13 +162,18 @@ export function EasyShipTab({ initialOrderId }: { initialOrderId?: string | null
 
 // ── Orders, pickup and tracking ──────────────────────────────────────────────
 
-function OrdersView({ initialOrderId }: { initialOrderId: string | null }) {
+function OrdersView({ initialOrderId, channel }: { initialOrderId: string | null; channel: FlowChannel }) {
   const [openId, setOpenId] = useState<string | null>(initialOrderId);
   useEffect(() => setOpenId(initialOrderId), [initialOrderId]);
-  const orders = useQuery({ queryKey: ["easy-ship-board"], queryFn: api.easyShip.board, refetchInterval: 120_000 });
-  const rows = orders.data?.orders ?? [];
+  const fk = channel === "Flipkart";
+  const orders = useQuery({ queryKey: ["easy-ship-board", channel], queryFn: fk ? api.easyShip.flipkartBoard : api.easyShip.board, refetchInterval: 120_000 });
+  const heads = fk ? ["Order", "Stage", "Flipkart status", "Flipkart invoice", "Courier / tracking", "Next step", ""]
+    : ["Order", "Stage", "Packing slip", "WhizUnik invoice", "Pickup / tracking", "Next step", ""];
+  const [stageFilter, setStageFilter] = useState<string | null>(null);
+  const allRows = orders.data?.orders ?? [];
+  const rows = stageFilter ? allRows.filter((row) => (orderStage(row) ?? row.status) === stageFilter) : allRows;
   const pg = usePagination(rows, 20);
-  const open = rows.find((row) => row.id === openId) ?? null;
+  const open = allRows.find((row) => row.id === openId) ?? null;
   const summary = orders.data?.overview;
   const stat = (label: string, value: number | undefined, tone = "") => (
     <div className={card}>
@@ -166,8 +194,13 @@ function OrdersView({ initialOrderId }: { initialOrderId: string | null }) {
       {summary && summary.byStage.length > 0 && (
         <div className={`${card} flex flex-wrap gap-2`}>
           {summary.byStage.map((entry) => (
-            <Pill key={entry.stage} tone={stageTone(entry.stage)}>{EASY_SHIP_STAGE_LABEL[entry.stage] ?? entry.stage}: {entry.count}</Pill>
+            <button key={entry.stage} type="button" aria-pressed={stageFilter === entry.stage} title="Show only orders in this stage"
+              className={stageFilter === entry.stage ? "rounded-full ring-2 ring-slate-400" : ""}
+              onClick={() => setStageFilter((current) => (current === entry.stage ? null : entry.stage))}>
+              <Pill tone={stageTone(entry.stage)}>{stageLabel(entry.stage, channel)}: {entry.count}</Pill>
+            </button>
           ))}
+          {stageFilter && <button type="button" className="text-xs underline" onClick={() => setStageFilter(null)}>Show all stages</button>}
         </div>
       )}
       {summary && summary.delayed.length > 0 && (
@@ -177,7 +210,7 @@ function OrdersView({ initialOrderId }: { initialOrderId: string | null }) {
             {summary.delayed.slice(0, 8).map((row) => (
               <li key={row.id}>
                 <button type="button" className="text-primary underline" onClick={() => setOpenId(row.id)}>{row.soNumber}</button>{" "}
-                {EASY_SHIP_STAGE_LABEL[row.workflowStatus ?? ""] ?? row.workflowStatus} for {row.stageHours} h · {row.owner ?? "unassigned"}
+                {stageLabel(row.workflowStatus, channel)} for {row.stageHours} h · {row.owner ?? "unassigned"}
               </li>
             ))}
           </ul>
@@ -186,13 +219,13 @@ function OrdersView({ initialOrderId }: { initialOrderId: string | null }) {
       <div className={`${card} overflow-x-auto p-0`}>
         <table className="w-full min-w-[900px]">
           <thead className="border-b border-slate-200 dark:border-slate-800">
-            <tr>{["Order", "Stage", "Packing slip", "WhizUnik invoice", "Pickup / tracking", "Next step", ""].map((head) => <th key={head} className={th}>{head}</th>)}</tr>
+            <tr>{heads.map((head) => <th key={head} className={th}>{head}</th>)}</tr>
           </thead>
           <tbody>
-            {orders.isLoading && <tr><td className={td} colSpan={7}>Loading Amazon orders…</td></tr>}
+            {orders.isLoading && <tr><td className={td} colSpan={7}>Loading {channel} orders…</td></tr>}
             {orders.isError && <tr><td className={td} colSpan={7} role="alert">{(orders.error as Error).message}</td></tr>}
             {!orders.isLoading && !orders.isError && rows.length === 0 && (
-              <tr><td className={td} colSpan={7}>No Amazon orders are in the workflow yet. Orders appear here after the next sync.</td></tr>
+              <tr><td className={td} colSpan={7}>No {channel} orders are in the workflow yet. Orders appear here after the next sync.</td></tr>
             )}
             {pg.pageRows.map((row) => (
               <tr key={row.id} className="border-b border-slate-100 dark:border-slate-800/60">
@@ -201,23 +234,31 @@ function OrdersView({ initialOrderId }: { initialOrderId: string | null }) {
                   <div className="whitespace-nowrap text-xs text-slate-500">{row.amazonOrderId} · {inr(row.grandTotal)}</div>
                 </td>
                 <td className={td}>
-                  <Pill tone={stageTone(orderStage(row))}>{EASY_SHIP_STAGE_LABEL[orderStage(row) ?? ""] ?? row.workflowStatus ?? row.status}</Pill>
+                  <Pill tone={stageTone(orderStage(row))}>{stageLabel(orderStage(row) ?? row.status, channel)}</Pill>
                   {row.delayed && <div className="mt-1 text-xs text-rose-600">Delayed · {row.stageHours} h in this stage</div>}
                   {row.cancelRequest && <div className="mt-1 text-xs text-rose-600">Buyer requested cancellation</div>}
                 </td>
-                <td className={td}>
+                {fk ? <td className={td}>
+                  {row.flipkart ? <><Pill tone={row.flipkart.status === "CANCELLED" ? "bad" : ["DELIVERED"].includes(row.flipkart.status) ? "ok" : "info"}>
+                    {FLIPKART_STATUS_LABEL[row.flipkart.status] ?? row.flipkart.status}</Pill>
+                    {row.flipkart.dispatchByDate && FLIPKART_PRE_DISPATCH.includes(row.flipkart.status) && orderStage(row) !== "cancelled" && (
+                      <div className="mt-1 text-xs text-slate-500">Dispatch by {when(row.flipkart.dispatchByDate)}</div>)}</>
+                    : <span className="text-xs text-slate-500">—</span>}
+                </td> : <td className={td}>
                   {row.packingSlip
                     ? <Pill tone={row.packingSlip.verification === "verified" ? "ok" : row.packingSlip.verification === "rejected" ? "bad" : "wait"}>{row.packingSlip.verification}</Pill>
                     : <span className="text-xs text-slate-500">Not uploaded</span>}
-                </td>
+                </td>}
                 <td className={td}>
                   {row.invoice
                     ? <><span className="font-medium">{row.invoice.number}</span>{" "}
                       <Pill tone={row.invoice.status === "finalized" ? "ok" : row.invoice.status === "cancelled" ? "bad" : "wait"}>{row.invoice.status}</Pill></>
-                    : <span className="text-xs text-slate-500">{row.invoiceError ? "Blocked" : "Not generated"}</span>}
+                    : <span className="text-xs text-slate-500">{row.invoiceError ? "Blocked" : !fk ? "Not generated" : orderStage(row) === "shipped_before_whizunik" ? "Before WhizUnik" : "Not on Flipkart yet"}</span>}
                 </td>
                 <td className={td}>
-                  {row.easyShip
+                  {fk ? (row.dispatch ? <div className="text-xs">{row.dispatch.courier} · {row.dispatch.awb}<div className="text-slate-500">{row.dispatch.number}</div></div>
+                    : <span className="text-xs text-slate-500">—</span>)
+                  : row.easyShip
                     ? <div className="text-xs">{row.easyShip.trackingId ? `Tracking ${row.easyShip.trackingId}` : row.easyShip.scheduling === "manual_required" ? "Schedule in Seller Central" : "Not scheduled"}
                       {row.easyShip.slotStart && <div className="text-slate-500">Slot {when(row.easyShip.slotStart)}</div>}</div>
                     : <span className="text-xs text-slate-500">—</span>}
@@ -230,12 +271,14 @@ function OrdersView({ initialOrderId }: { initialOrderId: string | null }) {
         </table>
         <TablePagination pagination={pg} label="orders" className="border-t border-slate-200 px-3 dark:border-slate-800" />
       </div>
-      {open && <OrderDialog order={open} onClose={() => setOpenId(null)} />}
+      {open && <OrderDialog order={open} channel={channel} flipkartWrites={fk && (orders.data as { flipkartWrites?: boolean } | undefined)?.flipkartWrites === true}
+        onClose={() => setOpenId(null)} />}
     </div>
   );
 }
 
-function OrderDialog({ order, onClose }: { order: EasyShipOrder; onClose: () => void }) {
+function OrderDialog({ order, channel, flipkartWrites = false, onClose }: { order: EasyShipOrder; channel: FlowChannel; flipkartWrites?: boolean; onClose: () => void }) {
+  const fk = channel === "Flipkart";
   const qc = useQueryClient();
   const { isAdmin, isSuperAdmin, isOperations, isTreasury } = useAuth();
   const warehouse = isAdmin || isSuperAdmin || isOperations;
@@ -268,7 +311,7 @@ function OrderDialog({ order, onClose }: { order: EasyShipOrder; onClose: () => 
         <DialogHeader>
           <DialogTitle>{order.soNumber}</DialogTitle>
           <DialogDescription>
-            Amazon order {order.amazonOrderId} · {EASY_SHIP_STAGE_LABEL[orderStage(order) ?? ""] ?? order.workflowStatus} · {inr(order.grandTotal)}
+            {fk ? `Flipkart order ${order.flipkart?.orderId ?? order.amazonOrderId}` : `Amazon order ${order.amazonOrderId}`} · {stageLabel(orderStage(order) ?? order.status, channel)} · {inr(order.grandTotal)}
             {order.freight ? ` (shipping ${inr(order.freight)})` : ""}
           </DialogDescription>
         </DialogHeader>
@@ -295,13 +338,15 @@ function OrderDialog({ order, onClose }: { order: EasyShipOrder; onClose: () => 
             </Section>
           )}
 
-          <Section title="Packing slip (Ecommerce)" action={order.packingSlip && (
+          {fk && <FlipkartShipmentSection order={order} writes={flipkartWrites} busy={act.isPending} warehouse={warehouse} run={run} />}
+
+          {<Section title="Packing slip (Ecommerce)" action={order.packingSlip && (
             <button type="button" className={secondary} onClick={() => openFile(() => api.easyShip.packingSlipUrl(order.id))}>View</button>)}>
             {order.packingSlip
               ? <p>{order.packingSlip.fileName} · uploaded by {order.packingSlip.uploadedBy} on {when(order.packingSlip.uploadedAt)} · verification{" "}
                 <Pill tone={order.packingSlip.verification === "verified" ? "ok" : order.packingSlip.verification === "rejected" ? "bad" : "wait"}>{order.packingSlip.verification}</Pill>
                 {order.packingSlip.verifiedBy ? ` by ${order.packingSlip.verifiedBy}` : ""}{order.packingSlip.note ? ` (${order.packingSlip.note})` : ""}</p>
-              : <p>Download the packing slip from Seller Central and upload it here (PDF, PNG or JPEG, up to 10 MB).</p>}
+              : <p>{fk ? "Print the packing slip with the Flipkart label and upload it here" : "Download the packing slip from Seller Central and upload it here"} (PDF, PNG or JPEG, up to 10 MB).</p>}
             {!cancelled && order.hold !== "consumed" && order.hold !== "released" && (
               <div className="flex flex-wrap items-center gap-2">
                 <input type="file" accept="application/pdf,image/png,image/jpeg" aria-label="Packing slip file" disabled={act.isPending}
@@ -318,9 +363,24 @@ function OrderDialog({ order, onClose }: { order: EasyShipOrder; onClose: () => 
                     onClick={() => run(() => api.easyShip.verifyPackingSlip(order.id, "rejected", "Does not match the parcel"), "Packing slip rejected")}>Reject</button>)}
               </div>
             )}
-          </Section>
+          </Section>}
 
-          <Section title="WhizUnik invoice (IN- series)" action={order.invoice && (
+          {fk ? <Section title="Flipkart invoice (issued by Flipkart)">
+            {order.invoice
+              ? <p><strong>{order.invoice.number}</strong> on Flipkart India · recorded {when(order.invoice.generatedAt)} ·{" "}
+                <Pill tone={order.invoice.status === "finalized" ? "ok" : order.invoice.status === "cancelled" ? "bad" : "wait"}>
+                  {order.invoice.status === "generated" ? "awaiting Finance" : order.invoice.status}</Pill></p>
+              : <p>{order.invoiceError ?? "Flipkart issues the tax invoice when the Flipkart label is generated. WhizUnik records it on the next Flipkart sync."}</p>}
+            <p className="text-xs text-slate-500">The PDF is Flipkart's and prints with the label (Label PDF above, or Flipkart Seller Hub). WhizUnik keeps its number, date, amounts and GST for Finance, Bulk Payments and Tally.</p>
+            <div className="flex flex-wrap gap-2">
+              {!order.invoice && !cancelled && ["held", "consumed"].includes(order.hold ?? "") && (
+                <button type="button" className={secondary} disabled={act.isPending}
+                  onClick={() => run(() => api.easyShip.importFlipkartInvoice(order.id), "Flipkart invoice recorded")}>Fetch invoice from Flipkart now</button>)}
+              {finance && order.invoice?.status === "generated" && !cancelled && (
+                <button type="button" className={primary} disabled={act.isPending}
+                  onClick={() => run(() => api.easyShip.finalizeInvoice(order.invoice!.id), "Invoice finalized; ready for Tally")}>Verify &amp; finalize (Finance)</button>)}
+            </div>
+          </Section> : <Section title="WhizUnik invoice (IN- series)" action={order.invoice && (
             <button type="button" className={secondary} onClick={() => openFile(() => api.easyShip.invoicePdfUrl(order.invoice!.id))}>Invoice PDF</button>)}>
             {order.invoice
               ? <p><strong>{order.invoice.number}</strong> on Amazon India · generated {when(order.invoice.generatedAt)} ·{" "}
@@ -335,9 +395,9 @@ function OrderDialog({ order, onClose }: { order: EasyShipOrder; onClose: () => 
                 <button type="button" className={primary} disabled={act.isPending}
                   onClick={() => run(() => api.easyShip.finalizeInvoice(order.invoice!.id), "Invoice finalized; ready for Tally")}>Verify &amp; finalize (Finance)</button>)}
             </div>
-          </Section>
+          </Section>}
 
-          <Section title="Easy Ship pickup (Dispatch)">
+          {!fk && <Section title="Easy Ship pickup (Dispatch)">
             {!ship && <p>The Easy Ship dispatch task is created once the order is packed, its packing slip is uploaded and its invoice is generated.</p>}
             {ship && (
               <>
@@ -390,7 +450,7 @@ function OrderDialog({ order, onClose }: { order: EasyShipOrder; onClose: () => 
                 )}
               </>
             )}
-          </Section>
+          </Section>}
 
           {order.cancellation && (
             <Section title="Cancellation">
@@ -423,17 +483,18 @@ function OrderDialog({ order, onClose }: { order: EasyShipOrder; onClose: () => 
             </Section>
           )}
 
-          <Section title="Amazon payment (Net 30)">
+          <Section title={fk ? "Flipkart payment (Net 30)" : "Amazon payment (Net 30)"}>
             {!order.invoice || order.invoice.status === "cancelled" ? <p>No payable invoice for this order.</p> : (
               <>
                 <p>Invoice {order.invoice.number}{order.invoice.dueDate ? ` · due ${order.invoice.dueDate}` : ""} ·{" "}
                   <PaymentPill status={order.payment?.status ?? "unpaid"} /> · received {inr(order.payment?.received)} · outstanding{" "}
                   {inr(order.payment?.outstanding ?? order.grandTotal)}</p>
-                <p className="text-xs text-slate-500">Finance checks the settlement in Seller Central and, once Amazon's payment reaches the bank,
-                  records it in Bulk Payments under Amazon India against this and other outstanding invoices. A delivered order closes when its invoice is paid.</p>
+                <p className="text-xs text-slate-500">{fk
+                  ? "Finance checks Flipkart's settlement on Seller Hub and, once the payment reaches the bank, records it in Bulk Payments under Flipkart India against this and other outstanding invoices. A delivered order closes when its invoice is paid."
+                  : "Finance checks the settlement in Seller Central and, once Amazon's payment reaches the bank, records it in Bulk Payments under Amazon India against this and other outstanding invoices. A delivered order closes when its invoice is paid."}</p>
                 {order.invoice.status !== "finalized"
                   ? <p className="text-xs text-amber-700">The invoice must be finalized by Finance before a payment can be recorded against it.</p>
-                  : order.payment?.status !== "paid" && <BulkPaymentLink />}
+                  : order.payment?.status !== "paid" && <BulkPaymentLink channel={channel} />}
               </>
             )}
           </Section>
@@ -443,9 +504,68 @@ function OrderDialog({ order, onClose }: { order: EasyShipOrder; onClose: () => 
   );
 }
 
+/** Flipkart: the shipment as Flipkart reports it, with the label and Ready to Dispatch buttons when Flipkart writes are on. */
+const FLIPKART_LABELLED = ["PACKED", "READY_TO_DISPATCH", "SHIPPED", "PICKUP_COMPLETE", "DELIVERED", "RETURN_REQUESTED", "RETURNED"];
+/** Flipkart statuses at which Dispatch can confirm the handover (like the Easy Ship pickup confirmation). */
+const FLIPKART_HANDOVER = ["READY_TO_DISPATCH", "SHIPPED", "PICKUP_COMPLETE", "DELIVERED", "RETURN_REQUESTED", "RETURNED"];
+
+function FlipkartShipmentSection({ order, writes, busy, warehouse, run }: { order: EasyShipOrder; writes: boolean; busy: boolean; warehouse: boolean;
+  run: (work: () => Promise<unknown>, done: string) => void }) {
+  const fk = order.flipkart;
+  const [tracking, setTracking] = useState("");
+  const packed = order.hold === "held" && order.status !== "cancelled" && ["packed", "ready_for_pickup"].includes(order.workflowStatus ?? "");
+  const status = String(fk?.status ?? "").toUpperCase();
+  const slipReady = order.packingSlip && order.packingSlip.verification !== "rejected";
+  const invoiced = Boolean(order.invoice);
+  const canHandOver = packed && FLIPKART_HANDOVER.includes(status);
+  const courierLeft = packed && FLIPKART_HANDOVER.includes(status) && status !== "READY_TO_DISPATCH";
+  return (
+    <Section title="Flipkart label, Ready to Dispatch & handover (Dispatch)" action={fk && FLIPKART_LABELLED.includes(status) && (
+      <button type="button" className={secondary} disabled={busy} onClick={() => run(() => api.easyShip.downloadFlipkartLabel(order.id), "Flipkart label downloaded")}>Label PDF</button>)}>
+      {!fk ? <p>Not linked to a Flipkart shipment yet. Run a Flipkart sync.</p> : <>
+        <p>Flipkart status <Pill tone={status === "CANCELLED" ? "bad" : status === "DELIVERED" ? "ok" : "info"}>{FLIPKART_STATUS_LABEL[fk.status] ?? fk.status}</Pill>
+          {" "}· shipment {fk.shipmentId}{fk.dispatchByDate ? ` · dispatch by ${when(fk.dispatchByDate)}` : ""}
+          {fk.trackingId ? ` · ${fk.courier ?? "courier"} ${fk.trackingId}` : ""}</p>
+        {fk.label && <p className="text-xs">Label requested by {fk.label.requestedBy} on {when(fk.label.requestedAt)}
+          {fk.label.error ? <span className="text-rose-600"> · Flipkart refused: {fk.label.error}</span> : ""}</p>}
+        {fk.readyToDispatch && <p className="text-xs">Ready to Dispatch marked by {fk.readyToDispatch.requestedBy} on {when(fk.readyToDispatch.requestedAt)}
+          {fk.readyToDispatch.error ? <span className="text-rose-600"> · Flipkart refused: {fk.readyToDispatch.error}</span> : ""}</p>}
+        {order.dispatch
+          ? <p>{order.dispatch.number} · {order.dispatch.courier} · tracking {order.dispatch.awb}. Stock was deducted when the handover to Flipkart's courier was confirmed.</p>
+          : <>
+            <p className="text-xs text-slate-500">After pick &amp; pack: 1) generate the Flipkart label (Flipkart issues its invoice with it){writes ? "" : " on Seller Hub"},
+              2) print the label and packing slip and upload the slip, 3) mark Ready to Dispatch{writes ? "" : " on Seller Hub"}, 4) hand the parcel to Flipkart's courier
+              and confirm the handover here: like the Amazon Easy Ship pickup, this issues the dispatch note and deducts stock.</p>
+            {courierLeft && <p className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
+              Flipkart reports the parcel has left the warehouse: confirm the handover to deduct stock.</p>}
+            {warehouse && packed && (
+              <div className="flex flex-wrap items-center gap-2">
+                {writes && status === "APPROVED" && <button type="button" className={primary} disabled={busy}
+                  onClick={() => run(() => api.easyShip.generateFlipkartLabel(order.id), "Flipkart label requested: Flipkart is generating the label and invoice")}>Generate Flipkart label</button>}
+                {status === "PACKING_IN_PROGRESS" && <span className="text-xs text-slate-500">Flipkart is generating the label; it shows here after the next Flipkart sync.</span>}
+                {writes && status === "PACKED" && <button type="button" className={primary} disabled={busy || !slipReady}
+                  title={slipReady ? undefined : "Upload the packing slip first"}
+                  onClick={() => run(() => api.easyShip.flipkartReadyToDispatch(order.id), "Marked Ready to Dispatch on Flipkart")}>Mark Ready to Dispatch</button>}
+                {canHandOver && <>
+                  {!fk.trackingId && <input className="rounded border border-slate-300 px-2 py-1 text-sm dark:border-slate-700 dark:bg-slate-900" placeholder="Tracking ID (AWB) on the label"
+                    aria-label="Flipkart tracking ID" value={tracking} onChange={(event) => setTracking(event.target.value)} />}
+                  <button type="button" className={primary} disabled={busy || !slipReady || !invoiced}
+                    title={!invoiced ? "Flipkart's invoice is not recorded yet" : !slipReady ? "Upload the packing slip first" : undefined}
+                    onClick={() => run(() => api.easyShip.confirmFlipkartHandover(order.id, tracking), "Handover confirmed: dispatch note issued and stock deducted")}>Confirm handover to Flipkart's courier</button>
+                </>}
+                {(status === "PACKED" || canHandOver) && !slipReady && <span className="text-xs text-slate-500">Upload the packing slip first.</span>}
+                {canHandOver && !invoiced && <span className="text-xs text-slate-500">Fetch Flipkart's invoice first.</span>}
+              </div>
+            )}
+          </>}
+      </>}
+    </Section>
+  );
+}
+
 // ── Returns ──────────────────────────────────────────────────────────────────
 
-function ReturnsView() {
+function ReturnsView({ channel }: { channel: FlowChannel }) {
   const qc = useQueryClient();
   const { isAdmin, isSuperAdmin, isOperations } = useAuth();
   const warehouse = isAdmin || isSuperAdmin || isOperations;
@@ -469,13 +589,14 @@ function ReturnsView() {
     },
     onError: (err: Error) => toast.error(err.message),
   });
-  const rows = returns.data ?? [];
+  const rows = (returns.data ?? []).filter((ret) => (ret.channel ?? "Amazon") === channel);
   const pg = usePagination(rows, 20);
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-sm text-slate-600 dark:text-slate-300">Return Requests detected from Amazon. Stock and the Credit Note follow only after warehouse receipt and inspection.</p>
-        <button type="button" className={secondary} disabled={sync.isPending} onClick={() => sync.mutate()}>{sync.isPending ? "Syncing…" : "Sync returns from Amazon"}</button>
+        <p className="text-sm text-slate-600 dark:text-slate-300">Return Requests detected from {channel}{channel === "Flipkart" ? " (customer returns and parcels coming back undelivered, read on every Flipkart sync)" : ""}.
+          Stock and the Credit Note follow only after warehouse receipt and inspection.</p>
+        {channel === "Amazon" && <button type="button" className={secondary} disabled={sync.isPending} onClick={() => sync.mutate()}>{sync.isPending ? "Syncing…" : "Sync returns from Amazon"}</button>}
       </div>
       <div className={`${card} overflow-x-auto p-0`}>
         <table className="w-full min-w-[900px]">
@@ -492,7 +613,7 @@ function ReturnsView() {
               return (
                 <tr key={ret.id} className="border-b border-slate-100 dark:border-slate-800/60">
                   <td className={td}><div className="font-medium">{ret.returnNumber}</div>
-                    <div className="text-xs text-slate-500">{ret.source.replace(/_/g, " ")}{ret.amazonReturnId ? ` · RMA ${ret.amazonReturnId}` : ""}</div>
+                    <div className="text-xs text-slate-500">{ret.source.replace(/_/g, " ")}{ret.amazonReturnId ? ` · ${channel === "Flipkart" ? "Return ID" : "RMA"} ${ret.amazonReturnId}` : ""}</div>
                     {ret.reason && <div className="text-xs text-slate-500">{ret.reason}</div>}</td>
                   <td className={td}>{ret.soNumber}<div className="text-xs text-slate-500">{ret.amazonOrderId} · {ret.invoiceNumber ?? "no invoice"}</div></td>
                   <td className={td}>{units}
@@ -574,17 +695,20 @@ function PaymentPill({ status }: { status: "unpaid" | "partially_paid" | "paid" 
   return <Pill tone={status === "paid" ? "ok" : status === "partially_paid" ? "info" : "wait"}>{status === "partially_paid" ? "partially paid" : status}</Pill>;
 }
 
-/** Opens Bulk Payments with Amazon India selected. */
-function BulkPaymentLink({ debtorId }: { debtorId?: string | null }) {
-  const party = useQuery({ queryKey: ["amazon-india-party"], enabled: !debtorId, queryFn: async () => {
+const PARTY: Record<FlowChannel, string> = { Amazon: "Amazon India", Flipkart: "Flipkart India" };
+
+/** Opens Bulk Payments with the marketplace's party (Amazon India, Flipkart India) selected. */
+function BulkPaymentLink({ debtorId, channel = "Amazon" }: { debtorId?: string | null; channel?: FlowChannel }) {
+  const party = useQuery({ queryKey: ["marketplace-party", channel], enabled: !debtorId, queryFn: async () => {
     const debtors = (await api.debtors.list()) ?? [];
-    return debtors.find((d: any) => String(d.name ?? "").trim().toLowerCase() === "amazon india")?.id ?? null;
+    return debtors.find((d: any) => String(d.name ?? "").trim().toLowerCase() === PARTY[channel].toLowerCase())?.id ?? null;
   } });
   const id = debtorId ?? party.data;
-  return <a className={primary} href={`/app/bulk-payments${id ? `?debtorId=${encodeURIComponent(id)}` : ""}`}>Record Amazon payment in Bulk Payments</a>;
+  return <a className={primary} href={`/app/bulk-payments${id ? `?debtorId=${encodeURIComponent(id)}` : ""}`}>Record {channel} payment in Bulk Payments</a>;
 }
 
-function FinanceView() {
+function FinanceView({ channel }: { channel: FlowChannel }) {
+  const fk = channel === "Flipkart";
   const qc = useQueryClient();
   const { isAdmin, isSuperAdmin, isTreasury } = useAuth();
   const finance = isAdmin || isSuperAdmin || isTreasury;
@@ -600,7 +724,8 @@ function FinanceView() {
     onSuccess: (message) => { toast.success(message); refresh(); },
     onError: (err: Error) => { toast.error(err.message); refresh(); },
   });
-  const rows = invoices.data ?? [];
+  const rows = (invoices.data ?? []).filter((inv) => (inv.channel ?? "Amazon") === channel);
+  const creditNotes = (notes.data ?? []).filter((note: any) => (note.marketplaceLinks?.channel ?? "Amazon") === channel);
   const today = new Date().toISOString().slice(0, 10);
   const receivable = rows.filter((inv) => inv.verification === "finalized" && inv.paymentStatus !== "paid");
   const outstanding = receivable.reduce((sum, inv) => sum + inv.outstanding, 0);
@@ -608,7 +733,7 @@ function FinanceView() {
   const awaitingFinance = rows.filter((inv) => inv.verification === "pending");
   const debtorId = rows[0]?.debtorId ?? null;
   const invoicePg = usePagination(rows, 20);
-  const notePg = usePagination(notes.data ?? [], 20);
+  const notePg = usePagination(creditNotes, 20);
   const stat = (label: string, value: string, tone = "") => (
     <div className="rounded-xl border border-slate-200 p-3 dark:border-slate-800">
       <div className="text-[11px] uppercase tracking-wide text-slate-500">{label}</div>
@@ -620,12 +745,12 @@ function FinanceView() {
       <div className={`${card} space-y-3`}>
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <h3 className="text-sm font-semibold">Amazon India receivables (Net 30 Days)</h3>
-            <p className="text-xs text-slate-500">Every IN- invoice is due 30 days from its invoice date and stays outstanding until its payment is recorded.
-              Finance checks the settlement in Seller Central and, once the amount reaches the bank, records one bulk payment under Amazon India
-              and selects the invoices it pays.</p>
+            <h3 className="text-sm font-semibold">{fk ? "Flipkart India receivables (Net 30 Days)" : "Amazon India receivables (Net 30 Days)"}</h3>
+            <p className="text-xs text-slate-500">{fk
+              ? "Every Flipkart invoice is due 30 days from its invoice date and stays outstanding until its payment is recorded. Finance checks Flipkart's settlement on Seller Hub and, once the amount reaches the bank, records one bulk payment under Flipkart India and selects the invoices it pays."
+              : "Every IN- invoice is due 30 days from its invoice date and stays outstanding until its payment is recorded. Finance checks the settlement in Seller Central and, once the amount reaches the bank, records one bulk payment under Amazon India and selects the invoices it pays."}</p>
           </div>
-          {finance && <BulkPaymentLink debtorId={debtorId} />}
+          {finance && <BulkPaymentLink debtorId={debtorId} channel={channel} />}
         </div>
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           {stat("Outstanding", inr(outstanding))}
@@ -636,15 +761,19 @@ function FinanceView() {
       </div>
 
       <div className={`${card} overflow-x-auto p-0`}>
-        <h3 className="px-4 pt-4 text-sm font-semibold">WhizUnik invoices for Amazon orders (IN- series)</h3>
-        <p className="px-4 pb-2 text-xs text-slate-500">Generated by WhizUnik on Amazon India. Finance verifies and finalizes; only finalized invoices are offered to Tally and can receive a payment. Invoices issued by Amazon are listed separately in the Invoices tab.</p>
+        <h3 className="px-4 pt-4 text-sm font-semibold">{fk ? "Flipkart invoices (issued by Flipkart, recorded in WhizUnik)" : "WhizUnik invoices for Amazon orders (IN- series)"}</h3>
+        <p className="px-4 pb-2 text-xs text-slate-500">{fk
+          ? "Flipkart issues the tax invoice of each shipment; WhizUnik records its number, date, amounts and GST on Flipkart India. Finance verifies and finalizes; only finalized invoices are offered to Tally and can receive a payment. The PDF is on Flipkart Seller Hub."
+          : "Generated by WhizUnik on Amazon India. Finance verifies and finalizes; only finalized invoices are offered to Tally and can receive a payment. Invoices issued by Amazon are listed separately in the Invoices tab."}</p>
         <table className="w-full min-w-[1100px]">
           <thead className="border-y border-slate-200 dark:border-slate-800">
-            <tr>{["Invoice", "Amazon order / SO", "Taxable", "GST", "Total", "Due", "Payment", "Finance", "Tally", ""].map((head) => <th key={head} className={th}>{head}</th>)}</tr>
+            <tr>{["Invoice", `${channel} order / SO`, "Taxable", "GST", "Total", "Due", "Payment", "Finance", "Tally", ""].map((head) => <th key={head} className={th}>{head}</th>)}</tr>
           </thead>
           <tbody>
             {invoices.isLoading && <tr><td className={td} colSpan={10}>Loading invoices…</td></tr>}
-            {!invoices.isLoading && rows.length === 0 && <tr><td className={td} colSpan={10}>No WhizUnik invoices yet. The first one will be IN-1.</td></tr>}
+            {!invoices.isLoading && rows.length === 0 && <tr><td className={td} colSpan={10}>{fk
+              ? "No Flipkart invoices recorded yet. They appear after the warehouse reserves an order and Flipkart generates its label."
+              : "No WhizUnik invoices yet. The first one will be IN-1."}</td></tr>}
             {invoicePg.pageRows.map((inv) => (
               <tr key={inv.id} className="border-b border-slate-100 dark:border-slate-800/60">
                 <td className={td}><div className="font-medium">{inv.invoiceNumber}</div><div className="text-xs text-slate-500">{inv.issueDate} · {inv.party}</div></td>
@@ -664,7 +793,7 @@ function FinanceView() {
                   {inv.finalizedBy && <div className="mt-1 text-xs text-slate-500">{inv.finalizedBy}</div>}</td>
                 <td className={td}>{inv.tally.replace(/_/g, " ")}</td>
                 <td className={`${td} space-x-2 whitespace-nowrap text-right`}>
-                  <button type="button" className={secondary} onClick={() => openFile(() => api.easyShip.invoicePdfUrl(inv.id))}>PDF</button>
+                  {!fk && <button type="button" className={secondary} onClick={() => openFile(() => api.easyShip.invoicePdfUrl(inv.id))}>PDF</button>}
                   {finance && inv.verification === "pending" && (
                     <button type="button" className={primary} disabled={act.isPending}
                       onClick={() => act.mutate({ run: () => api.easyShip.finalizeInvoice(inv.id), done: `${inv.invoiceNumber} finalized; ready for Tally` })}>Verify &amp; finalize</button>)}
@@ -684,7 +813,7 @@ function FinanceView() {
             <tr>{["Credit Note", "Against", "Reason", "Amount", "Status", ""].map((head) => <th key={head} className={th}>{head}</th>)}</tr>
           </thead>
           <tbody>
-            {!notes.isLoading && (notes.data ?? []).length === 0 && <tr><td className={td} colSpan={6}>No Credit Notes yet.</td></tr>}
+            {!notes.isLoading && creditNotes.length === 0 && <tr><td className={td} colSpan={6}>No Credit Notes yet.</td></tr>}
             {notePg.pageRows.map((note: any) => (
               <tr key={note.id} className="border-b border-slate-100 dark:border-slate-800/60">
                 <td className={td}><div className="font-medium">{note.noteNumber}</div><div className="text-xs text-slate-500">{note.noteDate}</div></td>

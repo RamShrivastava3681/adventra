@@ -5,6 +5,8 @@ import * as FlipkartOrderModel from "../models/marketplace-flipkart-order.js";
 import * as FlipkartInventoryModel from "../models/marketplace-flipkart-inventory.js";
 import * as FlipkartListingModel from "../models/marketplace-flipkart-listing.js";
 import * as FlipkartReturnModel from "../models/marketplace-flipkart-return.js";
+import { lastFlipkartRun, runFlipkartSync } from "../services/flipkart-sync.service.js";
+import { easyShipBoard } from "../services/amazon-easy-ship.service.js";
 
 const router = Router();
 
@@ -18,38 +20,85 @@ interface ModuleSyncState {
   message?: string;
 }
 
+/**
+ * With Flipkart keys configured, orders come from the Flipkart Seller API. Listings, inventory and
+ * returns are not read from Flipkart yet, so those tabs stay empty instead of showing sample data.
+ */
+const LIVE_MODULES = new Set(["orders", "inventory", "listings", "returns"]);
+
+/** Inventory rows from the listings read from Flipkart: the stock at the seller's Flipkart locations. */
+function inventoryFromListings(listings: FlipkartListingModel.MarketplaceFlipkartListing[]) {
+  return listings.map((listing) => {
+    const stock = Number(listing.stockCount) || 0;
+    return {
+      id: listing.id, clientId: listing.clientId, fsn: listing.fsn, sku: listing.sku, title: listing.title,
+      availableStock: stock, reservedStock: 0,
+      fulfilmentCenter: listing.fulfillmentProfile === "FBF" ? "Flipkart fulfilment centre" : "Seller warehouse (Flipkart location)",
+      status: stock === 0 ? "OUT_OF_STOCK" : stock < 15 ? "LOW_STOCK" : "IN_STOCK",
+      mrp: listing.mrp, sellingPrice: listing.sellingPrice, listingStatus: listing.listingStatus,
+      updatedAt: listing.lastSyncedAt ?? listing.updatedAt, createdAt: listing.createdAt,
+    };
+  });
+}
+
+/** Module status from the latest Flipkart sync run (manual or scheduled). */
+function modulesFromRun() {
+  const run = lastFlipkartRun();
+  if (!run) return null;
+  const at = run.result.finishedAt;
+  const failed = (text: string) => run.catalogue?.errors.find((error) => error.startsWith(text)) ?? null;
+  const listingsError = failed("Listings");
+  const returnsError = failed("Returns");
+  const listings = run.catalogue?.listings;
+  const returns = run.catalogue?.returns;
+  const state = (module: string, ok: boolean, records: number, message: string) => ({
+    module, status: ok ? "SYNCHRONIZED" : "ERROR", lastSync: ok ? at : null, lastAttemptedAt: at, records, message,
+  });
+  return [
+    state("orders", run.result.ok, run.result.orderItems,
+      `${run.result.orderItems} order items read (${run.result.created} new, ${run.result.updated} changed)`),
+    state("inventory", !!listings && !listingsError, listings?.read ?? 0,
+      listingsError ?? `Stock of ${listings?.read ?? 0} listings at the seller's Flipkart locations`),
+    state("listings", !!listings && !listingsError, listings?.read ?? 0, listingsError
+      ?? `${listings?.read ?? 0} listings read for the SKUs in Flipkart orders${listings?.missing ? ` · ${listings.missing} SKUs not found on Flipkart` : ""}${
+        listings?.unreadable.length ? ` · ${listings.unreadable.length} SKUs Flipkart's listings API cannot read (${listings.unreadable.slice(0, 3).join(", ")})` : ""}`),
+    state("returns", !!returns && !returnsError, returns?.read ?? 0, returnsError ?? `${returns?.read ?? 0} customer and courier returns read`),
+  ];
+}
+const NOT_CONNECTED = "Not read from Flipkart yet";
+
 const syncStateMap: Record<string, ModuleSyncState> = {
   orders: {
     module: "orders",
-    status: config.flipkart.isConfigured ? "SYNCHRONIZED" : "PENDING_CONFIGURATION",
+    status: "PENDING_CONFIGURATION",
     lastSync: null,
     lastAttemptedAt: null,
     records: 0,
-    message: config.flipkart.isConfigured ? "Ready" : "Waiting for Flipkart API credentials",
+    message: config.flipkart.isConfigured ? "Not synced yet" : "Waiting for Flipkart API credentials",
   },
   inventory: {
     module: "inventory",
-    status: config.flipkart.isConfigured ? "SYNCHRONIZED" : "PENDING_CONFIGURATION",
+    status: "PENDING_CONFIGURATION",
     lastSync: null,
     lastAttemptedAt: null,
     records: 0,
-    message: config.flipkart.isConfigured ? "Ready" : "Waiting for Flipkart API credentials",
+    message: config.flipkart.isConfigured ? "Not synced yet" : "Waiting for Flipkart API credentials",
   },
   listings: {
     module: "listings",
-    status: config.flipkart.isConfigured ? "SYNCHRONIZED" : "PENDING_CONFIGURATION",
+    status: "PENDING_CONFIGURATION",
     lastSync: null,
     lastAttemptedAt: null,
     records: 0,
-    message: config.flipkart.isConfigured ? "Ready" : "Waiting for Flipkart API credentials",
+    message: config.flipkart.isConfigured ? "Not synced yet" : "Waiting for Flipkart API credentials",
   },
   returns: {
     module: "returns",
-    status: config.flipkart.isConfigured ? "SYNCHRONIZED" : "PENDING_CONFIGURATION",
+    status: "PENDING_CONFIGURATION",
     lastSync: null,
     lastAttemptedAt: null,
     records: 0,
-    message: config.flipkart.isConfigured ? "Ready" : "Waiting for Flipkart API credentials",
+    message: config.flipkart.isConfigured ? "Not synced yet" : "Waiting for Flipkart API credentials",
   },
 };
 
@@ -292,6 +341,18 @@ async function ensureSampleData(clientId: string) {
 
 // ===================== APPLICATION & CONFIG STATUS =====================
 
+/** Client id Flipkart data is stored under: the shared seller client when set, else the user. */
+function flipkartClientId(req: Request): string {
+  return config.flipkart.sharedClientId ?? (req as any).user.userId;
+}
+
+/** Sample preview data is used only while no Flipkart keys are configured. */
+async function previewData(clientId: string) {
+  if (!config.flipkart.isConfigured) await ensureSampleData(clientId);
+}
+
+const lastSyncResult = () => lastFlipkartRun()?.result ?? null;
+
 /**
  * GET /flipkart/application-status
  * Checks if Flipkart Seller API credentials are configured in backend/.env.
@@ -327,10 +388,13 @@ router.get("/flipkart/application-status", authMiddleware, async (req: Request, 
  */
 router.get("/flipkart/orders", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const clientId = (req as any).user.userId;
-    await ensureSampleData(clientId);
-    const orders = await FlipkartOrderModel.list(clientId);
-    res.json({ success: true, orders });
+    const clientId = flipkartClientId(req);
+    await previewData(clientId);
+    const orders = config.flipkart.isConfigured
+      ? (await FlipkartOrderModel.listAll(clientId)).filter((o) => o.source === "flipkart_api")
+        .sort((a, b) => String(b.orderDate).localeCompare(String(a.orderDate)))
+      : await FlipkartOrderModel.list(clientId);
+    res.json({ success: true, orders, live: config.flipkart.isConfigured });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -358,9 +422,11 @@ router.get("/flipkart/orders/:id", authMiddleware, async (req: Request, res: Res
  */
 router.get("/flipkart/inventory", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const clientId = (req as any).user.userId;
-    await ensureSampleData(clientId);
-    const items = await FlipkartInventoryModel.list(clientId);
+    const clientId = flipkartClientId(req);
+    await previewData(clientId);
+    const items = config.flipkart.isConfigured
+      ? inventoryFromListings(await FlipkartListingModel.listFromApi(clientId))
+      : await FlipkartInventoryModel.list(clientId);
     res.json({ success: true, items });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -373,9 +439,17 @@ router.get("/flipkart/inventory", authMiddleware, async (req: Request, res: Resp
  */
 router.get("/flipkart/inventory/aggregate", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const clientId = (req as any).user.userId;
-    await ensureSampleData(clientId);
-    const aggregate = await FlipkartInventoryModel.aggregate(clientId);
+    const clientId = flipkartClientId(req);
+    await previewData(clientId);
+    let aggregate;
+    if (config.flipkart.isConfigured) {
+      const rows = inventoryFromListings(await FlipkartListingModel.listFromApi(clientId));
+      aggregate = { totalSkus: rows.length, totalStock: rows.reduce((sum, row) => sum + row.availableStock, 0),
+        inStockCount: rows.filter((row) => row.status === "IN_STOCK").length, lowStockCount: rows.filter((row) => row.status === "LOW_STOCK").length,
+        outOfStockCount: rows.filter((row) => row.status === "OUT_OF_STOCK").length };
+    } else {
+      aggregate = await FlipkartInventoryModel.aggregate(clientId);
+    }
     res.json({ success: true, aggregate });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -390,9 +464,9 @@ router.get("/flipkart/inventory/aggregate", authMiddleware, async (req: Request,
  */
 router.get("/flipkart/listings", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const clientId = (req as any).user.userId;
-    await ensureSampleData(clientId);
-    const items = await FlipkartListingModel.list(clientId);
+    const clientId = flipkartClientId(req);
+    await previewData(clientId);
+    const items = config.flipkart.isConfigured ? await FlipkartListingModel.listFromApi(clientId) : await FlipkartListingModel.list(clientId);
     res.json({ success: true, items });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -405,9 +479,17 @@ router.get("/flipkart/listings", authMiddleware, async (req: Request, res: Respo
  */
 router.get("/flipkart/listings/aggregate", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const clientId = (req as any).user.userId;
-    await ensureSampleData(clientId);
-    const aggregate = await FlipkartListingModel.aggregate(clientId);
+    const clientId = flipkartClientId(req);
+    await previewData(clientId);
+    let aggregate;
+    if (config.flipkart.isConfigured) {
+      const rows = await FlipkartListingModel.listFromApi(clientId);
+      aggregate = { total: rows.length, active: rows.filter((row) => row.listingStatus === "ACTIVE").length,
+        inactive: rows.filter((row) => row.listingStatus === "INACTIVE").length, blocked: rows.filter((row) => row.listingStatus === "BLOCKED").length,
+        assuredCount: rows.filter((row) => row.flipkartAssured).length };
+    } else {
+      aggregate = await FlipkartListingModel.aggregate(clientId);
+    }
     res.json({ success: true, aggregate });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -422,9 +504,9 @@ router.get("/flipkart/listings/aggregate", authMiddleware, async (req: Request, 
  */
 router.get("/flipkart/returns", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const clientId = (req as any).user.userId;
-    await ensureSampleData(clientId);
-    const returns = await FlipkartReturnModel.list(clientId);
+    const clientId = flipkartClientId(req);
+    await previewData(clientId);
+    const returns = config.flipkart.isConfigured ? await FlipkartReturnModel.listFromApi(clientId) : await FlipkartReturnModel.list(clientId);
     res.json({ success: true, returns });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -440,15 +522,13 @@ router.get("/flipkart/returns", authMiddleware, async (req: Request, res: Respon
 router.get("/flipkart/sync-status", authMiddleware, async (_req: Request, res: Response) => {
   try {
     const isConfigured = config.flipkart.isConfigured;
-    const modules = Object.values(syncStateMap).map((m) => ({
+    const fromRun = isConfigured ? modulesFromRun() : null;
+    const modules = fromRun ?? Object.values(syncStateMap).map((m) => ({
       ...m,
-      status: isConfigured ? "SYNCHRONIZED" : "PENDING_CONFIGURATION",
-      message: isConfigured
-        ? "Module synchronized"
-        : "Awaiting Flipkart API credentials in backend/.env",
+      ...(!isConfigured ? { status: "PENDING_CONFIGURATION", message: "Awaiting Flipkart API credentials in backend/.env" }
+        : !LIVE_MODULES.has(m.module) ? { status: "PENDING_CONFIGURATION", message: NOT_CONNECTED } : {}),
     }));
-
-    res.json({ success: true, syncStatus: modules });
+    res.json({ success: true, syncStatus: modules, lastSync: lastSyncResult() });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -458,7 +538,20 @@ router.get("/flipkart/sync-status", authMiddleware, async (_req: Request, res: R
  * POST /flipkart/sync
  * Trigger manual sync.
  */
-router.post("/flipkart/sync", authMiddleware, async (_req: Request, res: Response) => {
+/**
+ * GET /flipkart/order-flow/board
+ * Flipkart Sales Orders in the WhizUnik flow (reserve, pick & pack, Flipkart invoice, dispatch, delivery, payment).
+ */
+router.get("/flipkart/order-flow/board", authMiddleware, async (req: Request, res: Response) => {
+  try {
+    // flipkartWrites: whether the label and Ready to Dispatch can be done from WhizUnik.
+    res.json({ ...(await easyShipBoard(flipkartClientId(req), "Flipkart")), flipkartWrites: config.flipkart.enableWrites });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/flipkart/sync", authMiddleware, async (req: Request, res: Response) => {
   try {
     if (!config.flipkart.isConfigured) {
       return res.status(200).json({
@@ -469,21 +562,29 @@ router.post("/flipkart/sync", authMiddleware, async (_req: Request, res: Respons
           "Flipkart API credentials not configured yet. Set FLIPKART_APP_ID and FLIPKART_APP_SECRET in backend/.env once provided by your manager to enable live sync. Using offline local data.",
       });
     }
-
-    const nowIso = new Date().toISOString();
-    Object.keys(syncStateMap).forEach((key) => {
-      syncStateMap[key].lastSync = nowIso;
-      syncStateMap[key].lastAttemptedAt = nowIso;
-      syncStateMap[key].status = "SYNCHRONIZED";
-      syncStateMap[key].message = "Live sync completed";
-    });
-
+    const clientId = flipkartClientId(req);
+    const orders = syncStateMap.orders;
+    orders.status = "SYNCING";
+    orders.lastAttemptedAt = new Date().toISOString();
+    // Orders, then (when Flipkart is in MARKETPLACE_SO_CHANNELS) Sales Orders and each shipment's invoice, dispatch, delivery and returns.
+    const { result, salesOrders, catalogue } = await runFlipkartSync(clientId);
+    orders.status = result.ok ? "SYNCHRONIZED" : result.orderItems > 0 ? "SYNCHRONIZED" : "ERROR";
+    orders.records = result.orderItems;
+    if (result.orderItems > 0) orders.lastSync = result.finishedAt;
+    orders.message = result.ok
+      ? `${result.orderItems} order items read (${result.created} new, ${result.updated} changed)`
+      : `Read ${result.orderItems} order items with errors: ${result.errors.slice(0, 2).join("; ")}`;
     res.json({
-      success: true,
-      synchronized: true,
-      message: "Flipkart sync completed successfully",
+      success: result.ok,
+      synchronized: result.orderItems > 0,
+      message: orders.message,
+      result,
+      salesOrders,
+      catalogue,
     });
   } catch (err: any) {
+    syncStateMap.orders.status = "ERROR";
+    syncStateMap.orders.message = err.message;
     res.status(500).json({ success: false, error: err.message });
   }
 });
@@ -494,7 +595,10 @@ router.post("/flipkart/sync", authMiddleware, async (_req: Request, res: Respons
  */
 router.post("/flipkart/demo-seed", authMiddleware, async (req: Request, res: Response) => {
   try {
-    const clientId = (req as any).user.userId;
+    if (config.flipkart.isConfigured) {
+      return res.status(409).json({ success: false, error: "Flipkart keys are configured: orders come from Flipkart, sample data is not used" });
+    }
+    const clientId = flipkartClientId(req);
     await ensureSampleData(clientId);
     res.json({ success: true, message: "Flipkart sample preview data initialized" });
   } catch (err: any) {

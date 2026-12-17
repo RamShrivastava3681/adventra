@@ -17,11 +17,18 @@ export type OrderCheck = NonNullable<Parameters<typeof db.transactReplacements>[
 export const nextTimestamp = (previous: string) =>
   new Date(Math.max(Date.now(), Date.parse(previous) + 1)).toISOString();
 
-/** A live (never a labelled demo) Amazon Sales Order, read consistently. */
+/** Marketplaces whose live orders run the full WhizUnik order-to-cash flow (reserve, pick & pack, invoice, payment). */
+export const LIVE_FLOW_CHANNELS = ["Amazon", "Flipkart"] as const;
+
+export function isLiveFlowOrder(so: Pick<GoodsSalesOrder, "channel" | "externalOrderId" | "demo"> | null | undefined): boolean {
+  return Boolean(so && so.externalOrderId && so.demo !== true && (LIVE_FLOW_CHANNELS as readonly string[]).includes(so.channel ?? ""));
+}
+
+/** A live (never a labelled demo) Amazon or Flipkart Sales Order, read consistently. */
 export async function readAmazonOrder(id: string): Promise<GoodsSalesOrder> {
   const so = (await db.getItem(`GOODS_SO#${id}`, undefined, true)) as GoodsSalesOrder | null;
-  if (!so || so.channel !== "Amazon" || !so.externalOrderId || so.demo === true) {
-    throw new MarketplaceConflict("A live Amazon sales order is required");
+  if (!so || !isLiveFlowOrder(so)) {
+    throw new MarketplaceConflict("A live Amazon or Flipkart sales order is required");
   }
   return so;
 }

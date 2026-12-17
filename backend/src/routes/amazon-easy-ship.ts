@@ -20,6 +20,8 @@ import * as EasyShip from "../services/amazon-easy-ship.service.js";
 import * as Invoices from "../services/marketplace-invoice.service.js";
 import * as ReturnFlow from "../services/amazon-return-workflow.service.js";
 import { sharedInventorySummary } from "../services/marketplace-inventory.service.js";
+import { confirmFlipkartHandover, importFlipkartInvoiceNow } from "../services/flipkart-order-flow.service.js";
+import * as FlipkartDispatch from "../services/flipkart-dispatch.service.js";
 
 export interface EasyShipRouteDeps {
   /** Tally-format invoice PDF with the seller's registered name, address, PAN and GSTIN. */
@@ -94,6 +96,14 @@ export function createAmazonEasyShipRouter(routeDeps: EasyShipRouteDeps) {
     const order = await EasyShip.advanceOrder(req.params.id, employee(req), deps);
     return EasyShip.easyShipOrder(order.id);
   }, 201));
+  // Flipkart: record Flipkart's own invoice now (the sync also does this once Flipkart has generated it).
+  router.post("/goods-sales-orders/:id/flipkart-invoice/import", authMiddleware, WAREHOUSE_OR_FINANCE, handle(async (req) => {
+    const invoice = await importFlipkartInvoiceNow(req.params.id, employee(req));
+    if (!invoice && !(await EasyShip.easyShipOrder(req.params.id)).invoice) {
+      throw new MarketplaceConflict("Flipkart has no invoice for this shipment yet: generate the Flipkart label first");
+    }
+    return EasyShip.easyShipOrder(req.params.id);
+  }, 201));
   router.get("/marketplace-invoices", authMiddleware, handle((req) => Invoices.listMarketplaceInvoices(amazonClientId(req))));
   router.get("/marketplace-invoices/:id/pdf", authMiddleware, handle(async (req) => {
     const { key, number } = await Invoices.invoicePdfKey(req.params.id, deps);
@@ -104,6 +114,32 @@ export function createAmazonEasyShipRouter(routeDeps: EasyShipRouteDeps) {
   router.get("/marketplace-credit-notes", authMiddleware, handle((req) => Invoices.listMarketplaceCreditNotes(amazonClientId(req))));
   router.post("/marketplace-credit-notes/:id/review", authMiddleware, FINANCE,
     handle((req) => ReturnFlow.reviewCreditNote(req.params.id, employee(req))));
+
+  // ── Flipkart label and Ready to Dispatch (change the order on Flipkart; FLIPKART_ENABLE_WRITES only) ──
+  router.post("/goods-sales-orders/:id/flipkart/label", authMiddleware, WAREHOUSE, handle(async (req) => {
+    const order = await FlipkartDispatch.generateFlipkartLabel(req.params.id, employee(req));
+    return EasyShip.easyShipOrder(order.id);
+  }));
+  router.post("/goods-sales-orders/:id/flipkart/ready-to-dispatch", authMiddleware, WAREHOUSE, handle(async (req) => {
+    const order = await FlipkartDispatch.markFlipkartReadyToDispatch(req.params.id, employee(req));
+    return EasyShip.easyShipOrder(order.id);
+  }));
+  // Dispatch confirms the handover to Flipkart's courier: dispatch note and stock deduction (like the Easy Ship pickup).
+  router.post("/goods-sales-orders/:id/flipkart/confirm-handover", authMiddleware, WAREHOUSE, handle(async (req) => {
+    const order = await confirmFlipkartHandover(req.params.id, { trackingId: req.body?.trackingId ?? null }, employee(req));
+    return EasyShip.easyShipOrder(order.id);
+  }));
+  // The label PDF (with Flipkart's invoice), read from Flipkart.
+  router.get("/goods-sales-orders/:id/flipkart/label.pdf", authMiddleware, async (req: Request, res: Response) => {
+    try {
+      const { pdf, fileName } = await FlipkartDispatch.flipkartLabelPdf(req.params.id);
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", `attachment; filename="${fileName.replace(/[^A-Za-z0-9._-]/g, "_")}"`);
+      res.send(pdf);
+    } catch (err: any) {
+      res.status(err instanceof MarketplaceConflict ? 409 : 502).json({ error: err?.message ?? "Could not read the Flipkart label" });
+    }
+  });
 
   // ── Easy Ship pickup ──
   router.post("/goods-sales-orders/:id/easy-ship/schedule", authMiddleware, WAREHOUSE, handle(async (req) => {

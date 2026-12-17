@@ -78,7 +78,15 @@ import {
 import { cn } from "@/lib/utils";
 import api from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
+import { EasyShipTab } from "@/components/amazon-easy-ship";
 import { format, subDays, startOfDay, endOfDay, isWithinInterval, parseISO } from "date-fns";
+
+/** Flipkart dates in India time, e.g. "17 Dec 2026, 11:12". */
+function fkDate(value: string | null | undefined): string {
+  const time = Date.parse(String(value ?? ""));
+  if (!Number.isFinite(time)) return value ?? "";
+  return new Date(time).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+}
 
 export const Route = createFileRoute("/app/flipkart-dashboard")({
   component: FlipkartDashboardPage,
@@ -323,7 +331,10 @@ export function FlipkartDashboardPage() {
     mutationFn: () => api.flipkartSync.trigger(),
     onSuccess: (res: any) => {
       if (res?.synchronized) {
-        toast.success("Flipkart data synchronized successfully");
+        const so = res?.salesOrders;
+        toast.success(`Flipkart orders synced: ${res?.message ?? ""}` +
+          (so ? ` · Sales Orders: ${so.created} new, ${so.updated} updated` : ""));
+        if (res?.success === false) toast.warning("Some Flipkart reads failed; see Module Sync Snapshot");
       } else {
         toast.info(res?.message || "Sync triggered (credentials pending live connection)");
       }
@@ -419,7 +430,7 @@ export function FlipkartDashboardPage() {
 
     // Pipeline counts
     const approved = rangeOrders.filter((o) => o.orderStatus === "APPROVED").length;
-    const packing = rangeOrders.filter((o) => o.orderStatus === "PACKING" || o.orderStatus === "PACKED").length;
+    const packing = rangeOrders.filter((o) => ["PACKING", "PACKING_IN_PROGRESS", "PACKED", "FORM_FAILED"].includes(o.orderStatus ?? "")).length;
     const readyDispatch = rangeOrders.filter((o) => o.orderStatus === "READY_TO_DISPATCH").length;
     const dispatched = rangeOrders.filter((o) => o.orderStatus === "DISPATCHED").length;
     const delivered = rangeOrders.filter((o) => o.orderStatus === "DELIVERED").length;
@@ -429,7 +440,9 @@ export function FlipkartDashboardPage() {
     const lowStockCount = inventory.filter((i) => i.availableStock > 0 && i.availableStock < 15).length;
     const outOfStockCount = inventory.filter((i) => i.availableStock === 0).length;
     const totalReturnsCount = returns.length;
-    const returnRate = totalOrders > 0 ? ((totalReturnsCount / totalOrders) * 100).toFixed(1) : "0.0";
+    // Orders of the period that came back (return requested or returned), out of the non-cancelled orders of the same period.
+    const returnedInRange = nonCancelled.filter((o) => String(o.orderStatus ?? "").startsWith("RETURN")).length;
+    const returnRate = nonCancelled.length > 0 ? ((returnedInRange / nonCancelled.length) * 100).toFixed(1) : "0.0";
 
     return {
       totalRevenue,
@@ -452,11 +465,13 @@ export function FlipkartDashboardPage() {
   // Charts data: Daily Orders & Revenue
   const dailyChartData = useMemo(() => {
     const map = new Map<string, { date: string; orders: number; revenue: number }>();
-    const sorted = [...orders].sort((a, b) => (a.orderDate > b.orderDate ? 1 : -1));
+    const range = parseRange(dateRange);
+    const sorted = orders.filter((o) => inRange(o.orderDate, range)).sort((a, b) => (a.orderDate > b.orderDate ? 1 : -1));
 
     sorted.forEach((o) => {
       if (!o.orderDate) return;
-      const key = o.orderDate;
+      // One bar per day (the order date as Flipkart gives it, in India time).
+      const key = String(o.orderDate).slice(0, 10);
       const current = map.get(key) || { date: key, orders: 0, revenue: 0 };
       current.orders += 1;
       if (o.orderStatus !== "CANCELLED") {
@@ -466,7 +481,7 @@ export function FlipkartDashboardPage() {
     });
 
     return Array.from(map.values()).slice(-14);
-  }, [orders]);
+  }, [orders, dateRange]);
 
   // Order status distribution
   const statusPieData = useMemo(() => {
@@ -693,6 +708,9 @@ export function FlipkartDashboardPage() {
           <TabsTrigger value="orders" className="text-xs px-3 py-1.5 data-[state=active]:bg-white dark:data-[state=active]:bg-slate-900">
             <ShoppingBag className="w-3.5 h-3.5 mr-1.5" /> Orders ({filteredOrders.length})
           </TabsTrigger>
+          <TabsTrigger value="order-flow" className="text-xs px-3 py-1.5 data-[state=active]:bg-white dark:data-[state=active]:bg-slate-900">
+            <Truck className="w-3.5 h-3.5 mr-1.5" /> Order flow · invoices &amp; payments
+          </TabsTrigger>
           <TabsTrigger value="inventory" className="text-xs px-3 py-1.5 data-[state=active]:bg-white dark:data-[state=active]:bg-slate-900">
             <Warehouse className="w-3.5 h-3.5 mr-1.5" /> Inventory ({inventory.length})
           </TabsTrigger>
@@ -726,9 +744,6 @@ export function FlipkartDashboardPage() {
               <div className="mt-2 flex items-baseline gap-2">
                 <span className="text-2xl font-bold text-slate-900 dark:text-slate-100">
                   {formatInr(kpis.totalRevenue)}
-                </span>
-                <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                  +14.8%
                 </span>
               </div>
               <p className="mt-1 text-[11px] text-slate-500">
@@ -788,7 +803,7 @@ export function FlipkartDashboardPage() {
                 <span className="text-xs text-slate-500">/ {listings.length} SKUs</span>
               </div>
               <p className="mt-1 text-[11px] text-slate-500">
-                {listings.filter((l) => l.flipkartAssured).length} Flipkart Assured listings
+                {listings.filter((l) => l.flipkartAssured).length} fulfilled by Flipkart (FBF)
               </p>
             </div>
           </div>
@@ -941,6 +956,18 @@ export function FlipkartDashboardPage() {
           </div>
         </TabsContent>
 
+        {/* Flipkart orders in the WhizUnik flow: reserve, pick & pack, Flipkart invoice, dispatch, delivery, payment, returns */}
+        <TabsContent value="order-flow" className="space-y-4">
+          <p className="text-sm text-slate-600 dark:text-slate-300">
+            Each Flipkart shipment is a Sales Order, run like an Amazon Easy Ship order. The warehouse reserves, picks and packs in WhizUnik,
+            then the Flipkart label is generated (Flipkart issues its invoice with it), the packing slip is uploaded and checked, and the
+            shipment is marked Ready to Dispatch (label and Ready to Dispatch stay on Flipkart Seller Hub until they are switched on in
+            WhizUnik). WhizUnik records Flipkart's invoice on Flipkart India (Net 30); Dispatch
+            confirms the handover to Flipkart's courier, which issues the dispatch note and deducts stock (like the Easy Ship pickup); the order closes the order when Flipkart's payment is recorded in Bulk Payments.
+          </p>
+          {activeTab === "order-flow" && <EasyShipTab channel="Flipkart" />}
+        </TabsContent>
+
         {/* ═════════════════════════════════════════════════════════════════════ */}
         {/* TAB 2: ORDERS                                                         */}
         {/* ═════════════════════════════════════════════════════════════════════ */}
@@ -996,7 +1023,7 @@ export function FlipkartDashboardPage() {
                           <span className="font-semibold text-slate-900 dark:text-slate-100 block">
                             {o.flipkartOrderId}
                           </span>
-                          <span className="text-[11px] text-slate-400">{o.orderDate}</span>
+                          <span className="text-[11px] text-slate-400">{fkDate(o.orderDate)}</span>
                         </TableCell>
                         <TableCell className="text-xs max-w-xs truncate font-medium text-slate-800 dark:text-slate-200">
                           {o.title}
@@ -1050,7 +1077,7 @@ export function FlipkartDashboardPage() {
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Flipkart Inventory Levels ({inventory.length} SKUs)
                 </h3>
-                <p className="text-xs text-slate-500">Live stock counts across Flipkart fulfilment centres</p>
+                <p className="text-xs text-slate-500">Stock your warehouse has listed on Flipkart (read from Flipkart at every sync)</p>
               </div>
             </div>
 
@@ -1132,7 +1159,7 @@ export function FlipkartDashboardPage() {
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Flipkart Catalog Listings ({listings.length})
                 </h3>
-                <p className="text-xs text-slate-500">Live Flipkart catalog SKUs and Assured badge status</p>
+                <p className="text-xs text-slate-500">Price, status and stock read from Flipkart for every SKU in the Flipkart orders (Flipkart has no read of all listings)</p>
               </div>
             </div>
 
@@ -1142,10 +1169,10 @@ export function FlipkartDashboardPage() {
                   <TableRow>
                     <TableHead className="text-xs">FSN / Title</TableHead>
                     <TableHead className="text-xs">Merchant SKU</TableHead>
-                    <TableHead className="text-xs">Rating</TableHead>
+                    <TableHead className="text-xs text-right">Flipkart stock</TableHead>
                     <TableHead className="text-xs text-right">MRP</TableHead>
                     <TableHead className="text-xs text-right">Selling Price</TableHead>
-                    <TableHead className="text-xs">Flipkart Assured</TableHead>
+                    <TableHead className="text-xs">Fulfilment</TableHead>
                     <TableHead className="text-xs">Procurement</TableHead>
                     <TableHead className="text-xs">Status</TableHead>
                   </TableRow>
@@ -1174,10 +1201,8 @@ export function FlipkartDashboardPage() {
                           </span>
                         </TableCell>
                         <TableCell className="text-xs font-mono text-slate-500">{item.sku}</TableCell>
-                        <TableCell className="text-xs">
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold text-[11px]">
-                            ★ {item.rating || 4.5}
-                          </span>
+                        <TableCell className={cn("text-xs text-right font-semibold", item.stockCount === 0 ? "text-rose-600" : "text-slate-700 dark:text-slate-300")}>
+                          {item.stockCount ?? "—"}
                         </TableCell>
                         <TableCell className="text-xs text-right text-slate-400 line-through">
                           {formatInr(item.mrp)}
@@ -1188,10 +1213,10 @@ export function FlipkartDashboardPage() {
                         <TableCell className="text-xs">
                           {item.flipkartAssured ? (
                             <Badge className="bg-[#2874F0] text-white border-none font-semibold">
-                              ✓ Assured
+                              Flipkart (FBF)
                             </Badge>
                           ) : (
-                            <Badge variant="outline" className="text-slate-500">Standard</Badge>
+                            <Badge variant="outline" className="text-slate-500">Seller</Badge>
                           )}
                         </TableCell>
                         <TableCell className="text-xs text-slate-600 font-medium">{item.procurementType}</TableCell>
@@ -1258,7 +1283,7 @@ export function FlipkartDashboardPage() {
                       <TableRow key={r.id}>
                         <TableCell className="text-xs font-mono">
                           <span className="font-semibold text-slate-900 dark:text-slate-100 block">{r.returnId}</span>
-                          <span className="text-[11px] text-slate-400">{r.returnDate}</span>
+                          <span className="text-[11px] text-slate-400">{fkDate(r.returnDate)}</span>
                         </TableCell>
                         <TableCell className="text-xs font-mono text-blue-600 dark:text-blue-400">{r.flipkartOrderId}</TableCell>
                         <TableCell className="text-xs max-w-sm truncate text-slate-700 dark:text-slate-300 font-medium">
@@ -1427,8 +1452,12 @@ export function FlipkartDashboardPage() {
                       <p className="text-[11px] text-slate-400 mt-0.5">{m.message || "Ready"}</p>
                     </div>
                     <div>
-                      {isConfigured ? (
+                      {isConfigured && m.status === "SYNCHRONIZED" ? (
                         <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200">Synchronized</Badge>
+                      ) : isConfigured && m.status === "ERROR" ? (
+                        <Badge className="bg-rose-100 text-rose-800 border-rose-200">Error</Badge>
+                      ) : isConfigured ? (
+                        <Badge className="bg-slate-100 text-slate-700 border-slate-200">{m.status === "SYNCING" ? "Syncing" : "Not synced"}</Badge>
                       ) : (
                         <Badge className="bg-amber-100 text-amber-800 border-amber-200">Pending Keys</Badge>
                       )}

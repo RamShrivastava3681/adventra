@@ -12,10 +12,11 @@ import { queueChannelUpdates, type ChannelUpdateEvent } from "../models/inventor
 import { availableStockByProduct, marketplaceHoldsPk } from "./stock-availability.js";
 import { clearOrderException, raiseOrderException } from "./marketplace-exceptions.js";
 import { syncOrderTasks } from "./marketplace-action-center.js";
+import { assertFlipkartOpen, FLIPKART_SHIPPED_STATES, flipkartItems, FlipkartSourceConflict } from "./flipkart-order-source.js";
 
 export class WarehouseConflict extends Error {}
 
-/** Channels a labelled demo order may use. Real orders stay Amazon-only. */
+/** Channels a labelled demo order may use. Real orders: Amazon and Flipkart. */
 export const DEMO_CHANNELS = ["Amazon", "Flipkart", "Myntra", "AJIO", "Shopify"] as const;
 export const DEMO_CHANNEL_CODES: Record<string, string> = { Amazon: "AMZ", Flipkart: "FK", Myntra: "MYN", AJIO: "AJIO", Shopify: "SHOP" };
 
@@ -27,10 +28,23 @@ export function isDemoOrder(so: Pick<GoodsSalesOrder, "demo" | "channel"> | null
 async function readOrder(id: string): Promise<GoodsSalesOrder> {
   const so = await db.getItem(`GOODS_SO#${id}`, undefined, true) as GoodsSalesOrder | null;
   if (so && isDemoOrder(so) && so.externalOrderId) return so;
-  if (!so || so.channel !== "Amazon" || !so.externalOrderId) {
-    throw new WarehouseConflict("An imported Amazon sales order is required");
+  if (!so || !["Amazon", "Flipkart"].includes(so.channel ?? "") || !so.externalOrderId) {
+    throw new WarehouseConflict("An imported Amazon or Flipkart sales order is required");
   }
+  if (so.channel === "Flipkart" && !so.flipkart) throw new WarehouseConflict("This Flipkart order has no Flipkart shipment link. Run a Flipkart sync.");
   return so;
+}
+
+const isFlipkart = (so: Pick<GoodsSalesOrder, "channel" | "demo">) => so.channel === "Flipkart" && so.demo !== true;
+
+/** Flipkart source checks report as warehouse conflicts (HTTP 409). */
+async function flipkartOpenChecks(so: GoodsSalesOrder, lines: { marketplaceSku: string; quantity: number }[]) {
+  try {
+    return await assertFlipkartOpen(so, lines);
+  } catch (err) {
+    if (err instanceof FlipkartSourceConflict) throw new WarehouseConflict(err.message);
+    throw err;
+  }
 }
 
 const expectedOrder = (so: GoodsSalesOrder) => ({ status: so.status, updatedAt: so.updatedAt });
@@ -53,7 +67,7 @@ async function afterCommit(so: GoodsSalesOrder, actor: string | null, work: () =
 }
 
 const queueInventory = (so: GoodsSalesOrder, event: ChannelUpdateEvent, lines: { productId: string; sku: string | null; quantity: number }[]) =>
-  queueChannelUpdates({ clientId: so.clientId, originChannel: "Amazon", event, sourceType: "sales_order",
+  queueChannelUpdates({ clientId: so.clientId, originChannel: so.channel === "Flipkart" ? "Flipkart" : "Amazon", event, sourceType: "sales_order",
     sourceId: so.id, sourceNumber: so.soNumber, lines });
 
 interface ReservedLine {
@@ -125,13 +139,16 @@ export async function approveMarketplaceOrder(id: string, locationId: string, ac
         quantity: line.orderedQty };
     });
     const demo = isDemoOrder(so);
+    const flipkart = isFlipkart(so);
     const [location, source] = await Promise.all([
-      Locations.get(locationId), demo ? null : AmazonOrder.findByAmazonOrderId(so.clientId, so.externalOrderId!),
+      Locations.get(locationId), demo || flipkart ? null : AmazonOrder.findByAmazonOrderId(so.clientId, so.externalOrderId!),
     ]);
     if (!location || location.clientId !== so.clientId || location.status !== "active" || location.locationType === "transit") {
       throw new WarehouseConflict("Select an active stock location belonging to this order's account");
     }
-    if (!demo) {
+    // Flipkart: every item of the shipment must still be open on Flipkart; checked again at commit.
+    const sourceChecks = flipkart ? await flipkartOpenChecks(so, lines) : [];
+    if (!demo && !flipkart) {
       if (!source || source.amazonOrderStatus !== "Pending" || !["SellerFlex", "EasyShip", "SelfShip", "FBM"].includes(source.fulfilmentType)) {
         throw new WarehouseConflict("Only open, seller-fulfilled Amazon orders can reserve local warehouse stock");
       }
@@ -172,7 +189,7 @@ export async function approveMarketplaceOrder(id: string, locationId: string, ac
         channel: so.channel, externalOrderId: so.externalOrderId, locationId, locationName: location.name, state: "held", lines,
         easyShip: isEasyShipSource(source), reservedBy: actor, reservedAt: now, updatedAt: now }, expected: null },
       { item: order, expected: expectedOrder(so) },
-    ]);
+    ], sourceChecks);
     if (committed) {
       await afterCommit(order, actor, async () => {
         await clearOrderException(so.clientId, so.externalOrderId!, ["StockShortage"], `Stock reserved at ${location.name}`, actor);
@@ -325,6 +342,7 @@ export async function confirmMarketplaceWork(id: string, command: PickPackAction
         nextOrder.pickPack = { completedAt: now, completedBy: actor, ...parcel,
           damaged: damaged.map((row) => ({ lineNo: row.lineNo, sku: row.sku, quantity: row.damaged, note: row.note })) };
         nextOrder.nextRequiredAction = isDemoOrder(so) ? "Prepare marketplace dispatch note with courier and AWB"
+          : isFlipkart(so) ? "Generate the Flipkart label, upload the packing slip, mark Ready to Dispatch and hand the parcel to Flipkart's courier"
           : "Packing slip upload and invoice, then the Easy Ship pickup";
         audit = `Picked and packed at ${warehouse}: SKUs and quantities verified, ${parcel.packages} package(s), ${parcel.weightGrams} g, ` +
           `${parcel.lengthCm} x ${parcel.widthCm} x ${parcel.heightCm} cm. Stock remains reserved.` +
@@ -336,7 +354,9 @@ export async function confirmMarketplaceWork(id: string, command: PickPackAction
     // The source order may receive a cancellation/shipment before SO sync catches up.
     // A demo order has no source record; its hold and SO are still version-checked.
     const checks: Parameters<typeof db.transactReplacements>[1] = [];
-    if (!isDemoOrder(so)) {
+    if (isFlipkart(so)) {
+      checks.push(...await flipkartOpenChecks(so, hold.lines));
+    } else if (!isDemoOrder(so)) {
       const source = await AmazonOrder.findByAmazonOrderId(so.clientId, hold.externalOrderId);
       if (!source || source.amazonOrderStatus !== "Pending" || !["SellerFlex", "EasyShip", "SelfShip", "FBM"].includes(source.fulfilmentType)) {
         throw new WarehouseConflict("Amazon no longer shows an open seller-fulfilled order. Refresh before continuing.");
@@ -362,7 +382,7 @@ export async function confirmMarketplaceWork(id: string, command: PickPackAction
     }
     return { list: pickListView(nextOrder, nextHold, warehouse), changed: true, discrepancy: short.length > 0 };
   }
-  throw new WarehouseConflict("Pick list or Amazon order changed. Refresh and retry.");
+  throw new WarehouseConflict("Pick list or marketplace order changed. Refresh and retry.");
 }
 
 export interface DispatchRequest {
@@ -374,6 +394,11 @@ export interface DispatchRequest {
   awb: string;
   /** Easy Ship pickup: Amazon's carrier collects the parcel, so no shipment confirmation is sent to Amazon. */
   easyShipPickup?: boolean;
+  /**
+   * Flipkart handover confirmed by Dispatch (like the Easy Ship pickup): Flipkart's courier collected the packed
+   * parcel of a shipment marked Ready to Dispatch. WhizUnik records the dispatch and deducts stock.
+   */
+  marketplaceShipped?: boolean;
 }
 
 function shippingField(value: unknown, name: string, limit: number) {
@@ -393,7 +418,8 @@ export async function requestMarketplaceDispatch(id: string, command: DispatchRe
     const current = await readOrder(id);
     if (current.marketplaceDispatch) {
       const saved = current.marketplaceDispatch;
-      const expectedState = command.easyShipPickup ? Boolean(current.easyShip?.pickupConfirmedAt) : current.workflowStatus === "dispatch_requested";
+      const expectedState = command.easyShipPickup ? Boolean(current.easyShip?.pickupConfirmedAt)
+        : command.marketplaceShipped ? current.status === "fully_dispatched" : current.workflowStatus === "dispatch_requested";
       if (!expectedState || current.marketplaceHold !== "consumed" ||
           current.reservedAt !== command.reservedAt || saved.courier !== courier || saved.awb !== awb) {
         throw new WarehouseConflict("This order already has a dispatch note. Do not create another or change its tracking here.");
@@ -416,6 +442,19 @@ export async function requestMarketplaceDispatch(id: string, command: DispatchRe
     const { so, hold, warehouse } = context;
     if (so.dispatchHold) throw new WarehouseConflict(`Dispatch is on hold: ${so.dispatchHoldReason || "warehouse review required"}`);
     const easyShip = command.easyShipPickup === true;
+    const flipkart = isFlipkart(so);
+    if (flipkart !== (command.marketplaceShipped === true)) {
+      throw new WarehouseConflict(flipkart
+        ? "Flipkart orders are dispatched by confirming the handover to Flipkart's courier in the Flipkart order flow"
+        : "Only a Flipkart shipment can be dispatched from Flipkart's status");
+    }
+    if (flipkart) {
+      const items = await flipkartItems(so);
+      const handedOver = ["READY_TO_DISPATCH", ...FLIPKART_SHIPPED_STATES];
+      if (!items.length || items.some((item) => !handedOver.includes(String(item.flipkartStatus ?? "").toUpperCase()))) {
+        throw new WarehouseConflict("Flipkart does not show this shipment Ready to Dispatch yet; stock was not deducted");
+      }
+    }
     if (easyShip ? !so.easyShip || so.easyShip.status === "ready_for_pickup" : Boolean(so.easyShip)) {
       throw new WarehouseConflict(easyShip ? "Schedule the Easy Ship pickup before confirming it"
         : "This order is in the Easy Ship task: confirm the Easy Ship pickup instead of a courier dispatch");
@@ -427,16 +466,16 @@ export async function requestMarketplaceDispatch(id: string, command: DispatchRe
     // Five writes including the confirmation job, plus one source condition.
     if (hold.lines.length > 94) throw new WarehouseConflict("This order exceeds the atomic dispatch limit (94 lines). No stock was deducted.");
     const demo = isDemoOrder(so);
-    const source = demo ? null : await AmazonOrder.findByAmazonOrderId(so.clientId, hold.externalOrderId);
+    const source = demo || flipkart ? null : await AmazonOrder.findByAmazonOrderId(so.clientId, hold.externalOrderId);
     // Amazon marks an Easy Ship order Shipped when its carrier scans the parcel, which can precede this confirmation.
     const openStates = easyShip ? ["Pending", "PartiallyShipped", "Shipped", "Delivered"] : ["Pending"];
-    if (!demo && (!source || !openStates.includes(source.amazonOrderStatus) || !["SellerFlex", "EasyShip", "SelfShip", "FBM"].includes(source.fulfilmentType))) {
+    if (!demo && !flipkart && (!source || !openStates.includes(source.amazonOrderStatus) || !["SellerFlex", "EasyShip", "SelfShip", "FBM"].includes(source.fulfilmentType))) {
       throw new WarehouseConflict("Amazon is not showing an open, seller-fulfilled order; stock was not deducted");
     }
-    if (!demo && !easyShip && isEasyShipSource(source)) {
+    if (!demo && !flipkart && !easyShip && isEasyShipSource(source)) {
       throw new WarehouseConflict("Easy Ship order: Amazon collects the parcel. Upload the packing slip, generate the invoice and schedule the pickup instead of a courier dispatch.");
     }
-    const orderItems = demo ? [] : await assertAmazonItemsMatch(so, hold.lines);
+    const orderItems = demo || flipkart ? [] : await assertAmazonItemsMatch(so, hold.lines);
     const version = await db.getItem(hold.pk, "VERSION", true);
     if (!version?.revision) throw new WarehouseConflict("Warehouse reservation version is missing");
     const { available } = await availableStockByProduct(so.clientId, hold.locationId, id);
@@ -447,7 +486,7 @@ export async function requestMarketplaceDispatch(id: string, command: DispatchRe
     }
     const now = nextTimestamp(hold.updatedAt > so.updatedAt ? hold.updatedAt : so.updatedAt);
     // Demo notes of other channels use the mkt- prefix, which the B2B dispatch routes also refuse to mutate.
-    const channel = demo ? so.channel! : "Amazon";
+    const channel = demo || flipkart ? so.channel! : "Amazon";
     const dispatchId = channel === "Amazon" ? `amz-${so.id}` : `mkt-${so.id}`;
     const note = { ...buildDispatch({ clientId: so.clientId, goodsSalesOrderId: id,
       dispatchNumber: `DSP-${DEMO_CHANNEL_CODES[channel]}-${hold.externalOrderId}`, soNumber: so.soNumber, customerName: so.customerName,
@@ -455,12 +494,14 @@ export async function requestMarketplaceDispatch(id: string, command: DispatchRe
       ...(demo ? { deliveryCity: so.city, deliveryState: so.state } : {}),
       channel, dispatchType: "marketplace_sale", transporterName: courier, trackingNumber: awb,
       status: "confirmed", stockDebited: true, debitedAt: now, debitedBy: actor, actualDispatchedAt: now,
-      dispatchedById: actor, dispatchedBy: actor, shippingStatus: easyShip ? "dispatched" : "packed",
+      dispatchedById: actor, dispatchedBy: actor, shippingStatus: easyShip || flipkart ? "dispatched" : "packed",
       shippingNotes: easyShip ? "Handed to Amazon Easy Ship; tracking follows Amazon"
+        : flipkart ? "Handed to Flipkart's courier (handover confirmed in WhizUnik); tracking follows Flipkart"
         : demo ? `DEMO order: awaiting simulated ${channel} shipment confirmation` : "Awaiting Amazon shipment confirmation",
       lines: so.lines.map((line) => ({ ...line, packedQty: line.orderedQty, dispatchedQty: line.orderedQty,
         deliveredQty: 0, returnedQty: 0, lineValue: line.lineTotal })),
-    }, dispatchId, now), ...(easyShip ? { easyShip: true } : { marketplaceConfirmationStatus: "pending" as const }),
+    }, dispatchId, now), ...(easyShip ? { easyShip: true } : flipkart ? { marketplaceConfirmationStatus: "accepted" as const }
+      : { marketplaceConfirmationStatus: "pending" as const }),
       externalOrderId: hold.externalOrderId, ...(demo ? { demo: true } : {}) };
     const movements = hold.lines.map((line, index) => ({ ...buildMovement({
       clientId: so.clientId, productId: line.productId, sku: line.sku, itemName: so.lines[index].name,
@@ -485,6 +526,8 @@ export async function requestMarketplaceDispatch(id: string, command: DispatchRe
           easyShip: { ...tracking, status: trackingStatus, trackingId: awb, carrier: courier, pickupConfirmedAt: now, pickupConfirmedBy: actor,
             events: [...tracking.events, { status: "picked_up" as const, at: now, source: "dispatch",
               detail: `Pickup confirmed by ${actor}; ${dispatch.number} issued and stock deducted` }] } }
+        : flipkart ? { status: "fully_dispatched" as const, workflowStatus: "in_transit", currentOwnerRole: "dispatch",
+          nextRequiredAction: "Flipkart's courier is delivering the parcel; WhizUnik follows Flipkart's status" }
         : { workflowStatus: "dispatch_requested", currentOwnerRole: "operations",
           nextRequiredAction: demo ? `Send the simulated ${channel} shipment confirmation` : "Await marketplace shipment confirmation" }) };
     const committed = await db.transactReplacements([
@@ -507,14 +550,15 @@ export async function requestMarketplaceDispatch(id: string, command: DispatchRe
  * a local stock-out from an external shipment, or release shipped goods as sellable. */
 export async function applyAmazonTerminalState(id: string, state: "shipped" | "cancelled", clientId: string,
   incoming?: GoodsSalesOrderLine[], reason?: string | null) {
-  const cancelReason = String(reason ?? "").trim().slice(0, 300) || "Cancelled on Amazon (Amazon supplied no reason)";
   for (let attempt = 0; attempt < 4; attempt++) {
     const so = await readOrder(id);
-    if (so.clientId !== clientId) throw new WarehouseConflict("Amazon order belongs to another account");
+    const market = so.channel ?? "Amazon";
+    const cancelReason = String(reason ?? "").trim().slice(0, 300) || `Cancelled on ${market} (${market} supplied no reason)`;
+    if (so.clientId !== clientId) throw new WarehouseConflict(`${market} order belongs to another account`);
     const now = nextTimestamp(so.updatedAt);
     const held = so.marketplaceHold === "held";
     const cancellation = (stage: string, reversal: "not_required" | "pending"): NonNullable<GoodsSalesOrder["cancellation"]> => ({
-      reason: cancelReason, cancelledAt: now, recordedBy: "Amazon sync", stage, reversal, reversalBy: null, reversalAt: null, creditNoteId: null });
+      reason: cancelReason, cancelledAt: now, recordedBy: `${market} sync`, stage, reversal, reversalBy: null, reversalAt: null, creditNoteId: null });
     const audit = (text: string, newStatus: string) => ({ item: buildEntry({ clientId: so.clientId, docType: "sales_order", docId: so.id,
       docNumber: so.soNumber, kind: "status_change" as const, prevStatus: so.workflowStatus, newStatus, text }, randomUUID(), now), expected: null });
     if (so.marketplaceHold === "consumed") {
@@ -525,7 +569,7 @@ export async function applyAmazonTerminalState(id: string, state: "shipped" | "c
         currentOwnerRole: "warehouse", nextRequiredAction: "Inspect the post-dispatch return before restocking",
         cancellation: cancellation("after_dispatch", "not_required") };
       if (await db.transactReplacements([{ item: flagged, expected: expectedOrder(so) },
-        audit(`Amazon cancelled the order after dispatch (${cancelReason}). Stock is credited only after the goods return and are inspected.`, "return_review_required")])) {
+        audit(`${market} cancelled the order after dispatch (${cancelReason}). Stock is credited only after the goods return and are inspected.`, "return_review_required")])) {
         await afterCommit(flagged, null, async () => undefined);
         return flagged;
       }
@@ -545,7 +589,7 @@ export async function applyAmazonTerminalState(id: string, state: "shipped" | "c
       stockStatus: state === "shipped" && held ? "reserved" : null,
       workflowStatus: state === "cancelled" ? "cancelled" : held ? "stock_reconciliation_required" : "closed",
       currentOwnerRole: state === "shipped" && held ? "warehouse" : null,
-      nextRequiredAction: state === "shipped" && held ? "Reconcile the Amazon shipment against local stock-out" : null,
+      nextRequiredAction: state === "shipped" && held ? `Reconcile the ${market} shipment against local stock-out` : null,
       ...computeTotals(lines, so.freight),
       lines: state === "shipped" ? lines.map((line) => ({ ...line, dispatchedQty: line.orderedQty })) : lines,
       ...(state === "cancelled" ? { warehouseStatus: null } : {}),
@@ -561,23 +605,23 @@ export async function applyAmazonTerminalState(id: string, state: "shipped" | "c
         Object.assign(next, { workflowStatus: "cancel_reversal_pending", stockStatus: "reserved", currentOwnerRole: "warehouse",
           nextRequiredAction: "Verify the picked goods and return them to available stock",
           cancellation: cancellation(hold.packedAt ? "packed" : "picking_started", "pending") });
-        writes.push(audit(`Amazon cancelled the order after picking started (${cancelReason}). Warehouse reversal task created; stock stays reserved until verified.`, "cancel_reversal_pending"));
+        writes.push(audit(`${market} cancelled the order after picking started (${cancelReason}). Warehouse reversal task created; stock stays reserved until verified.`, "cancel_reversal_pending"));
       } else {
         next.marketplaceHold = "released";
         next.cancellation = cancellation("reserved", "not_required");
         released = hold.lines;
-        writes.push({ item: { ...hold, state: "released", releasedAt: now, releasedBy: "Amazon sync",
+        writes.push({ item: { ...hold, state: "released", releasedAt: now, releasedBy: `${market} sync`,
           releaseReason: "Cancelled before dispatch", updatedAt: now }, expected: { state: "held", updatedAt: hold.updatedAt } },
-          audit(`Amazon cancelled the order (${cancelReason}). The stock reservation was released.`, "cancelled"));
+          audit(`${market} cancelled the order (${cancelReason}). The stock reservation was released.`, "cancelled"));
       }
     } else if (state === "cancelled") {
       next.cancellation = cancellation("before_reservation", "not_required");
-      writes.push(audit(`Amazon cancelled the order (${cancelReason}). No stock was reserved.`, "cancelled"));
+      writes.push(audit(`${market} cancelled the order (${cancelReason}). No stock was reserved.`, "cancelled"));
     }
     if (await db.transactReplacements(writes)) {
       await afterCommit(next, null, async () => {
         if (released.length) await queueInventory(next, "released", released);
-        if (state === "cancelled") await clearOrderException(clientId, so.externalOrderId!, ["StockShortage", "PickPackDiscrepancy"], "Order cancelled on Amazon", "Amazon sync");
+        if (state === "cancelled") await clearOrderException(clientId, so.externalOrderId!, ["StockShortage", "PickPackDiscrepancy"], `Order cancelled on ${market}`, `${market} sync`);
       });
       return next;
     }
@@ -620,9 +664,9 @@ export async function completeCancelReversal(id: string, command: CancelReversal
       const quantity = damagedByLine.get(index + 1) ?? 0;
       if (!quantity) return [];
       const base = { clientId: so.clientId, productId: line.productId, sku: line.sku, itemName: so.lines[index].name,
-        unit: so.lines[index].unit, quantity, status: "confirmed" as const, channel: "Amazon", salesOrderId: id,
+        unit: so.lines[index].unit, quantity, status: "confirmed" as const, channel: so.channel ?? "Amazon", salesOrderId: id,
         linkedDocumentType: "Sales Order", linkedDocumentNumber: so.soNumber, createdById: actor, confirmedById: actor, confirmedAt: now,
-        notes: `Found damaged while reversing cancelled Amazon order ${so.externalOrderId}` };
+        notes: `Found damaged while reversing cancelled ${so.channel} order ${so.externalOrderId}` };
       // Damaged units leave the sellable location and enter quarantine; both movements name this order.
       return [
         buildMovement({ ...base, direction: "out", warehouse, sourceLocationId: hold.locationId, reason: "Damage",
@@ -633,7 +677,7 @@ export async function completeCancelReversal(id: string, command: CancelReversal
     });
     const damagedTotal = [...damagedByLine.values()].reduce((sum, qty) => sum + qty, 0);
     const note = typeof command.note === "string" && command.note.trim() ? command.note.trim().slice(0, 300) : null;
-    const base = so.cancellation ?? { reason: "Cancelled on Amazon", cancelledAt: so.updatedAt, recordedBy: "Amazon sync",
+    const base = so.cancellation ?? { reason: `Cancelled on ${so.channel}`, cancelledAt: so.updatedAt, recordedBy: `${so.channel} sync`,
       stage: "picking_started", reversal: "pending" as const, reversalBy: null, reversalAt: null, creditNoteId: null };
     const next: GoodsSalesOrder = { ...so, updatedAt: now, workflowStatus: "cancelled", marketplaceHold: "released", stockStatus: null,
       currentOwnerRole: null, nextRequiredAction: null, cancellation: { ...base, reversal: "verified", reversalBy: actor, reversalAt: now } };

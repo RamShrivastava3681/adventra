@@ -235,7 +235,8 @@ describe("real (non-demo) orders are unchanged", () => {
     await expect(approveMarketplaceOrder(so.id, (await location()).id, "warehouse")).rejects.toThrow(/seller-fulfilled/);
     const flipkart = await GoodsSO.create({ clientId: CLIENT, soNumber: "SO-FK-REAL", channel: "Flipkart", externalOrderId: "OD1",
       status: "warehouse_pending", lines: [] });
-    await expect(approveMarketplaceOrder(flipkart.id, (await location()).id, "warehouse")).rejects.toThrow("An imported Amazon sales order is required");
+    // A Flipkart order is a live order only with its Flipkart shipment link (set by the Flipkart sync).
+    await expect(approveMarketplaceOrder(flipkart.id, (await location()).id, "warehouse")).rejects.toThrow("no Flipkart shipment link");
   });
 
   it("simulated steps refuse a non-demo order and live services still refuse with flags off", async () => {

@@ -12,13 +12,22 @@ export interface MarketplaceFlipkartListing {
   fsn: string;
   sku: string;
   title: string;
-  listingStatus: "ACTIVE" | "INACTIVE" | "BLOCKED";
+  listingStatus: "ACTIVE" | "INACTIVE" | "BLOCKED" | string;
   mrp: number;
   sellingPrice: number;
   stockCount: number;
   flipkartAssured: boolean;
   procurementType: "REGULAR" | "EXPRESS" | "DOMESTIC";
   rating?: number;
+  /** "flipkart_api" for listings read from the Flipkart Seller API; absent on old sample rows. */
+  source?: "flipkart_api";
+  listingId?: string | null;
+  hsn?: string | null;
+  taxCode?: string | null;
+  fulfillmentProfile?: string | null;
+  dispatchSla?: number | null;
+  locations?: { id: string; status: string; inventory: number }[];
+  lastSyncedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -97,4 +106,49 @@ export async function create(
 
   await db.putItem(item);
   return item;
+}
+
+
+/** Record id of a listing read from the Flipkart API: one record per seller SKU. */
+export const apiListingId = (sku: string) => `fk-${sku.trim().toUpperCase()}`;
+
+/** Every listing record read from the Flipkart API (sample rows left out), following GSI1 pages. */
+export async function listFromApi(clientId: string, max = 20000): Promise<MarketplaceFlipkartListing[]> {
+  const out: MarketplaceFlipkartListing[] = [];
+  let start: Record<string, any> | undefined;
+  do {
+    const { items, lastKey } = await db.queryByGSI1(clientId, { entityType: "MarketplaceFlipkartListing", limit: 1000, exclusiveStartKey: start });
+    out.push(...(items as MarketplaceFlipkartListing[]).filter((item) => item.source === "flipkart_api"));
+    start = lastKey;
+  } while (start && out.length < max);
+  return out;
+}
+
+const LISTING_TRACKED = ["fsn", "title", "listingStatus", "mrp", "sellingPrice", "stockCount", "procurementType", "listingId", "hsn",
+  "taxCode", "fulfillmentProfile", "dispatchSla", "locations"] as const;
+
+/** Create or update the listing record of one SKU; an unchanged listing is not rewritten. */
+export async function upsertFromApi(
+  data: Pick<MarketplaceFlipkartListing, "clientId" | "sku" | "fsn" | "title" | "listingStatus" | "mrp" | "sellingPrice" | "stockCount"
+    | "procurementType" | "flipkartAssured" | "listingId" | "hsn" | "taxCode" | "fulfillmentProfile" | "dispatchSla" | "locations">,
+  current: MarketplaceFlipkartListing | null,
+  now = db.nowISO(),
+): Promise<"created" | "updated" | "unchanged"> {
+  if (current && LISTING_TRACKED.every((k) => JSON.stringify((current as any)[k] ?? null) === JSON.stringify((data as any)[k] ?? null))) return "unchanged";
+  const id = apiListingId(data.sku);
+  const item: MarketplaceFlipkartListing = {
+    ...(current ?? {}),
+    ...data,
+    ...key(id),
+    gsi1pk: `CLIENT#${data.clientId}`,
+    gsi1sk: current?.gsi1sk ?? `MarketplaceFlipkartListing#${now}`,
+    entityType: "MarketplaceFlipkartListing",
+    id,
+    source: "flipkart_api",
+    lastSyncedAt: now,
+    createdAt: current?.createdAt ?? now,
+    updatedAt: now,
+  } as MarketplaceFlipkartListing;
+  await db.putItem(item);
+  return current ? "updated" : "created";
 }

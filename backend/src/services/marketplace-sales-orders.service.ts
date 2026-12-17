@@ -33,6 +33,8 @@ import { applyAmazonTerminalState } from "./marketplace-warehouse.service.js";
 import { applyEasyShipStatus, flagCancellationRequest, handleAmazonCancellation } from "./amazon-easy-ship.service.js";
 import { syncOrderTasks } from "./marketplace-action-center.js";
 import { clearOrderException, raiseOrderException } from "./marketplace-exceptions.js";
+import { followFlipkartShipment, liveFlipkartReader, shipmentStatus,
+  type FlipkartReader, type FlipkartShipmentState } from "./flipkart-order-flow.service.js";
 
 export type MarketplaceChannel = "Amazon" | "Flipkart" | "Myntra";
 export type ChannelOrderState = "open" | "shipped" | "cancelled";
@@ -54,6 +56,8 @@ export interface ChannelOrderLine {
 }
 
 export interface ChannelOrder {
+  /** Flipkart: the shipment this Sales Order follows (one Sales Order per Flipkart shipment). */
+  flipkart?: FlipkartShipmentState | null;
   itemsSyncedAt?: string | null;
   /** Amazon EasyShipShipmentStatus, when the order is an Easy Ship order. */
   easyShipStatus?: string | null;
@@ -83,9 +87,18 @@ export interface SalesOrderSyncResult {
 
 const SO_PREFIX: Record<MarketplaceChannel, string> = { Amazon: "AMZ", Flipkart: "FK", Myntra: "MYN" };
 
+/** Channels whose open orders run the WhizUnik flow: SKU mapping, warehouse approval, tasks, cancellation handling. */
+const LIVE_FLOW: MarketplaceChannel[] = ["Amazon", "Flipkart"];
+const isLive = (channel: MarketplaceChannel) => LIVE_FLOW.includes(channel);
+
 // ── Lookup records: one per (channel, marketplace order id) ──────────────────
 
 interface SalesOrderRef {
+  /** Flipkart: the order entered WhizUnik while open, so its Flipkart status is followed (invoice, dispatch, delivery, returns). */
+  flow?: boolean;
+  flipkartStatus?: string | null;
+  /** Flipkart: a follow-up step could not finish (e.g. no invoice on Flipkart yet); the next sync retries it. */
+  followPending?: boolean;
   itemsSyncedAt?: string | null;
   easyShipStatus?: string | null;
   cancelRequested?: boolean;
@@ -154,7 +167,8 @@ export interface ProductIndex {
 
 function resolveProduct(channel: MarketplaceChannel, sku: string, products: ProductIndex) {
   const key = sku.trim().toUpperCase();
-  const target = channel === "Amazon" ? products.mapped.get(key) ?? key : key;
+  // Seller SKU mappings (the SKU mapping table) apply to Amazon and Flipkart seller SKUs alike.
+  const target = isLive(channel) ? products.mapped.get(key) ?? key : key;
   return products.bySku.get(target.trim().toUpperCase());
 }
 
@@ -213,7 +227,7 @@ function soFields(order: ChannelOrder, products: ProductIndex) {
     currentOwnerRole: open ? "warehouse" : null,
     nextRequiredAction: open ? "Pick, pack and dispatch" : null,
     workflowStatus: open ? "warehouse_pending" : order.state === "shipped" ? "closed" : "cancelled",
-    ...(open && order.channel === "Amazon" ? warehouseHandoff(lines) : {}),
+    ...(open && isLive(order.channel) ? warehouseHandoff(lines) : {}),
   };
 }
 
@@ -223,19 +237,20 @@ function skuLinks(lines: GoodsSO.GoodsSalesOrderLine[]) {
 
 /** Refresh just catalogue fields. Never reconstruct a multi-line order from its header. */
 async function refreshAmazonLinks(so: GoodsSO.GoodsSalesOrder, products: ProductIndex) {
+  const market = (so.channel === "Flipkart" ? "Flipkart" : "Amazon") as MarketplaceChannel;
   if (so.status !== "warehouse_pending" || so.warehouseStatus === "approved" || so.stockStatus === "reserved") {
     return { changed: false, links: [] };
   }
   const lines = so.lines.map((line) => {
     const sku = GoodsSO.amazonSellerSku(line);
-    const product = resolveProduct("Amazon", sku, products);
+    const product = resolveProduct(market, sku, products);
     if (line.productId === (product?.id ?? "")) return line;
     return {
       ...line, marketplaceSku: sku, productId: product?.id ?? "", sku: product?.sku ?? sku,
-      name: product?.name ?? sku, unit: product?.unit ?? "piece", hsnCode: product?.hsnCode ?? null,
+      name: product?.name ?? sku, unit: product?.unit ?? "piece", hsnCode: product?.hsnCode ?? null, gstRate: product?.gstRate ?? null,
       mrp: product?.mrp ?? null, color: product?.color ?? null, size: product?.size ?? null,
       productCode: product?.model ?? product?.sku ?? sku,
-      notes: product ? `Amazon SKU ${sku}` : `Amazon SKU ${sku} (not mapped to a WhizUnik product)`,
+      notes: product ? `${market} SKU ${sku}` : `${market} SKU ${sku} (not mapped to a WhizUnik product)`,
     };
   });
   const handoff = warehouseHandoff(lines);
@@ -257,6 +272,7 @@ export async function syncChannelOrders(
   channel: MarketplaceChannel,
   orders: ChannelOrder[],
   products?: ProductIndex,
+  options: { flipkartReader?: FlipkartReader } = {},
 ): Promise<SalesOrderSyncResult> {
   const result: SalesOrderSyncResult = { channel, seen: orders.length, created: 0, updated: 0, unchanged: 0, skipped: 0, failed: 0, errors: [] };
   if (!orders.length) return result;
@@ -348,15 +364,23 @@ export async function syncChannelOrders(
             city: order.city,
             buyerOrderNo: id,
             referenceNo: `${channel}${order.fulfilment ? ` · ${order.fulfilment}` : ""}`,
-            paymentTerms: `Collected by ${channel}; paid in the marketplace settlement`,
+            paymentTerms: channel === "Flipkart"
+              ? "Collected by Flipkart; paid by Flipkart India (Net 30) against Flipkart's invoice"
+              : `Collected by ${channel}; paid in the marketplace settlement`,
             notes: channel === "Amazon"
               ? `Amazon order ${id}. Prices include GST as charged by Amazon; WhizUnik issues the invoice (IN- series) on Amazon India.`
-              : `${channel} order ${id}. Prices include GST as charged by ${channel}; the tax invoice is issued by ${channel}.`,
+              : channel === "Flipkart" && order.flipkart
+                ? `Flipkart order ${order.flipkart.orderId}, shipment ${order.flipkart.shipmentId}. Prices include GST as charged by Flipkart; ` +
+                  `Flipkart issues the tax invoice and WhizUnik records it on Flipkart India.`
+                : `${channel} order ${id}. Prices include GST as charged by ${channel}; the tax invoice is issued by ${channel}.`,
             channel,
             externalOrderId: id,
             ...(money ? { freight: money.freight, marketplaceCharges: money.charges } : {}),
+            ...(order.flipkart ? { flipkart: { orderId: order.flipkart.orderId, shipmentId: order.flipkart.shipmentId,
+              status: order.flipkart.status, statusAt: now(), itemIds: usableLines.map((l) => String((l as any).itemId ?? "")),
+              trackingId: null, courier: null, dispatchByDate: order.flipkart.dispatchByDate } } : {}),
             ...fields,
-          });
+          } as any);
         } catch (err) {
           // Release the claim (ours, or the stale one we took over) so the next run or a Retry imports it.
           await db.deleteItem(refPk(channel), id).catch(() => undefined);
@@ -373,12 +397,14 @@ export async function syncChannelOrders(
             workflowStatus: fields.workflowStatus,
           });
         }
-        const links = channel === "Amazon" && order.state === "open" ? { skuLinks: skuLinks(so.lines) } : {};
+        const links: Partial<SalesOrderRef> = isLive(channel) && order.state === "open" ? { skuLinks: skuLinks(so.lines) } : {};
         if (order.itemsSyncedAt) Object.assign(links, { itemsSyncedAt: order.itemsSyncedAt });
+        // A Flipkart order that enters WhizUnik while open is followed through Flipkart's statuses from now on.
+        if (order.flipkart) Object.assign(links, { flow: order.state === "open", flipkartStatus: order.flipkart.status });
         await db.updateItem(refPk(channel), id, { salesOrderId: so.id, state: order.state, contentHash: hash, updatedAt: now(), ...links });
         refs.set(id, { ...(ref as SalesOrderRef), externalOrderId: id, salesOrderId: so.id, state: order.state, contentHash: hash, ...links } as SalesOrderRef);
         // A new open order enters the warehouse approval queue of the Action Centre.
-        if (channel === "Amazon" && order.state === "open") await syncOrderTasks(so, null, { created: true });
+        if (isLive(channel) && order.state === "open") await syncOrderTasks(so, null, { created: true });
         result.created += 1;
         touchedIds.add(id);
         continue;
@@ -392,7 +418,7 @@ export async function syncChannelOrders(
           await db.updateItem(refPk(channel), id, { itemsSyncedAt: order.itemsSyncedAt });
         }
         // A catalogue mapping can change while the marketplace order itself does not.
-        if (channel === "Amazon" && order.state === "open" && (!ref.skuLinks || ref.skuLinks.some(
+        if (isLive(channel) && order.state === "open" && (!ref.skuLinks || ref.skuLinks.some(
           (link) => (resolveProduct(channel, link.sku, index)?.id ?? "") !== link.productId,
         ))) {
           const so = await GoodsSO.get(ref.salesOrderId);
@@ -432,17 +458,20 @@ export async function syncChannelOrders(
       if (linesChanged && (untouched || stateChanged)) {
         patch.lines = fields.lines;
         if (money && untouched) Object.assign(patch, { freight: money.freight, marketplaceCharges: money.charges });
-        if (channel === "Amazon" && order.state === "open") Object.assign(patch, warehouseHandoff(fields.lines));
+        if (isLive(channel) && order.state === "open") Object.assign(patch, warehouseHandoff(fields.lines));
       } else if (stateChanged && order.state === "shipped") {
         patch.lines = so.lines.map((l) => ({ ...l, dispatchedQty: l.orderedQty }));
       }
-      if (channel === "Amazon" && stateChanged && order.state === "cancelled") {
+      if (isLive(channel) && stateChanged && order.state === "cancelled") {
         // Cancellation: reservation release or warehouse reversal, invoice reversal, or the return process after dispatch.
         await handleAmazonCancellation(so.id, clientId, linesChanged ? fields.lines : undefined,
           order.cancelRequest ? `Buyer requested cancellation${order.cancelRequest.reason ? `: ${order.cancelRequest.reason}` : ""}` : null);
       } else if (channel === "Amazon" && stateChanged && order.state !== "open") {
         await applyAmazonTerminalState(so.id, order.state, clientId, linesChanged ? fields.lines : undefined);
-      } else if (channel === "Amazon" && Object.keys(patch).length) {
+      } else if (channel === "Flipkart" && stateChanged && order.state === "shipped") {
+        // Followed below from Flipkart's status: dispatch note and stock-out, delivery, returns.
+        if (!ref.flow) await applyAmazonTerminalState(so.id, "shipped", clientId);
+      } else if (isLive(channel) && Object.keys(patch).length) {
         if (so.marketplaceHold) throw new Error("A held or released order cannot be reopened by a sync");
         const lines = patch.lines ? GoodsSO.computeLineTotals(patch.lines) : so.lines;
         const next: GoodsSO.GoodsSalesOrder = { ...so, ...patch, lines,
@@ -456,7 +485,7 @@ export async function syncChannelOrders(
         state: order.state,
         contentHash: usableLines.length ? hash : ref.contentHash,
         ...(order.itemsSyncedAt && usableLines.length ? { itemsSyncedAt: order.itemsSyncedAt } : {}),
-        ...(channel === "Amazon" && order.state === "open" ? { skuLinks: skuLinks(patch.lines ?? so.lines) } : {}),
+        ...(isLive(channel) && order.state === "open" ? { skuLinks: skuLinks(patch.lines ?? so.lines) } : {}),
         updatedAt: now(),
       });
       result.updated += 1;
@@ -469,6 +498,26 @@ export async function syncChannelOrders(
         await raiseOrderException({ clientId, order: id, reason: "AmazonOrderImportFailure",
           message: `Order import failed: ${String(err?.message || err).slice(0, 300)}`, owner: "Integration (IT)" }).catch(() => undefined);
         failedIds.add(id);
+      }
+    }
+  }
+  // Flipkart: follow each shipment that entered WhizUnik while open through Flipkart's statuses.
+  if (channel === "Flipkart") {
+    const reader = options.flipkartReader ?? liveFlipkartReader();
+    for (const order of orders) {
+      const ref = refs.get(order.externalOrderId);
+      const fk = order.flipkart;
+      if (!fk || !ref?.salesOrderId || !ref.flow || order.state === "cancelled") continue;
+      if (ref.flipkartStatus === fk.status && !ref.followPending) continue;
+      try {
+        const followed = await followFlipkartShipment(ref.salesOrderId, fk, reader);
+        await db.updateItem(refPk(channel), order.externalOrderId, { flipkartStatus: fk.status, followPending: followed.pending, updatedAt: now() });
+        ref.flipkartStatus = fk.status;
+        ref.followPending = followed.pending;
+      } catch (err: any) {
+        result.failed += 1;
+        if (result.errors.length < 20) result.errors.push(`Flipkart ${order.externalOrderId} follow-up: ${err?.message || err}`);
+        await db.updateItem(refPk(channel), order.externalOrderId, { followPending: true, updatedAt: now() }).catch(() => undefined);
       }
     }
   }
@@ -597,35 +646,65 @@ export async function amazonOrderLines(amazonOrderId: string): Promise<ChannelOr
 export function flipkartState(status: string | null | undefined): ChannelOrderState {
   const s = String(status || "").toUpperCase();
   if (s.includes("CANCEL")) return "cancelled";
-  if (["SHIPPED", "DELIVERED", "RETURNED", "RETURN_REQUESTED", "COMPLETED"].some((x) => s.includes(x))) return "shipped";
+  if (["SHIPPED", "DELIVERED", "RETURNED", "RETURN_REQUESTED", "COMPLETED", "PICKUP_COMPLETE"].some((x) => s.includes(x))) return "shipped";
+  if (s === "DISPATCHED") return "shipped";
   return "open";
 }
 
+/**
+ * Flipkart order items → one channel order per Flipkart shipment. Flipkart labels, invoices and
+ * ships per shipment, so each shipment is its own Sales Order. An order in one shipment keeps the
+ * Flipkart order id as its key; an order split into several shipments gets "-1", "-2", ... in the
+ * order of the shipments' first order item id.
+ */
 export async function flipkartChannelOrders(clientId: string): Promise<ChannelOrder[]> {
-  const rows = await FlipkartOrder.list(clientId);
-  const byOrder = new Map<string, ChannelOrder>();
-  for (const r of rows as any[]) {
-    if (!r?.flipkartOrderId || r.isDemoData) continue;
-    const order =
-      byOrder.get(r.flipkartOrderId) ??
-      {
-        channel: "Flipkart" as const,
-        externalOrderId: r.flipkartOrderId,
-        orderDate: r.orderDate ?? null,
-        state: flipkartState(r.orderStatus),
-        fulfilment: r.fulfilmentType ?? null,
-        address: joinAddress([r.deliveryAddress?.addressLine1, r.deliveryAddress?.city, r.deliveryAddress?.state, r.deliveryAddress?.pincode]),
-        city: r.deliveryAddress?.city || null,
-        stateName: r.deliveryAddress?.state || null,
-        lines: [] as ChannelOrderLine[],
-      };
-    // One row per order item; the same item may appear more than once.
-    if (!order.lines.some((l) => (l as any).itemId === r.orderItemId)) {
-      order.lines.push({ sku: r.sku, name: r.title || r.sku, quantity: Number(r.quantity) || 0, unitPrice: Number(r.sellingPrice) || 0, itemId: r.orderItemId } as any);
-    }
-    byOrder.set(r.flipkartOrderId, order);
+  const rows = (await FlipkartOrder.listAll(clientId) as any[])
+    // Only orders imported from the Flipkart API; old sample rows are never mirrored.
+    .filter((r) => r?.flipkartOrderId && !r.isDemoData && r.source === "flipkart_api");
+  const byShipment = new Map<string, any[]>();
+  for (const r of rows) {
+    const key = r.shipmentId || r.flipkartOrderId;
+    const items = byShipment.get(key) ?? [];
+    // The same order item may appear more than once; keep one.
+    if (!items.some((i) => i.orderItemId === r.orderItemId)) items.push(r);
+    byShipment.set(key, items);
   }
-  return [...byOrder.values()];
+  const shipmentsOfOrder = new Map<string, string[]>();
+  for (const [shipmentId, items] of byShipment) {
+    items.sort((a, b) => String(a.orderItemId).localeCompare(String(b.orderItemId)));
+    const list = shipmentsOfOrder.get(items[0].flipkartOrderId) ?? [];
+    list.push(shipmentId);
+    shipmentsOfOrder.set(items[0].flipkartOrderId, list);
+  }
+  const out: ChannelOrder[] = [];
+  for (const [orderId, shipmentIds] of shipmentsOfOrder) {
+    shipmentIds.sort((a, b) => String(byShipment.get(a)![0].orderItemId).localeCompare(String(byShipment.get(b)![0].orderItemId)));
+    shipmentIds.forEach((shipmentId, index) => {
+      const items = byShipment.get(shipmentId)!;
+      const first = items[0];
+      const status = shipmentStatus(items.map((i) => i.flipkartStatus ?? i.orderStatus));
+      // A cancelled item of an otherwise live shipment is not a line of the Sales Order.
+      const live = items.filter((i) => !String(i.flipkartStatus ?? i.orderStatus).toUpperCase().includes("CANCEL"));
+      out.push({
+        channel: "Flipkart",
+        externalOrderId: shipmentIds.length > 1 ? `${orderId}-${index + 1}` : orderId,
+        orderDate: first.orderDate ?? null,
+        state: flipkartState(status),
+        fulfilment: first.fulfilmentType ?? null,
+        address: joinAddress([first.deliveryAddress?.city, first.deliveryAddress?.state, first.deliveryAddress?.postalCode]),
+        city: first.deliveryAddress?.city || null,
+        stateName: first.deliveryAddress?.state || null,
+        lines: live.map((i) => ({ sku: i.sku, name: i.title || i.sku, quantity: Number(i.quantity) || 0,
+          unitPrice: Number(i.sellingPrice) || 0, itemId: i.orderItemId }) as ChannelOrderLine),
+        flipkart: {
+          orderId, shipmentId: first.shipmentId || orderId, status, dispatchByDate: first.dispatchByDate ?? null,
+          items: items.map((i) => ({ orderItemId: String(i.orderItemId), sku: i.sku, quantity: Number(i.quantity) || 0,
+            status: String(i.flipkartStatus ?? i.orderStatus ?? "").toUpperCase() })),
+        },
+      });
+    });
+  }
+  return out;
 }
 
 export function myntraState(status: string | null | undefined): ChannelOrderState {
@@ -694,6 +773,7 @@ async function withAmazonLines(orders: ChannelOrder[]): Promise<ChannelOrder[]> 
 export async function syncMarketplaceSalesOrders(
   clientId: string,
   channels: MarketplaceChannel[] = enabledChannels(),
+  options: { flipkartReader?: FlipkartReader } = {},
 ): Promise<SalesOrderSyncResult[]> {
   const results: SalesOrderSyncResult[] = [];
   if (!channels.length) return results;
@@ -706,7 +786,7 @@ export async function syncMarketplaceSalesOrders(
           : channel === "Flipkart"
             ? await flipkartChannelOrders(clientId)
             : await myntraChannelOrders();
-      results.push(await syncChannelOrders(clientId, channel, orders, index));
+      results.push(await syncChannelOrders(clientId, channel, orders, index, options));
     } catch (err: any) {
       results.push({ channel, seen: 0, created: 0, updated: 0, unchanged: 0, skipped: 0, failed: 1, errors: [String(err?.message || err)] });
     }

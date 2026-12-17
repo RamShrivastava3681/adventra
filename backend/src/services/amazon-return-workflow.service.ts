@@ -73,10 +73,10 @@ export async function quarantineLocation(clientId: string): Promise<{ id: string
   return { id: created.id, name: created.name };
 }
 
-async function orderFor(clientId: string, amazonOrderId: string): Promise<GoodsSalesOrder | null> {
-  const ref = await db.getItem("MARKETPLACE_SO_REF#Amazon", amazonOrderId, true);
+async function orderFor(clientId: string, amazonOrderId: string, channel: "Amazon" | "Flipkart" = "Amazon"): Promise<GoodsSalesOrder | null> {
+  const ref = await db.getItem(`MARKETPLACE_SO_REF#${channel}`, amazonOrderId, true);
   const so = ref?.salesOrderId ? ((await db.getItem(`GOODS_SO#${ref.salesOrderId}`, undefined, true)) as GoodsSalesOrder | null) : null;
-  return so && so.clientId === clientId && so.channel === "Amazon" && so.demo !== true ? so : null;
+  return so && so.clientId === clientId && so.channel === channel && so.demo !== true ? so : null;
 }
 
 const returnTimeline = (ret: Pick<MarketplaceReturnRequest, "salesOrderId" | "clientId" | "soNumber">, now: string, text: string, actor?: string | null) =>
@@ -84,6 +84,8 @@ const returnTimeline = (ret: Pick<MarketplaceReturnRequest, "salesOrderId" | "cl
 
 export interface ReturnDetection {
   clientId: string;
+  /** Marketplace of the order (default Amazon). For Flipkart, amazonOrderId is the Sales Order's Flipkart shipment key. */
+  channel?: "Amazon" | "Flipkart";
   amazonOrderId: string;
   /** Identifies the Amazon return: its RMA ID, "rto" for a parcel returning to the seller, "cancel" for a cancellation after dispatch. */
   sourceKey: string;
@@ -128,19 +130,20 @@ function returnLines(so: GoodsSalesOrder, items: ReturnDetection["items"]): Retu
  */
 export async function openReturnRequest(detection: ReturnDetection): Promise<{ request: MarketplaceReturnRequest | null; created: boolean; skipped?: string }> {
   const { clientId, amazonOrderId } = detection;
-  const guardSk = `${amazonOrderId}#${detection.sourceKey}`;
+  const market = detection.channel ?? "Amazon";
+  const guardSk = market === "Amazon" ? `${amazonOrderId}#${detection.sourceKey}` : `${market}#${amazonOrderId}#${detection.sourceKey}`;
   const known = await db.getItem(guardPk(clientId), guardSk, true);
   if (known?.returnId) {
     const request = await refreshFromAmazon(known.returnId, detection);
     return { request, created: false };
   }
-  const so = await orderFor(clientId, amazonOrderId);
+  const so = await orderFor(clientId, amazonOrderId, market);
   const skip = async (message: string) => {
     await raiseOrderException({ clientId, order: amazonOrderId, reason: "ReturnException",
-      message: `Amazon return ${detection.amazonReturnId ?? detection.sourceKey}: ${message}`, owner: "Ecommerce" });
+      message: `${market} return ${detection.amazonReturnId ?? detection.sourceKey}: ${message}`, owner: "Ecommerce" });
     return { request: null, created: false, skipped: message };
   };
-  if (!so) return skip("no WhizUnik Sales Order exists for this Amazon order");
+  if (!so) return skip(`no WhizUnik Sales Order exists for this ${market} order`);
   if (so.marketplaceHold !== "consumed" || !so.marketplaceDispatch || !so.dispatchLocation) {
     return skip("the order was not dispatched through WhizUnik, so the return must be handled manually");
   }
@@ -154,7 +157,7 @@ export async function openReturnRequest(detection: ReturnDetection): Promise<{ r
     const now = db.nowISO();
     const request: MarketplaceReturnRequest = {
       ...Returns.returnKey(id), gsi1pk: `CLIENT#${clientId}`, gsi1sk: `MarketplaceReturnRequest#${now}`,
-      entityType: "MarketplaceReturnRequest", id, clientId, channel: "Amazon",
+      entityType: "MarketplaceReturnRequest", id, clientId, channel: market,
       returnNumber: `RET-${amazonOrderId}-${sequence}`, source: detection.source,
       amazonReturnId: detection.amazonReturnId ?? null, amazonOrderId, salesOrderId: so.id, soNumber: so.soNumber,
       invoiceId: so.marketplaceInvoice && so.marketplaceInvoice.status !== "cancelled" ? so.marketplaceInvoice.id : null,
@@ -165,7 +168,7 @@ export async function openReturnRequest(detection: ReturnDetection): Promise<{ r
       receivedAt: null, receivedBy: null, inspectedAt: null, inspectedBy: null, inspectionNote: null,
       creditNoteId: null, creditNoteNumber: null, creditNoteAmount: null, creditNoteSkipped: null,
       movementIds: [], completedAt: null,
-      history: [{ status: "RETURN_INITIATED", at: now, by: "Amazon sync", note: `Detected from Amazon (${detection.source.replace(/_/g, " ")})` }],
+      history: [{ status: "RETURN_INITIATED", at: now, by: `${market} sync`, note: `Detected from ${market} (${detection.source.replace(/_/g, " ")})` }],
       createdAt: now, updatedAt: now,
     };
     const committed = await db.transactReplacements([
@@ -174,8 +177,8 @@ export async function openReturnRequest(detection: ReturnDetection): Promise<{ r
         count: sequence, returned: ledger?.returned ?? {}, revision: randomUUID(), updatedAt: now },
         expected: ledger ? { revision: String(ledger.revision) } : null },
       { item: request, expected: null },
-      returnTimeline(request, now, `Return Request ${request.returnNumber} created from Amazon for ${lines.reduce((sum, row) => sum + row.quantity, 0)} unit(s)` +
-        `${request.invoiceNumber ? `, against invoice ${request.invoiceNumber}` : ""}. Reason: ${request.reason ?? "not supplied by Amazon"}.`),
+      returnTimeline(request, now, `Return Request ${request.returnNumber} created from ${market} for ${lines.reduce((sum, row) => sum + row.quantity, 0)} unit(s)` +
+        `${request.invoiceNumber ? `, against invoice ${request.invoiceNumber}` : ""}. Reason: ${request.reason ?? `not supplied by ${market}`}.`),
     ]);
     if (!committed) {
       // Lost to a concurrent detection of the same return: use that request.
@@ -202,9 +205,9 @@ async function ensureWarehouseTask(returnId: string, inTransit: boolean): Promis
     const steps: Step[] = [];
     if (ret.status === "RETURN_INITIATED") steps.push({ status: "WAREHOUSE_TASK_CREATED", note: "Warehouse return task created" });
     if (inTransit && ["RETURN_INITIATED", "WAREHOUSE_TASK_CREATED"].includes(ret.status)) {
-      steps.push({ status: "RETURN_IN_TRANSIT", note: "Amazon reports the return is on its way to the warehouse" });
+      steps.push({ status: "RETURN_IN_TRANSIT", note: `${ret.channel ?? "Amazon"} reports the return is on its way to the warehouse` });
     }
-    return steps.length ? { patch: withSteps(ret, now, "Amazon sync", steps) } : null;
+    return steps.length ? { patch: withSteps(ret, now, `${ret.channel ?? "Amazon"} sync`, steps) } : null;
   });
   return request;
 }
@@ -218,7 +221,7 @@ async function refreshFromAmazon(returnId: string, detection: ReturnDetection): 
     if (detection.carrier && detection.carrier !== ret.carrier) patch.carrier = detection.carrier;
     if (detection.amazonStatus && detection.amazonStatus !== ret.amazonStatus) patch.amazonStatus = detection.amazonStatus;
     if (detection.inTransit && ret.status === "WAREHOUSE_TASK_CREATED") {
-      Object.assign(patch, withSteps(ret, now, "Amazon sync", [{ status: "RETURN_IN_TRANSIT", note: "Amazon reports the return is on its way to the warehouse" }]));
+      Object.assign(patch, withSteps(ret, now, `${ret.channel ?? "Amazon"} sync`, [{ status: "RETURN_IN_TRANSIT", note: `${ret.channel ?? "Amazon"} reports the return is on its way to the warehouse` }]));
     }
     return Object.keys(patch).length ? { patch } : null;
   });
@@ -317,9 +320,9 @@ export async function inspectReturn(returnId: string, input: { lines: Inspection
       }
       returned[line.lineNo] = (returned[line.lineNo] ?? 0) + physical;
       const base = { clientId: ret.clientId, productId: line.productId, sku: line.sku, itemName: line.name, unit: line.unit,
-        direction: "in" as const, status: "confirmed" as const, channel: "Amazon", dispatchType: "customer_return",
+        direction: "in" as const, status: "confirmed" as const, channel: ret.channel ?? "Amazon", dispatchType: "customer_return",
         linkedDocumentType: "Return", linkedDocumentNumber: ret.returnNumber, salesOrderId: ret.salesOrderId, goodsDispatchId: ret.dispatchId,
-        customerName: `Amazon order ${ret.amazonOrderId}`, createdById: actor, confirmedById: actor, confirmedAt: now };
+        customerName: `${ret.channel ?? "Amazon"} order ${ret.amazonOrderId}`, createdById: actor, confirmedById: actor, confirmedAt: now };
       // The movement ID is fixed by the return and its line: the same units can never be credited twice.
       if (result.acceptedQty > 0) movements.push(buildMovement({ ...base, quantity: result.acceptedQty, warehouse: ret.locationName,
         destinationLocationId: ret.locationId, reason: "Customer return",
@@ -349,9 +352,9 @@ export async function inspectReturn(returnId: string, input: { lines: Inspection
       returnTimeline(ret, now, `Return ${ret.returnNumber} inspected: ${summary}.`, actor),
     ]);
     if (!committed) continue;
-    await queueChannelUpdates({ clientId: ret.clientId, originChannel: "Amazon", event: "returned", sourceType: "marketplace_return",
+    await queueChannelUpdates({ clientId: ret.clientId, originChannel: ret.channel ?? "Amazon", event: "returned", sourceType: "marketplace_return",
       sourceId: ret.id, sourceNumber: ret.returnNumber, lines: lines.map((line) => ({ productId: line.productId, sku: line.sku, quantity: line.acceptedQty })) });
-    await queueChannelUpdates({ clientId: ret.clientId, originChannel: "Amazon", event: "damaged", sourceType: "marketplace_return",
+    await queueChannelUpdates({ clientId: ret.clientId, originChannel: ret.channel ?? "Amazon", event: "damaged", sourceType: "marketplace_return",
       sourceId: ret.id, sourceNumber: ret.returnNumber, lines: lines.map((line) => ({ productId: line.productId, sku: line.sku, quantity: line.damagedQty })) });
     await closeDocTasks("marketplace_return", ret.id, `Inspected: ${summary}`, actor);
     await clearOrderException(ret.clientId, ret.amazonOrderId, ["ReturnException"], `Return ${ret.returnNumber} inspected`, actor);

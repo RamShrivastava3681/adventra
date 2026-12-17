@@ -32,6 +32,7 @@ import { syncOrderTasks } from "./marketplace-action-center.js";
 import { clearOrderException, raiseOrderException } from "./marketplace-exceptions.js";
 import { generateMarketplaceInvoice, reverseInvoiceForCancellation, type InvoiceDeps } from "./marketplace-invoice.service.js";
 import { openReturnRequest, quarantineLocation } from "./amazon-return-workflow.service.js";
+import { importFlipkartInvoiceNow } from "./flipkart-order-flow.service.js";
 
 export const TRACKING_LABEL: Record<EasyShipTrackingStatus, string> = {
   ready_for_pickup: "Ready for pickup", pickup_scheduled: "Pickup scheduled", picked_up: "Picked up",
@@ -70,6 +71,7 @@ export interface PackingSlipFile { buffer: Buffer; fileName: string; contentType
 const SLIP_TYPES = new Set(["application/pdf", "image/png", "image/jpeg"]);
 
 function assertSlipAllowed(so: GoodsSalesOrder) {
+  if (so.channel !== "Amazon" && so.channel !== "Flipkart") throw new MarketplaceConflict(`${so.channel} orders have no packing slip step`);
   if (so.status === "cancelled") throw new MarketplaceConflict("The order is cancelled");
   if (so.marketplaceHold === "consumed" || so.marketplaceHold === "released") {
     throw new MarketplaceConflict("The parcel has already left the warehouse; its packing slip can no longer be changed");
@@ -91,7 +93,7 @@ export async function uploadPackingSlip(soId: string, file: PackingSlipFile, act
     return {
       patch: { packingSlip: { key, fileName: file.fileName.slice(0, 120), contentType: file.contentType, size: file.size,
         uploadedAt: now, uploadedBy: actor, verification: "pending", verifiedAt: null, verifiedBy: null, note: null } },
-      writes: [orderTimeline(current, now, `Amazon packing slip "${file.fileName.slice(0, 120)}" uploaded to private storage` +
+      writes: [orderTimeline(current, now, `${current.channel} packing slip "${file.fileName.slice(0, 120)}" uploaded to private storage` +
         `${current.packingSlip ? " (replaces the earlier slip)" : ""}. Verification pending.`, { kind: "attachment", actor })],
     };
   });
@@ -128,6 +130,19 @@ export async function packingSlipFile(soId: string) {
  */
 export async function advanceOrder(soId: string, actor: string, deps: EasyShipDeps = {}, api: SchedulingApi = liveSchedulingApi): Promise<GoodsSalesOrder> {
   let so = await readAmazonOrder(soId);
+  if (so.channel === "Flipkart") {
+    // Flipkart issues the invoice when the label is generated on Seller Hub; import it if it is already there.
+    if (so.status !== "cancelled" && PACKED_WORKFLOW_STATES.includes(so.workflowStatus ?? "") && !so.marketplaceInvoice) {
+      try {
+        await importFlipkartInvoiceNow(soId, actor);
+      } catch (err) {
+        console.error(`[flipkart] ${so.soNumber}: invoice import after packing failed`, err);
+      }
+      so = await readAmazonOrder(soId);
+    }
+    await syncOrderTasks(so, actor);
+    return so;
+  }
   if (so.status !== "cancelled" && PACKED_WORKFLOW_STATES.includes(so.workflowStatus ?? "") && !so.marketplaceInvoice) {
     try {
       await generateMarketplaceInvoice(soId, actor, deps);
@@ -437,11 +452,13 @@ export async function handleAmazonCancellation(soId: string, clientId: string, i
   if (isDemoOrder(order)) return order;
   try {
     if (order.workflowStatus === "return_review_required") {
-      await openReturnRequest({ clientId, amazonOrderId: order.externalOrderId!, sourceKey: "cancel", source: "cancellation_after_dispatch",
-        reason: order.cancellation?.reason ?? "Cancelled on Amazon after dispatch", trackingId: order.easyShip?.trackingId ?? null,
-        carrier: order.easyShip?.carrier ?? null });
+      const market = order.channel === "Flipkart" ? "Flipkart" : "Amazon";
+      await openReturnRequest({ clientId, channel: market, amazonOrderId: order.externalOrderId!, sourceKey: "cancel", source: "cancellation_after_dispatch",
+        reason: order.cancellation?.reason ?? `Cancelled on ${market} after dispatch`,
+        trackingId: order.easyShip?.trackingId ?? order.flipkart?.trackingId ?? null,
+        carrier: order.easyShip?.carrier ?? order.flipkart?.courier ?? null });
     } else {
-      await reverseInvoiceForCancellation(soId, "Amazon sync");
+      await reverseInvoiceForCancellation(soId, `${order.channel} sync`);
     }
   } catch (err: any) {
     await raiseOrderException({ clientId, order: order.externalOrderId!, reason: "CancellationReview",
@@ -511,12 +528,12 @@ export async function releaseCancellationRequest(soId: string, note: string | nu
 
 // ── Views ────────────────────────────────────────────────────────────────────
 
-async function liveAmazonOrders(clientId: string): Promise<GoodsSalesOrder[]> {
+async function liveAmazonOrders(clientId: string, channel = "Amazon"): Promise<GoodsSalesOrder[]> {
   const orders: GoodsSalesOrder[] = [];
   let cursor: Record<string, any> | undefined;
   do {
     const page = await db.queryByGSI1(clientId, { entityType: "GoodsSalesOrder", limit: 500, reverse: true, exclusiveStartKey: cursor });
-    orders.push(...(page.items as GoodsSalesOrder[]).filter((so) => so.channel === "Amazon" && so.demo !== true));
+    orders.push(...(page.items as GoodsSalesOrder[]).filter((so) => so.channel === channel && so.demo !== true));
     cursor = page.lastKey;
   } while (cursor && orders.length < 2000);
   return orders;
@@ -534,7 +551,10 @@ function orderRow(so: GoodsSalesOrder) {
   const hours = Math.max(0, Math.round((Date.now() - Date.parse(so.updatedAt)) / HOURS));
   const limit = STAGE_LIMIT_HOURS[so.workflowStatus ?? ""];
   return {
-    id: so.id, soNumber: so.soNumber, amazonOrderId: so.externalOrderId ?? null, orderDate: so.orderDate, status: so.status,
+    id: so.id, soNumber: so.soNumber, amazonOrderId: so.externalOrderId ?? null, channel: so.channel ?? null, orderDate: so.orderDate, status: so.status,
+    flipkart: so.flipkart ? { orderId: so.flipkart.orderId, shipmentId: so.flipkart.shipmentId, status: so.flipkart.status,
+      trackingId: so.flipkart.trackingId, courier: so.flipkart.courier, dispatchByDate: so.flipkart.dispatchByDate,
+      label: so.flipkart.label ?? null, readyToDispatch: so.flipkart.readyToDispatch ?? null } : null,
     workflowStatus: so.workflowStatus, nextRequiredAction: so.nextRequiredAction, currentOwnerRole: so.currentOwnerRole,
     grandTotal: so.grandTotal, totalQty: so.totalQty, freight: so.freight, charges: so.marketplaceCharges ?? null,
     lines: so.lines.map((line, index) => ({ lineNo: index + 1, sku: line.sku, name: line.name, quantity: line.orderedQty })),
@@ -593,8 +613,8 @@ function overviewOf(rows: OrderRow[]) {
 }
 
 /** The order pipeline and the management view from a single read of the Amazon Sales Orders. */
-export async function easyShipBoard(clientId: string) {
-  const rows = (await liveAmazonOrders(clientId)).map(orderRow);
+export async function easyShipBoard(clientId: string, channel = "Amazon") {
+  const rows = (await liveAmazonOrders(clientId, channel)).map(orderRow);
   return { orders: recentRows(rows), overview: overviewOf(rows) };
 }
 
