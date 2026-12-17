@@ -6,8 +6,12 @@ vi.mock("@aws-sdk/client-dynamodb", () => ({ DynamoDBClient: class {} }));
 vi.mock("@aws-sdk/lib-dynamodb", async () => import("./helpers/fake-dynamo.js"));
 vi.mock("../../middleware/auth.js", () => ({
   authMiddleware: (req: any, _res: any, next: any) => {
-    const role = req.headers["x-test-role"] === "client" ? "client" : "factor_admin";
-    req.user = { userId: "admin-1", email: "admin@example.test", roles: [role] };
+    const role = req.headers["x-test-role"] === "client"
+      ? ["client"]
+      : req.headers["x-test-role"] === "super_admin"
+        ? ["super_admin"]
+        : ["factor_admin"];
+    req.user = { userId: "admin-1", email: "admin@example.test", roles: role };
     next();
   },
 }));
@@ -15,6 +19,7 @@ vi.mock("../../middleware/auth.js", () => ({
 const fake = await import("./helpers/fake-dynamo.js");
 const { default: omsRoutes } = await import("../../routes/oms-migration.js");
 const { hashOmsToken } = await import("../oms-migration-token.service.js");
+const StockLocation = await import("../../models/stock-location.js");
 
 let base = "";
 let server: ReturnType<ReturnType<typeof express>["listen"]> | null = null;
@@ -47,7 +52,7 @@ async function createToken(environment: "sandbox" | "production" = "sandbox") {
     scopes: ["migration:read"],
     expiresInDays: 30,
     confirmProduction: environment === "production",
-  });
+  }, environment === "production" ? { "x-test-role": "super_admin" } : {});
   return { response, body: await response.json() };
 }
 
@@ -113,6 +118,13 @@ describe("OMS migration token management", () => {
     });
     expect(noConfirmation.status).toBe(400);
     expect(fake.allItems("OmsMigrationToken")).toHaveLength(0);
+
+    const factorAdminProduction = await send("POST", "/migration-tokens", {
+      partnerAccountId: "59690",
+      environment: "production",
+      confirmProduction: true,
+    });
+    expect(factorAdminProduction.status).toBe(403);
   });
 
   it("rejects missing, invalid, wrong-account, and insufficient-scope requests", async () => {
@@ -161,6 +173,101 @@ describe("OMS migration token management", () => {
     const actions = fake.allItems("AuditLog").map((item) => item.action);
     expect(actions).toContain("oms_migration.token_created");
     expect(actions).toContain("oms_migration.token_revoked");
+  });
+
+  it("creates unique Myntra warehouse mappings from active WhizUnik warehouses and gates readiness", async () => {
+    const { body: token } = await createToken();
+    const delhi = await StockLocation.create({
+      clientId: "whizunik-account",
+      name: "Delhi Fulfillment",
+      locationType: "central_warehouse",
+      status: "active",
+    });
+    const mumbai = await StockLocation.create({
+      clientId: "whizunik-account",
+      name: "Mumbai Fulfillment",
+      locationType: "other_warehouse",
+      status: "active",
+    });
+
+    const statusPath = "/migration/sandbox/59690/status";
+    const statusHeaders = { access_token: token.token };
+    const beforeMappings = await send("GET", statusPath, undefined, statusHeaders);
+    expect((await beforeMappings.json()).migrationReady).toBe(false);
+
+    const first = await send("POST", "/migration/59690/warehouse-mappings", {
+      myntraWarehouseId: "72912",
+      myntraWarehouseName: "Delhi PPMP",
+      whizunikWarehouseId: delhi.id,
+      whizunikWarehouseCode: "WH-DEL-PPMP-01",
+    });
+    expect(first.status).toBe(201);
+    expect((await first.json()).whizunikWarehouseCode).toBe("WH-DEL-PPMP-01");
+
+    const duplicateMyntraWarehouse = await send("POST", "/migration/59690/warehouse-mappings", {
+      myntraWarehouseId: "72912",
+      whizunikWarehouseId: mumbai.id,
+      whizunikWarehouseCode: "WH-DEL-PPMP-02",
+    });
+    expect(duplicateMyntraWarehouse.status).toBe(409);
+
+    const duplicateCode = await send("POST", "/migration/59690/warehouse-mappings", {
+      myntraWarehouseId: "105057",
+      whizunikWarehouseId: mumbai.id,
+      whizunikWarehouseCode: "wh-del-ppmp-01",
+    });
+    expect(duplicateCode.status).toBe(409);
+
+    const second = await send("POST", "/migration/59690/warehouse-mappings", {
+      myntraWarehouseId: "105057",
+      whizunikWarehouseId: mumbai.id,
+      whizunikWarehouseCode: "WH-DEL-PPMP-02",
+    });
+    expect(second.status).toBe(201);
+
+    const list = await send("GET", "/migration/59690/warehouse-mappings");
+    const listBody = await list.json();
+    expect(listBody.warehouses).toHaveLength(2);
+    expect(listBody.requiredWarehouseIds).toEqual(["72912", "105057"]);
+
+    const ready = await send("GET", statusPath, undefined, statusHeaders);
+    expect(ready.status).toBe(200);
+    expect((await ready.json()).migrationReady).toBe(true);
+    expect(fake.allItems("AuditLog").map((item) => item.action)).toContain(
+      "oms_migration.warehouse_mapping_created",
+    );
+  });
+
+  it("does not allow inactive locations or Myntra IDs to be used as WhizUnik warehouse codes", async () => {
+    const { body: token } = await createToken();
+    const inactive = await StockLocation.create({
+      clientId: "whizunik-account",
+      name: "Closed Warehouse",
+      status: "inactive",
+    });
+    const active = await StockLocation.create({
+      clientId: "whizunik-account",
+      name: "Active Warehouse",
+      status: "active",
+    });
+    const inactiveResult = await send("POST", "/migration/59690/warehouse-mappings", {
+      myntraWarehouseId: "72912",
+      whizunikWarehouseId: inactive.id,
+      whizunikWarehouseCode: "WH-CLOSED-01",
+    });
+    expect(inactiveResult.status).toBe(400);
+
+    const reusedMyntraId = await send("POST", "/migration/59690/warehouse-mappings", {
+      myntraWarehouseId: "72912",
+      whizunikWarehouseId: active.id,
+      whizunikWarehouseCode: "72912",
+    });
+    expect(reusedMyntraId.status).toBe(400);
+
+    const status = await send("GET", "/migration/sandbox/59690/status", undefined, {
+      access_token: token.token,
+    });
+    expect((await status.json()).migrationReady).toBe(false);
   });
 
   it("atomically rotates tokens and immediately rejects revoked or expired tokens", async () => {

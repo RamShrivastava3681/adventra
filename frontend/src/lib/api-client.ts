@@ -1305,6 +1305,23 @@ const api = {
       api
         .post<any>(`/oms/migration-tokens/${encodeURIComponent(input.tokenId)}/rotate`, input.body)
         .then(camelizeResponse),
+    listMappings: (partnerAccountId: string) =>
+      api
+        .get<any>(`/oms/migration/${encodeURIComponent(partnerAccountId)}/warehouse-mappings`)
+        .then(camelizeResponse),
+    createMapping: (input: {
+      partnerAccountId: string;
+      myntraWarehouseId: string;
+      myntraWarehouseName?: string;
+      whizunikWarehouseId: string;
+      whizunikWarehouseCode: string;
+    }) =>
+      api
+        .post<any>(
+          `/oms/migration/${encodeURIComponent(input.partnerAccountId)}/warehouse-mappings`,
+          input,
+        )
+        .then(camelizeResponse),
   },
 
   // Unified workflow queue (PDF-3) — tasks, per-doc timelines, settings

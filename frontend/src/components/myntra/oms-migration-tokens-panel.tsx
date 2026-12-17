@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, KeyRound, RotateCw, ShieldAlert, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { Button, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Input } from "@/components/ui";
+import { useAuth } from "@/lib/auth-context";
 import api from "@/lib/api-client";
 
 type Environment = "sandbox" | "production";
@@ -30,10 +31,29 @@ interface IssuedToken {
   warning: string;
 }
 
+interface StockLocationOption {
+  id: string;
+  name: string;
+  status: "active" | "inactive";
+  locationType: string;
+}
+
+interface WarehouseMapping {
+  mappingId: string;
+  partnerAccountId: string;
+  myntraWarehouseId: string;
+  myntraWarehouseName: string | null;
+  whizunikWarehouseId: string;
+  whizunikWarehouseCode: string;
+  active: boolean;
+}
+
 const initialScopes: Scope[] = ["migration:read"];
+const defaultMyntraWarehouseIds = ["72912", "105057"];
 const dateLabel = (value: string | null) => (value ? new Date(value).toLocaleString() : "Never");
 
 export function OmsMigrationTokensPanel() {
+  const { isSuperAdmin } = useAuth();
   const queryClient = useQueryClient();
   const [partnerAccountId, setPartnerAccountId] = useState("59690");
   const [environment, setEnvironment] = useState<Environment>("sandbox");
@@ -41,10 +61,22 @@ export function OmsMigrationTokensPanel() {
   const [scopes, setScopes] = useState<Scope[]>(initialScopes);
   const [confirmProduction, setConfirmProduction] = useState(false);
   const [issued, setIssued] = useState<IssuedToken | null>(null);
+  const [mappingDrafts, setMappingDrafts] = useState<
+    Record<string, { warehouseId: string; warehouseCode: string; warehouseName: string }>
+  >({});
 
   const tokensQuery = useQuery({
     queryKey: ["oms", "migration-tokens"],
     queryFn: api.omsMigration.listTokens,
+  });
+  const stockLocationsQuery = useQuery({
+    queryKey: ["stock-locations"],
+    queryFn: api.stockLocations.list,
+  });
+  const mappingsQuery = useQuery({
+    queryKey: ["oms", "warehouse-mappings", partnerAccountId],
+    queryFn: () => api.omsMigration.listMappings(partnerAccountId),
+    enabled: /^[a-zA-Z0-9_-]{1,80}$/.test(partnerAccountId),
   });
 
   const refreshTokens = () => queryClient.invalidateQueries({ queryKey: ["oms", "migration-tokens"] });
@@ -75,9 +107,21 @@ export function OmsMigrationTokensPanel() {
     },
     onError: (error: Error) => toast.error(error.message || "Could not rotate token"),
   });
+  const createMappingMutation = useMutation({
+    mutationFn: api.omsMigration.createMapping,
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["oms", "warehouse-mappings", partnerAccountId] });
+      toast.success("Warehouse code created and mapped");
+    },
+    onError: (error: Error) => toast.error(error.message || "Could not create warehouse mapping"),
+  });
 
   const submitCreate = (event: FormEvent) => {
     event.preventDefault();
+    if (environment === "production" && !isSuperAdmin) {
+      toast.error("A super admin must create production tokens");
+      return;
+    }
     if (environment === "production" && !confirmProduction) {
       toast.error("Confirm production token creation first");
       return;
@@ -97,6 +141,37 @@ export function OmsMigrationTokensPanel() {
     );
   };
 
+  const updateMappingDraft = (
+    myntraWarehouseId: string,
+    key: "warehouseId" | "warehouseCode" | "warehouseName",
+    value: string,
+  ) => {
+    setMappingDrafts((current) => ({
+      ...current,
+      [myntraWarehouseId]: {
+        warehouseId: current[myntraWarehouseId]?.warehouseId ?? "",
+        warehouseCode: current[myntraWarehouseId]?.warehouseCode ?? "",
+        warehouseName: current[myntraWarehouseId]?.warehouseName ?? "",
+        [key]: value,
+      },
+    }));
+  };
+
+  const createMapping = (myntraWarehouseId: string) => {
+    const draft = mappingDrafts[myntraWarehouseId];
+    if (!draft?.warehouseId || !draft.warehouseCode.trim()) {
+      toast.error("Choose a WhizUnik warehouse and enter its Myntra warehouse code");
+      return;
+    }
+    createMappingMutation.mutate({
+      partnerAccountId,
+      myntraWarehouseId,
+      myntraWarehouseName: draft.warehouseName.trim() || undefined,
+      whizunikWarehouseId: draft.warehouseId,
+      whizunikWarehouseCode: draft.warehouseCode.trim(),
+    });
+  };
+
   const rotate = (token: OmsTokenRow) => {
     const confirmed = window.confirm(
       `Rotate this ${token.environment} token? The current token will be revoked immediately.`,
@@ -104,7 +179,7 @@ export function OmsMigrationTokensPanel() {
     if (!confirmed) return;
     const productionConfirmed =
       token.environment !== "production" ||
-      window.confirm("Confirm Myntra has approved production token rotation.");
+      (isSuperAdmin && window.confirm("Confirm Myntra has approved production token rotation."));
     if (!productionConfirmed) return;
     rotateMutation.mutate({
       tokenId: token.id,
@@ -134,6 +209,24 @@ export function OmsMigrationTokensPanel() {
       toast.error("Could not copy token; select and copy it manually");
     }
   };
+
+  const mappings: WarehouseMapping[] = mappingsQuery.data?.warehouses ?? [];
+  const requiredWarehouseIds: string[] =
+    mappingsQuery.data?.requiredWarehouseIds ?? defaultMyntraWarehouseIds;
+  const activeLocations: StockLocationOption[] = (stockLocationsQuery.data ?? []).filter(
+    (location: StockLocationOption) => location.status === "active",
+  );
+  const missingMappings = requiredWarehouseIds.filter(
+    (warehouseId) => !mappings.some((mapping) => mapping.myntraWarehouseId === warehouseId && mapping.active),
+  );
+  const allMappedLocationsActive = mappings
+    .filter((mapping) => mapping.active)
+    .every((mapping) => activeLocations.some((location) => location.id === mapping.whizunikWarehouseId));
+  const migrationReady =
+    mappingsQuery.isSuccess &&
+    stockLocationsQuery.isSuccess &&
+    missingMappings.length === 0 &&
+    allMappedLocationsActive;
 
   return (
     <div className="space-y-6">
@@ -204,15 +297,21 @@ export function OmsMigrationTokensPanel() {
           </fieldset>
 
           {environment === "production" && (
-            <label className="md:col-span-2 xl:col-span-4 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
-              <input
-                type="checkbox"
-                checked={confirmProduction}
-                onChange={(event) => setConfirmProduction(event.target.checked)}
-                className="mt-1 accent-amber-700"
-              />
-              <span>I confirm Myntra has approved production activation for seller ID {partnerAccountId}.</span>
-            </label>
+            isSuperAdmin ? (
+              <label className="md:col-span-2 xl:col-span-4 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+                <input
+                  type="checkbox"
+                  checked={confirmProduction}
+                  onChange={(event) => setConfirmProduction(event.target.checked)}
+                  className="mt-1 accent-amber-700"
+                />
+                <span>I confirm Myntra has approved production activation for seller ID {partnerAccountId}.</span>
+              </label>
+            ) : (
+              <p className="md:col-span-2 xl:col-span-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+                Production tokens can only be created by a super admin.
+              </p>
+            )
           )}
 
           <div className="md:col-span-2 xl:col-span-4 flex flex-wrap items-center justify-between gap-3">
@@ -225,13 +324,186 @@ export function OmsMigrationTokensPanel() {
                 createMutation.isPending ||
                 !partnerAccountId.trim() ||
                 scopes.length === 0 ||
-                (environment === "production" && !confirmProduction)
+                (environment === "production" && (!confirmProduction || !isSuperAdmin))
               }
             >
               {createMutation.isPending ? "Creating…" : `Create ${environment} token`}
             </Button>
           </div>
         </form>
+      </section>
+
+      <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="font-semibold text-slate-900 dark:text-slate-100">Myntra warehouse codes</h2>
+            <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+              Assign a stable WhizUnik code to each Myntra warehouse. Copy that code into the matching
+              “New Warehouse Code” field in Myntra.
+            </p>
+          </div>
+          <span
+            className={`rounded-full px-3 py-1 text-xs font-semibold ${
+              migrationReady
+                ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200"
+                : "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200"
+            }`}
+          >
+            {migrationReady ? "Warehouse mappings ready" : "Mappings incomplete"}
+          </span>
+        </div>
+
+        {stockLocationsQuery.isError || mappingsQuery.isError ? (
+          <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
+            Could not load warehouse or mapping records. Refresh the dashboard and try again.
+          </p>
+        ) : stockLocationsQuery.isLoading || mappingsQuery.isLoading ? (
+          <p className="text-sm text-slate-500">Loading warehouses…</p>
+        ) : (
+          <div className="grid gap-4 xl:grid-cols-2">
+            {requiredWarehouseIds.map((myntraWarehouseId) => {
+              const mapping = mappings.find(
+                (item) => item.myntraWarehouseId === myntraWarehouseId && item.active,
+              );
+              const location = mapping
+                ? activeLocations.find((item) => item.id === mapping.whizunikWarehouseId)
+                : null;
+              const draft = mappingDrafts[myntraWarehouseId] ?? {
+                warehouseId: "",
+                warehouseCode: "",
+                warehouseName: "",
+              };
+
+              return (
+                <article
+                  key={myntraWarehouseId}
+                  className="rounded-lg border border-slate-200 p-4 dark:border-slate-700"
+                >
+                  <div className="mb-4">
+                    <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
+                      Myntra warehouse ID
+                    </p>
+                    <p className="mt-1 font-mono text-lg font-semibold text-slate-900 dark:text-slate-100">
+                      {myntraWarehouseId}
+                    </p>
+                    {mapping?.myntraWarehouseName && (
+                      <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
+                        {mapping.myntraWarehouseName}
+                      </p>
+                    )}
+                  </div>
+
+                  {mapping ? (
+                    <div className="space-y-3">
+                      <div>
+                        <p className="text-xs text-slate-500">WhizUnik warehouse</p>
+                        <p className="mt-1 text-sm font-medium text-slate-900 dark:text-slate-100">
+                          {location?.name ?? mapping.whizunikWarehouseId}
+                          {!location && (
+                            <span className="ml-2 text-amber-700 dark:text-amber-300">
+                              (not active — update its warehouse status)
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-slate-50 p-3 dark:bg-slate-800">
+                        <div>
+                          <p className="text-xs text-slate-500">New Warehouse Code for Myntra</p>
+                          <p className="mt-1 font-mono font-semibold text-slate-900 dark:text-slate-100">
+                            {mapping.whizunikWarehouseCode}
+                          </p>
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(mapping.whizunikWarehouseCode);
+                              toast.success("Warehouse code copied");
+                            } catch (error) {
+                              console.error("[oms-migration] warehouse code copy failed:", error);
+                              toast.error("Could not copy code; select and copy it manually");
+                            }
+                          }}
+                        >
+                          <Copy className="mr-1.5 h-3.5 w-3.5" /> Copy code
+                        </Button>
+                      </div>
+                      <p className="text-xs text-slate-500">
+                        Enter this code in Myntra’s “New Warehouse Code” field for warehouse {myntraWarehouseId}.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+                        WhizUnik warehouse
+                        <select
+                          className="mt-1 h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
+                          value={draft.warehouseId}
+                          onChange={(event) =>
+                            updateMappingDraft(myntraWarehouseId, "warehouseId", event.target.value)
+                          }
+                        >
+                          <option value="">Select an active warehouse</option>
+                          {activeLocations.map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.name} · {item.locationType.replaceAll("_", " ")}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+                        WhizUnik warehouse code
+                        <Input
+                          className="mt-1 font-mono"
+                          value={draft.warehouseCode}
+                          onChange={(event) =>
+                            updateMappingDraft(myntraWarehouseId, "warehouseCode", event.target.value)
+                          }
+                          placeholder="Enter your stable warehouse code"
+                          maxLength={64}
+                          autoComplete="off"
+                        />
+                      </label>
+                      <label className="block text-sm font-medium text-slate-700 dark:text-slate-300">
+                        Myntra warehouse name (optional)
+                        <Input
+                          className="mt-1"
+                          value={draft.warehouseName}
+                          onChange={(event) =>
+                            updateMappingDraft(myntraWarehouseId, "warehouseName", event.target.value)
+                          }
+                          maxLength={160}
+                        />
+                      </label>
+                      <p className="text-xs text-slate-500">
+                        Use a unique, stable code approved for Myntra. Do not use the Myntra numeric ID as the code.
+                      </p>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={
+                          createMappingMutation.isPending ||
+                          !draft.warehouseId ||
+                          !draft.warehouseCode.trim()
+                        }
+                        onClick={() => createMapping(myntraWarehouseId)}
+                      >
+                        {createMappingMutation.isPending ? "Saving…" : "Create warehouse mapping"}
+                      </Button>
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        )}
+        {activeLocations.length === 0 && !stockLocationsQuery.isLoading && (
+          <p className="text-sm text-amber-700 dark:text-amber-300">
+            No active WhizUnik warehouses are available. Add or activate one in Warehouse Management first.
+          </p>
+        )}
       </section>
 
       <section className="overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">

@@ -277,14 +277,18 @@ and rotation require explicit confirmation.
 | POST | `/oms/migration-tokens` | Create token; raw value is returned once |
 | POST | `/oms/migration-tokens/:tokenId/revoke` | Revoke a token immediately |
 | POST | `/oms/migration-tokens/:tokenId/rotate` | Atomically revoke and replace an active token |
-| GET | `/oms/migration/:environment/:partnerAccountId/status` | Validate token, environment, and partner account using the `access_token` header |
+| GET | `/oms/migration/:partnerAccountId/warehouse-mappings` | List the seller's Myntra warehouse-to-WhizUnik mappings |
+| POST | `/oms/migration/:partnerAccountId/warehouse-mappings` | Map a Myntra warehouse to an active WhizUnik warehouse and assign its stable code |
+| GET | `/oms/migration/:environment/:partnerAccountId/status` | Validate token, environment, account, and warehouse readiness using the `access_token` header |
 
 Use the standard `access_token` request header (the hyphenated
 `access-token` alias is also accepted). Tokens are stored as SHA-256 hashes in
-the existing DynamoDB single table. The status route is a connection check,
-not a substitute for Myntra's contract-specific migration data endpoints. The
-provided Nginx proxy enables underscore headers so `access_token` reaches
-Express unchanged.
+the existing DynamoDB single table. Warehouse mappings reference active
+WhizUnik stock locations, are unique by Myntra warehouse and seller-scoped
+warehouse code, and are audited. Readiness remains false until both configured
+Myntra PPMP warehouses are mapped to active WhizUnik locations. The provided
+Nginx proxy enables underscore headers so `access_token` reaches Express
+unchanged.
 
 ---
 

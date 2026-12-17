@@ -4,6 +4,8 @@ import { requireRole } from "../middleware/roles.js";
 import { logSecurityEvent } from "../middleware/security.js";
 import { publicTokenLimiter } from "../middleware/rate-limit.js";
 import * as AuditLog from "../models/audit-log.js";
+import * as StockLocation from "../models/stock-location.js";
+import * as WarehouseMapping from "../models/oms-warehouse-mapping.js";
 import * as TokenModel from "../models/oms-migration-token.js";
 import type {
   OmsMigrationToken,
@@ -104,6 +106,9 @@ router.post("/oms/migration-tokens", ...adminOnly, async (req, res) => {
   if (input.environment === "production" && !input.confirmProduction) {
     return res.status(400).json({ error: "Confirm production token creation explicitly" });
   }
+  if (input.environment === "production" && !req.user!.roles.includes("super_admin")) {
+    return res.status(403).json({ error: "Super admin approval is required for production tokens" });
+  }
 
   try {
     const issued = await createOmsToken({
@@ -172,6 +177,9 @@ router.post("/oms/migration-tokens/:tokenId/rotate", ...adminOnly, async (req, r
     if (previous.environment === "production" && !input.confirmProduction) {
       return res.status(400).json({ error: "Confirm production token rotation explicitly" });
     }
+    if (previous.environment === "production" && !req.user!.roles.includes("super_admin")) {
+      return res.status(403).json({ error: "Super admin approval is required to rotate production tokens" });
+    }
 
     const issued = await rotateOmsToken(
       previous,
@@ -195,6 +203,86 @@ router.post("/oms/migration-tokens/:tokenId/rotate", ...adminOnly, async (req, r
   } catch (error) {
     console.error("[oms-migration] token rotation failed:", error);
     return res.status(500).json({ error: "Unable to rotate OMS migration token" });
+  }
+});
+
+router.get("/oms/migration/:partnerAccountId/warehouse-mappings", ...adminOnly, async (req, res) => {
+  try {
+    const mappings = await WarehouseMapping.list(req.params.partnerAccountId);
+    return res.json({
+      marketplace: "MYNTRA",
+      businessModel: "PPMP",
+      apiVersion: "v4",
+      requiredWarehouseIds: WarehouseMapping.REQUIRED_MYNTRA_WAREHOUSE_IDS,
+      warehouses: mappings.map(WarehouseMapping.publicMapping),
+    });
+  } catch (error) {
+    console.error("[oms-migration] warehouse mapping list failed:", error);
+    return res.status(500).json({ error: "Unable to list Myntra warehouse mappings" });
+  }
+});
+
+router.post("/oms/migration/:partnerAccountId/warehouse-mappings", ...adminOnly, async (req, res) => {
+  const partnerAccountId = String(req.params.partnerAccountId ?? "").trim();
+  const myntraWarehouseId = String(req.body?.myntraWarehouseId ?? "").trim();
+  const whizunikWarehouseId = String(req.body?.whizunikWarehouseId ?? "").trim();
+  const whizunikWarehouseCode = String(req.body?.whizunikWarehouseCode ?? "").trim();
+  const myntraWarehouseName = String(req.body?.myntraWarehouseName ?? "").trim().slice(0, 160) || null;
+
+  if (!/^[a-zA-Z0-9_-]{1,80}$/.test(partnerAccountId)) {
+    return res.status(400).json({ error: "Invalid partner account ID" });
+  }
+  if (!WarehouseMapping.REQUIRED_MYNTRA_WAREHOUSE_IDS.includes(
+    myntraWarehouseId as (typeof WarehouseMapping.REQUIRED_MYNTRA_WAREHOUSE_IDS)[number],
+  )) {
+    return res.status(400).json({ error: "Unknown Myntra warehouse ID for this migration" });
+  }
+  if (!whizunikWarehouseId) return res.status(400).json({ error: "Select a WhizUnik warehouse" });
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(whizunikWarehouseCode)) {
+    return res.status(400).json({ error: "Warehouse code must be 1–64 letters, digits, hyphens, or underscores" });
+  }
+  if (whizunikWarehouseCode === myntraWarehouseId) {
+    return res.status(400).json({ error: "Use a WhizUnik warehouse code, not the Myntra numeric warehouse ID" });
+  }
+
+  try {
+    const warehouse = await StockLocation.get(whizunikWarehouseId);
+    if (!warehouse || warehouse.status !== "active") {
+      return res.status(400).json({ error: "The selected WhizUnik warehouse does not exist or is inactive" });
+    }
+
+    const mapping = await WarehouseMapping.create({
+      partnerAccountId,
+      myntraWarehouseId,
+      myntraWarehouseName,
+      whizunikWarehouseId: warehouse.id,
+      whizunikWarehouseCode,
+      createdBy: req.user!.userId,
+    });
+    if (!mapping) {
+      return res.status(409).json({
+        error: "This Myntra warehouse is already mapped or the WhizUnik warehouse code is already in use",
+      });
+    }
+
+    await AuditLog.writeAuditLog({
+      actorId: req.user!.userId,
+      actorEmail: req.user!.email,
+      action: "oms_migration.warehouse_mapping_created",
+      target: mapping.mappingId,
+      detail: {
+        partnerAccountId,
+        myntraWarehouseId,
+        whizunikWarehouseId: warehouse.id,
+        whizunikWarehouseCode,
+      },
+      ip: req.ip,
+      userAgent: req.headers["user-agent"],
+    });
+    return res.status(201).json(WarehouseMapping.publicMapping(mapping));
+  } catch (error) {
+    console.error("[oms-migration] warehouse mapping creation failed:", error);
+    return res.status(500).json({ error: "Unable to create Myntra warehouse mapping" });
   }
 });
 
@@ -240,14 +328,37 @@ async function requireMigrationToken(
   }
 }
 
-const migrationStatus = (req: Request & { omsMigrationToken?: OmsMigrationToken }, res: Response) => {
+const migrationStatus = async (req: Request & { omsMigrationToken?: OmsMigrationToken }, res: Response) => {
   const token = req.omsMigrationToken!;
-  return res.json({
-    status: "ready",
-    partnerAccountId: token.partnerAccountId,
-    environment: token.environment,
-    scopes: token.scopes,
-  });
+  try {
+    const mappings = await WarehouseMapping.list(token.partnerAccountId);
+    const mappedIds = new Set(mappings.map((mapping) => mapping.myntraWarehouseId));
+    const activeMappings = await Promise.all(
+      mappings.map(async (mapping) => {
+        const warehouse = await StockLocation.get(mapping.whizunikWarehouseId);
+        return warehouse?.status === "active";
+      }),
+    );
+    const allRequiredMapped = WarehouseMapping.REQUIRED_MYNTRA_WAREHOUSE_IDS.every((id) => mappedIds.has(id));
+    const allWarehousesActive = activeMappings.every(Boolean);
+    const migrationReady = allRequiredMapped && allWarehousesActive;
+
+    return res.json({
+      status: migrationReady ? "ready" : "not_ready",
+      partnerAccountId: token.partnerAccountId,
+      environment: token.environment,
+      scopes: token.scopes,
+      marketplace: "MYNTRA",
+      businessModel: "PPMP",
+      apiVersion: "v4",
+      requiredWarehouseIds: WarehouseMapping.REQUIRED_MYNTRA_WAREHOUSE_IDS,
+      warehouseCount: mappings.length,
+      migrationReady,
+    });
+  } catch (error) {
+    console.error("[oms-migration] readiness check failed:", error);
+    return res.status(500).json({ error: "Unable to check OMS migration readiness" });
+  }
 };
 
 router.get(
