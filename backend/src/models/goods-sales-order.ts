@@ -271,6 +271,15 @@ export interface GoodsSalesOrder {
     reversal: "not_required" | "pending" | "verified"; reversalBy: string | null; reversalAt: string | null; creditNoteId: string | null } | null;
   /** Buyer asked Amazon to cancel while the order is still open; dispatch is held until Ecommerce decides. */
   cancelRequest?: { reason: string | null; detectedAt: string } | null;
+  /** Flipkart shipment this Sales Order follows (one Sales Order per Flipkart shipment; Flipkart invoices and ships per shipment). */
+  flipkart?: { orderId: string; shipmentId: string; status: string; statusAt: string;
+    /** Flipkart order item ids, one per Sales Order line and in the same order. */
+    itemIds: string[];
+    trackingId: string | null; courier: string | null; dispatchByDate: string | null;
+    /** Label generated from WhizUnik (Flipkart pack call), and the result Flipkart gave. */
+    label?: { requestedAt: string; requestedBy: string; error: string | null } | null;
+    /** Ready to Dispatch marked from WhizUnik, and the result Flipkart gave. */
+    readyToDispatch?: { requestedAt: string; requestedBy: string; error: string | null } | null } | null;
   /** Labelled demo order (seeded for walkthroughs): every marketplace step is simulated. Never set by a sync. */
   demo?: boolean;
   /** An Amazon stock hold tracked in the location's primary-key reservation ledger. */
@@ -594,6 +603,7 @@ export function buildSalesOrder(
     channel: data.channel || null,
     externalOrderId: data.externalOrderId || null,
     ...(data.marketplaceCharges ? { marketplaceCharges: data.marketplaceCharges } : {}),
+    ...(data.flipkart ? { flipkart: data.flipkart } : {}),
     ...(data.demo === true ? { demo: true } : {}),
     reviewedBy: data.reviewedBy || null,
     reviewedAt: data.reviewedAt || null,

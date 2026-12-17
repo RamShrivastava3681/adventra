@@ -30,6 +30,14 @@ import { closeDocTasks, openDocTask, syncOrderTasks } from "./marketplace-action
 export const INVOICE_PARTY = "Amazon India";
 /** Amazon pays its settlements on Net 30 Days terms (Amazon Settlement and Bulk Payment Workflow §1). */
 export const PAYMENT_TERMS_DAYS = 30;
+/** Flipkart orders: Flipkart issues the GST invoice itself; WhizUnik imports it on "Flipkart India", Net 30 Days (same as Amazon). */
+export const FLIPKART_PARTY = "Flipkart India";
+export const FLIPKART_TERMS_DAYS = 30;
+
+/** The debtor a marketplace channel's invoices are raised on, and its credit days. */
+export function channelParty(channel: string | null | undefined): { name: string; days: number } {
+  return channel === "Flipkart" ? { name: FLIPKART_PARTY, days: FLIPKART_TERMS_DAYS } : { name: INVOICE_PARTY, days: PAYMENT_TERMS_DAYS };
+}
 export const INVOICE_SERIES = "IN";
 export const CREDIT_NOTE_SOURCE = "marketplace_easy_ship";
 
@@ -54,8 +62,14 @@ function plusDays(date: string, days: number): string {
   return new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 }
 
-/** The "Amazon India" party every marketplace invoice is raised on. Created once, also under concurrent requests. */
+/** The "Amazon India" party every Amazon invoice is raised on. Created once, also under concurrent requests. */
 export async function amazonParty(): Promise<Debtor.Debtor> {
+  return marketplaceParty("Amazon");
+}
+
+/** The marketplace's debtor ("Amazon India", "Flipkart India"). Created once, also under concurrent requests. */
+export async function marketplaceParty(channel: string): Promise<Debtor.Debtor> {
+  const { name: INVOICE_PARTY, days: PAYMENT_TERMS_DAYS } = channelParty(channel);
   const pk = "MARKETPLACE_PARTY";
   const pointer = await db.getItem(pk, INVOICE_PARTY, true);
   if (pointer?.debtorId) {
@@ -133,6 +147,9 @@ export async function generateMarketplaceInvoice(soId: string, actor: string, de
   };
   const already = await existing(so);
   if (already) return already;
+  if (so.channel !== "Amazon") {
+    throw new MarketplaceConflict(`${so.channel} issues the tax invoice for this order; WhizUnik imports it from ${so.channel} instead of numbering its own`);
+  }
   if (so.status === "cancelled" || !PACKED_WORKFLOW_STATES.includes(so.workflowStatus ?? "") ||
       !["held", "consumed"].includes(so.marketplaceHold ?? "")) {
     throw new MarketplaceConflict("The invoice is generated after the warehouse has verified, picked and packed the order");
@@ -200,6 +217,103 @@ export async function generateMarketplaceInvoice(soId: string, actor: string, de
   throw new MarketplaceConflict("Invoice numbering is busy. Retry in a moment.");
 }
 
+/** Flipkart's own GST invoice of one shipment, as GET /v3/shipments/{shipmentId}/invoices returns it. */
+export interface FlipkartInvoiceData {
+  invoiceNumber: string;
+  invoiceDate: string;
+  items: { orderItemId: string; invoiceAmount: number; taxRate: number | null }[];
+}
+
+/**
+ * Record Flipkart's invoice of a reserved Flipkart order (one invoice per Flipkart shipment, and one
+ * Sales Order per shipment). WhizUnik never numbers its own invoice for Flipkart: the number, date,
+ * amounts and GST rates are Flipkart's. The party is "Flipkart India" on Net 30 Days from the
+ * invoice date. Finance verifies it like any marketplace invoice; Bulk Payments close it.
+ * Repeating the call returns the invoice already recorded.
+ */
+export async function importFlipkartInvoice(soId: string, data: FlipkartInvoiceData, actor: string): Promise<MarketplaceInvoice> {
+  const number = String(data.invoiceNumber ?? "").trim();
+  if (!number || number.length > 60) throw new MarketplaceConflict("Flipkart returned an invoice without a valid number");
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const so = await readAmazonOrder(soId);
+    if (so.channel !== "Flipkart" || !so.flipkart) throw new MarketplaceConflict("Only Flipkart orders take a Flipkart invoice");
+    if (so.marketplaceInvoice) {
+      const current = (await readInvoice(so.marketplaceInvoice.id)) as MarketplaceInvoice | null;
+      if (current?.marketplace) return current;
+    }
+    if (so.status === "cancelled" || !["held", "consumed"].includes(so.marketplaceHold ?? "")) {
+      throw new MarketplaceConflict("A Flipkart invoice is recorded once the warehouse has reserved the order in WhizUnik");
+    }
+    // Flipkart invoices order items; the Sales Order has one line per item, in the same order.
+    const itemIds = so.flipkart.itemIds ?? [];
+    const problems: string[] = [];
+    const lines: Invoice.InvoiceLine[] = so.lines.map((line, index) => {
+      const item = data.items.find((row) => row.orderItemId === itemIds[index]);
+      const amount = round2(Number(item?.invoiceAmount));
+      if (!item || !(amount > 0)) problems.push(`no invoice amount for ${line.marketplaceSku ?? line.sku}`);
+      const gstRate = Number.isFinite(Number(item?.taxRate)) ? Number(item!.taxRate) : Number(line.gstRate);
+      if (!Number.isFinite(gstRate)) problems.push(`no GST rate for ${line.marketplaceSku ?? line.sku}`);
+      return { productId: line.productId, sku: line.sku, name: line.name, unit: line.unit, quantity: line.orderedQty,
+        unitPrice: line.orderedQty > 0 ? round2(amount / line.orderedQty) : amount, discountPct: null, gstRate,
+        hsnCode: line.hsnCode ?? null, rateInclTax: null, lineTotal: 0 };
+    });
+    if (data.items.length !== itemIds.length) problems.push(`Flipkart invoiced ${data.items.length} item(s), the order has ${itemIds.length}`);
+    if (problems.length) {
+      const message = `Flipkart invoice ${number} does not match the order: ${problems.join("; ")}`.slice(0, 500);
+      await recordInvoiceBlock(so, message);
+      throw new MarketplaceConflict(message);
+    }
+    const party = await marketplaceParty("Flipkart");
+    const stateCode = stateCodeFromName(so.state);
+    const supplyState = STATE_CODES[stateCode] ?? null;
+    const issueDate = /^\d{4}-\d{2}-\d{2}/.test(data.invoiceDate ?? "") ? data.invoiceDate.slice(0, 10) : db.todayDate();
+    const dueDate = plusDays(issueDate, FLIPKART_TERMS_DAYS);
+    const now = nextTimestamp(so.updatedAt);
+    const id = randomUUID();
+    const invoice = Invoice.buildInvoice({
+      clientId: so.clientId, debtorId: party.id, invoiceNumber: number, amount: 0,
+      issueDate, dueDate, invoiceDate: issueDate, status: "draft", source: "flipkart_marketplace",
+      poNumber: so.flipkart.orderId, poDate: so.orderDate, buyerOrderDate: so.orderDate,
+      goodsSalesOrderId: so.id, goodsSalesOrderNumber: so.soNumber,
+      billingAddress: party.billingAddress ?? null, deliveryAddress: so.deliveryAddress ?? null,
+      buyerGstin: party.gstin ?? null, buyerPan: party.panCardNo ?? null, buyerState: party.state ?? null, buyerStateCode: party.stateCode ?? null,
+      consigneeName: `Flipkart customer (order ${so.flipkart.orderId})`, consigneeAddress: so.deliveryAddress ?? null,
+      consigneeState: supplyState, consigneeStateCode: stateCode || null, placeOfSupply: supplyState, destination: so.city ?? null,
+      otherReferences: `Flipkart Order ID ${so.flipkart.orderId} · shipment ${so.flipkart.shipmentId}`,
+      dispatchDocNumber: so.marketplaceDispatch?.number ?? null,
+      paymentTerms: `Net ${FLIPKART_TERMS_DAYS} Days`, paymentTermsType: "credit",
+      notes: `Tax invoice issued by Flipkart (imported). Flipkart order ${so.flipkart.orderId} · Sales Order ${so.soNumber}`,
+      lines, freight: 0,
+      marketplace: { channel: "Flipkart", orderId: so.externalOrderId!, salesOrderId: so.id, soNumber: so.soNumber,
+        verification: "pending", generatedBy: `Flipkart (imported by ${actor})`, finalizedBy: null, finalizedAt: null, pdfKey: null, tally: "not_ready" },
+    } as any, id, now) as MarketplaceInvoice;
+    const order: GoodsSalesOrder = { ...so, updatedAt: now, marketplaceInvoiceError: null,
+      marketplaceInvoice: { id, number, status: "generated", generatedAt: now, pdfKey: null, dueDate,
+        payment: { status: "unpaid", received: 0, outstanding: invoice.amount, lastPaymentId: null, paidAt: null, updatedAt: now } } };
+    const committed = await db.transactReplacements([
+      // A Flipkart invoice number is recorded once, on one order.
+      { item: { pk: numberPk(so.clientId), sk: `Flipkart#${number}`, entityType: "MarketplaceInvoiceNumber", clientId: so.clientId,
+        invoiceId: id, salesOrderId: so.id, orderId: so.externalOrderId, issuedAt: now }, expected: null },
+      { item: { pk: orderPk(so.clientId), sk: `Flipkart#${so.externalOrderId}`, entityType: "MarketplaceOrderInvoice", clientId: so.clientId,
+        invoiceId: id, invoiceNumber: number, salesOrderId: so.id, issuedAt: now }, expected: null },
+      { item: invoice, expected: null },
+      { item: order, expected: { updatedAt: so.updatedAt } },
+      orderTimeline(so, now, `Flipkart invoice ${number} (${issueDate}) recorded on ${FLIPKART_PARTY} for Flipkart order ${so.flipkart.orderId} ` +
+        `(₹${invoice.grandTotal.toFixed(2)}, GST ₹${invoice.gstTotal.toFixed(2)}, Net ${FLIPKART_TERMS_DAYS} Days, due ${dueDate}). Sent to Finance for verification.`, { actor }),
+    ]);
+    if (!committed) {
+      const taken = await db.getItem(numberPk(so.clientId), `Flipkart#${number}`, true);
+      if (taken && taken.salesOrderId !== so.id) {
+        throw new MarketplaceConflict(`Flipkart invoice ${number} is already recorded on another order (${taken.orderId})`);
+      }
+      continue;
+    }
+    await syncOrderTasks(order, actor);
+    return invoice;
+  }
+  throw new MarketplaceConflict("The order changed while recording the Flipkart invoice. Retry.");
+}
+
 /** Render the PDF and keep it in private S3. A failure leaves the invoice valid; the PDF is produced on the next request. */
 async function storeInvoicePdf(invoice: MarketplaceInvoice, deps: InvoiceDeps): Promise<MarketplaceInvoice | null> {
   if (invoice.marketplace.pdfKey || !deps.renderPdf || !deps.store) return null;
@@ -228,6 +342,9 @@ async function storeInvoicePdf(invoice: MarketplaceInvoice, deps: InvoiceDeps): 
 export async function invoicePdfKey(invoiceId: string, deps: InvoiceDeps): Promise<{ key: string; number: string }> {
   const invoice = (await readInvoice(invoiceId)) as MarketplaceInvoice | null;
   if (!invoice?.marketplace) throw new MarketplaceConflict("This is not a marketplace invoice");
+  if (invoice.marketplace.channel === "Flipkart") {
+    throw new MarketplaceConflict(`Invoice ${invoice.invoiceNumber} was issued by Flipkart: download its PDF from Flipkart Seller Hub`);
+  }
   const stored = invoice.marketplace.pdfKey ? invoice : await storeInvoicePdf(invoice, deps);
   if (!stored?.marketplace.pdfKey) throw new MarketplaceConflict("The invoice PDF could not be produced. Retry shortly.");
   return { key: stored.marketplace.pdfKey, number: invoice.invoiceNumber };
@@ -330,12 +447,12 @@ export async function createMarketplaceCreditNote(request: CreditRequest): Promi
     const id = randomUUID();
     const note = CreditDebitNote.buildNote({
       clientId: so.clientId, kind: "credit", noteNumber: `CN-${invoice.invoiceNumber}-${sequence}`, amount,
-      reason: request.reason.slice(0, 300), status: "pending", invoiceId: invoice.id, counterparty: INVOICE_PARTY,
+      reason: request.reason.slice(0, 300), status: "pending", invoiceId: invoice.id, counterparty: channelParty(so.channel).name,
       lineItems, subtotal: round2(taxable + freight), taxRate: rates.size === 1 ? [...rates][0] : 0, taxAmount: round2(tax),
-      notes: `Against invoice ${invoice.invoiceNumber} · Sales Order ${so.soNumber} · Amazon order ${so.externalOrderId}` +
+      notes: `Against invoice ${invoice.invoiceNumber} · Sales Order ${so.soNumber} · ${so.channel} order ${so.externalOrderId}` +
         (freight ? ` · includes shipping ₹${freight.toFixed(2)}` : ""),
       source: CREDIT_NOTE_SOURCE,
-      marketplaceLinks: { channel: "Amazon", kind: request.kind, sourceKey: request.sourceKey, amazonOrderId: so.externalOrderId,
+      marketplaceLinks: { channel: so.channel ?? "Amazon", kind: request.kind, sourceKey: request.sourceKey, amazonOrderId: so.externalOrderId,
         salesOrderId: so.id, salesOrderNumber: so.soNumber, invoiceId: invoice.id, invoiceRecordId: invoice.id,
         invoiceNumber: invoice.invoiceNumber, returnId: request.returnId ?? null, returnNumber: request.returnNumber ?? null },
     }, id, now);
@@ -385,7 +502,7 @@ export async function reverseInvoiceForCancellation(soId: string, actor: string)
     if (!pointer || pointer.status === "cancelled") return { action: "none" };
     const invoice = (await readInvoice(pointer.id)) as MarketplaceInvoice | null;
     if (!invoice?.marketplace) return { action: "none" };
-    const reason = `Order cancelled on Amazon: ${so.cancellation?.reason ?? "no reason supplied"}`;
+    const reason = `Order cancelled on ${so.channel}: ${so.cancellation?.reason ?? "no reason supplied"}`;
     if (invoice.marketplace.verification === "finalized") {
       const result = await createMarketplaceCreditNote({ salesOrderId: so.id, sourceKey: `cancel:${so.id}`, kind: "cancellation", reason,
         lines: invoice.lines.map((line, index) => ({ lineNo: index + 1, quantity: line.quantity })), includeFreight: true, actor });
@@ -433,11 +550,12 @@ export async function applyInvoicePayment(invoiceId: string, payment: { paymentI
     if (so.marketplaceInvoice?.id !== invoice.id) return null;
     const before = so.marketplaceInvoice.payment;
     const closeNow = state.status === "paid" && so.workflowStatus === "delivered";
+    const party = channelParty(so.channel).name;
     const reopen = state.status !== "paid" && before?.closedOrder === true && so.workflowStatus === "closed";
     const text = payment.reversed
       ? `Payment ${payment.paymentId} on invoice ${invoice.invoiceNumber} was reversed. Outstanding ₹${state.outstanding.toFixed(2)}.` +
-        (reopen ? " The order is open again until Amazon's payment is recorded." : "")
-      : `Amazon India payment recorded on ${payment.date} (bulk payment ${payment.paymentId}): invoice ${invoice.invoiceNumber} is ` +
+        (reopen ? ` The order is open again until ${so.channel}'s payment is recorded.` : "")
+      : `${party} payment recorded on ${payment.date} (bulk payment ${payment.paymentId}): invoice ${invoice.invoiceNumber} is ` +
         `${state.status === "paid" ? "PAID" : `PARTIALLY PAID, ₹${state.outstanding.toFixed(2)} outstanding`}.` + (closeNow ? " Order closed." : "");
     return {
       patch: {
@@ -446,7 +564,7 @@ export async function applyInvoicePayment(invoiceId: string, payment: { paymentI
           closedOrder: closeNow || (before?.closedOrder === true && !reopen) } },
         ...(closeNow ? { workflowStatus: "closed", currentOwnerRole: null, nextRequiredAction: null } : {}),
         ...(reopen ? { workflowStatus: "delivered", currentOwnerRole: "treasury",
-          nextRequiredAction: "Record Amazon's payment in Bulk Payments (Amazon India)" } : {}),
+          nextRequiredAction: `Record ${so.channel}'s payment in Bulk Payments (${party})` } : {}),
       },
       writes: [orderTimeline(so, now, text, closeNow || reopen
         ? { prevStatus: so.workflowStatus, newStatus: closeNow ? "closed" : "delivered", actor } : { actor })],
@@ -461,7 +579,7 @@ export async function listMarketplaceInvoices(clientId: string) {
   const invoices = (await Invoice.list(clientId)).filter((inv) => inv.marketplace) as MarketplaceInvoice[];
   return invoices.map((inv) => ({
     id: inv.id, invoiceNumber: inv.invoiceNumber, issueDate: inv.issueDate, status: inv.status,
-    party: INVOICE_PARTY, amazonOrderId: inv.marketplace.orderId, salesOrderId: inv.marketplace.salesOrderId,
+    party: channelParty(inv.marketplace.channel).name, channel: inv.marketplace.channel, amazonOrderId: inv.marketplace.orderId, salesOrderId: inv.marketplace.salesOrderId,
     soNumber: inv.marketplace.soNumber, taxableValue: inv.subtotalGoods, gstTotal: inv.gstTotal, freight: inv.freight,
     grandTotal: inv.grandTotal, debtorId: inv.debtorId, dueDate: inv.dueDate, paymentTerms: inv.paymentTerms,
     ...(() => { const state = invoicePaymentState(inv); return { paymentStatus: state.status, amountReceived: state.received, outstanding: state.outstanding }; })(),

@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useMemo, useState } from "react";
 import api, { type MarketplacePackingAction, type MarketplacePickList } from "@/lib/api-client";
-import { EASY_SHIP_STAGE_LABEL } from "@/components/amazon-easy-ship";
+import { stageLabel } from "@/components/amazon-easy-ship";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useAuth } from "@/lib/auth-context";
 import {
@@ -462,7 +462,7 @@ export function WarehousePage() {
     () => signoffOrders.filter((o) => matchesOrderSource(o, pendingSource)),
     [signoffOrders, pendingSource],
   );
-  const pickOrders = signoffOrders.filter((o) => (o.channel === "Amazon" || (o.demo === true && !!o.channel)) &&
+  const pickOrders = signoffOrders.filter((o) => (LIVE_FLOW_CHANNELS.includes(o.channel ?? "") || (o.demo === true && !!o.channel)) &&
     ["stock_reserved", "packed", "dispatch_requested", "dispatch_failed", "dispatched", "delivered", "closed", "return_review_required",
       ...EASY_SHIP_WAREHOUSE_STAGES].includes(o.workflow_status ?? ""));
 
@@ -978,8 +978,8 @@ export function WarehousePage() {
                           <div className="text-xs text-muted-foreground">
                             {missingSkus.length ? <>
                               SKU mapping required: {missingSkus.join(", ")}
-                              {o.channel === "Amazon" && <a className="ml-1 underline" href="/app/amazon-sku-mappings">Map SKUs</a>}
-                            </> : o.channel !== "Amazon" && !o.demo ? "Marketplace reservation not enabled" :
+                              {LIVE_FLOW_CHANNELS.includes(o.channel) && <a className="ml-1 underline" href="/app/amazon-sku-mappings">Map SKUs</a>}
+                            </> : !LIVE_FLOW_CHANNELS.includes(o.channel) && !o.demo ? "Marketplace reservation not enabled" :
                               !o.demo && /\b(FBA|MCF)\b/i.test(o.reference_no ?? "") ? "Fulfilled by Amazon — no local reservation" : <>
                                 {o.workflow_status === "awaiting_stock" && <p>Awaiting stock: {o.warehouse_notes}</p>}
                                 {canWrite && <div className="flex flex-wrap items-center justify-end gap-2">
@@ -997,7 +997,7 @@ export function WarehousePage() {
                               </>}
                           </div>
                         )}
-                        {(o.channel === "Amazon" || (o.demo && o.channel)) && ["stock_reserved", "pick_pack_exception", "packed"].includes(o.workflow_status ?? "") && (
+                        {(LIVE_FLOW_CHANNELS.includes(o.channel ?? "") || (o.demo && o.channel)) && ["stock_reserved", "pick_pack_exception", "packed"].includes(o.workflow_status ?? "") && (
                           <button className="text-xs underline" onClick={() => setPickOrderId(o.id)}>
                             {o.workflow_status === "packed" ? "Packed · View pick list" : o.workflow_status === "pick_pack_exception" ? "Resolve pick & pack discrepancy" : "Open pick list"}
                           </button>
@@ -1055,16 +1055,16 @@ export function WarehousePage() {
                     <div className="text-xs text-muted-foreground">{order.channel}</div></td>
                   <td className="px-5 py-3">{order.lines.reduce((sum, line) => sum + line.ordered_qty, 0)}</td>
                   <td className="px-5 py-3">{EASY_SHIP_WAREHOUSE_STAGES.includes(order.workflow_status ?? "") ?
-                      `${EASY_SHIP_STAGE_LABEL[order.workflow_status ?? ""]}${order.easy_ship?.tracking_id ? ` · ${order.easy_ship.tracking_id}` : ""}` :
+                      `${stageLabel(order.workflow_status, order.channel)}${order.easy_ship?.tracking_id ? ` · ${order.easy_ship.tracking_id}` : ""}` :
                     order.workflow_status === "return_review_required" ? "Post-dispatch return review" :
                     order.workflow_status === "delivered" ? "Delivered · Awaiting settlement match" :
                     order.workflow_status === "closed" ? (order.marketplace_invoice?.payment?.status === "paid" ? "Closed · Paid"
-                      : order.marketplace_settlement ? "Closed · Settlement matched" : "Shipped on Amazon before WhizUnik · no invoice or payment here") :
+                      : order.marketplace_settlement ? "Closed · Settlement matched" : `Shipped on ${order.channel ?? "Amazon"} before WhizUnik · no invoice or payment here`) :
                     order.workflow_status === "dispatched" ? `Dispatched · ${order.channel} accepted${order.demo ? " (simulated)" : ""}` :
                     order.workflow_status === "dispatch_failed" ? `Dispatch failed · Review ${order.channel} error` :
                     order.shipment_confirmation?.state === "unknown" ? "Dispatch requested · Result unconfirmed" :
                     order.marketplace_dispatch ? `Dispatch requested · Awaiting ${order.channel} confirmation` :
-                    order.workflow_status === "packed" ? "Packed · Not dispatched" : "Stock reserved"}</td>
+                    order.workflow_status === "packed" ? (order.channel === "Flipkart" ? stageLabel("packed", "Flipkart") : "Packed · Not dispatched") : "Stock reserved"}</td>
                   <td className="px-5 py-3 text-right">{order.marketplace_dispatch ?
                     <><strong>{order.marketplace_dispatch.number}</strong><div>{order.marketplace_dispatch.courier} · AWB {order.marketplace_dispatch.awb}</div>
                       {/* An Easy Ship parcel is tracked by Amazon itself: there is no shipment confirmation to send. */}
@@ -1795,12 +1795,15 @@ function MarketplaceDocumentButtons({ id, soNumber, demo }: { id: string; soNumb
   </div>;
 }
 
+/** Marketplaces whose live orders are reserved, picked and packed in WhizUnik. */
+const LIVE_FLOW_CHANNELS: (string | null | undefined)[] = ["Amazon", "Flipkart"];
+
 /** Workflow stages added by the Amazon Easy Ship lifecycle that the warehouse still needs to see. */
 const EASY_SHIP_WAREHOUSE_STAGES = ["pick_pack_exception", "ready_for_pickup", "pickup_scheduled", "picked_up", "in_transit",
   "out_for_delivery", "delivery_exception", "cancel_reversal_pending"];
 
 /**
- * Combined picking and packing for a live Amazon order (plan v1.3 §5): one task in which the
+ * Combined picking and packing for a live Amazon or Flipkart order (plan v1.3 §5): one task in which the
  * employee confirms the picked quantity of every line, records damaged units and the package details.
  */
 function CombinedPickPackForm({ orderId, list, onDone }: { orderId: string; list: MarketplacePickList; onDone: (list: MarketplacePickList) => void }) {
@@ -1835,7 +1838,7 @@ function CombinedPickPackForm({ orderId, list, onDone }: { orderId: string; list
       Discrepancy recorded by {list.discrepancy.recordedBy}: {list.discrepancy.lines.map((line) =>
         `line ${line.lineNo} expected ${line.expected}, picked ${line.picked}, damaged ${line.damaged}`).join("; ")}. Complete the task once the full quantity is picked.</p>}
     {/* Table pulls itself 20px outwards (it is built for cards), so give it that room: otherwise the first column is clipped. */}
-    <div className="px-5"><Table compact head={["Line / item", "Catalogue / Amazon SKU", "Required", "Picked (good)", "Damaged", "Note"]}>
+    <div className="px-5"><Table compact head={["Line / item", `Catalogue / ${list.channel ?? "Amazon"} SKU`, "Required", "Picked (good)", "Damaged", "Note"]}>
       {list.lines.map((line) => <tr key={line.lineNo} className="border-b border-border/60">
         <td className="px-3 py-2">{line.lineNo}. {line.name}</td>
         <td className="px-3 py-2">{line.sku ?? "—"}<div className="text-xs text-muted-foreground">{line.marketplaceSku}</div></td>
@@ -1908,6 +1911,9 @@ function MarketplacePickDialog({ orderId, canWrite, onClose }: { orderId: string
   const picked = list?.lines.filter((line) => line.pickedAt).length ?? 0;
   const channel = list?.channel ?? "Amazon";
   const liveAmazon = channel === "Amazon" && !list?.demo;
+  // Flipkart: picked and packed here; the label, packing slip and Ready to Dispatch follow in the Flipkart order flow.
+  const liveFlipkart = channel === "Flipkart" && !list?.demo;
+  const liveFlow = liveAmazon || liveFlipkart;
   return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
     <DialogContent className="sm:max-w-3xl">
       <DialogHeader>
@@ -1915,7 +1921,7 @@ function MarketplacePickDialog({ orderId, canWrite, onClose }: { orderId: string
         <DialogDescription>{list ? `${channel} order ${list.externalOrderId} · Warehouse: ${list.warehouse}` : "Loading the reserved lines…"}</DialogDescription>
       </DialogHeader>
       {list && <MarketplaceDocumentButtons id={orderId} soNumber={list.orderNumber} demo={list.demo === true} />}
-      {query.isError ? <div role="alert">{query.error.message} <button className="underline" onClick={() => query.refetch()}>Refresh</button></div> : list && liveAmazon && !list.packedAt ?
+      {query.isError ? <div role="alert">{query.error.message} <button className="underline" onClick={() => query.refetch()}>Refresh</button></div> : list && liveFlow && !list.packedAt ?
         (canWrite ? <CombinedPickPackForm orderId={orderId} list={list} onDone={(next) => qc.setQueryData(key, next)} />
           : <p className="text-sm">Pick and pack is pending with the warehouse team.</p>) : list && <>
         <p className="text-sm">{picked} of {list.lines.length} lines picked. Confirm the quantity physically picked for each line.</p>
@@ -1938,12 +1944,16 @@ function MarketplacePickDialog({ orderId, canWrite, onClose }: { orderId: string
             disabled={confirm.isPending || !list.lines.length || picked !== list.lines.length}
             onClick={() => confirm.mutate({ action: "pack", reservedAt: list.reservedAt })}>Confirm parcel is packed</button>}
         {confirm.isError && <p className="text-sm text-destructive" role="alert">{confirm.error.message}</p>}
-        {liveAmazon && list.packedAt && list.packageDetails && <p className="text-sm">Package: {list.packageDetails.packages} parcel(s), {list.packageDetails.weightGrams} g,
+        {liveFlow && list.packedAt && list.packageDetails && <p className="text-sm">Package: {list.packageDetails.packages} parcel(s), {list.packageDetails.weightGrams} g,
           {" "}{list.packageDetails.lengthCm} × {list.packageDetails.widthCm} × {list.packageDetails.heightCm} cm · packed by {list.packageDetails.completedBy}</p>}
         {liveAmazon && list.packedAt && list.easyShip && <p className="rounded border p-3 text-sm">
           Easy Ship order: Amazon collects this parcel. The invoice is generated automatically; after the packing slip is uploaded the pickup is scheduled and confirmed in{" "}
           <a className="text-primary underline" href={`/app/amazon-dashboard?tab=easy-ship&order=${orderId}`}>Amazon dashboard → Easy Ship</a>. Stock is deducted when the pickup is confirmed.</p>}
-        {canWrite && list.packedAt && !(liveAmazon && list.easyShip) && <fieldset disabled={dispatch.isPending} className="grid gap-2 rounded border p-3 text-sm">
+        {liveFlipkart && list.packedAt && <p className="rounded border p-3 text-sm">
+          Flipkart order: generate the Flipkart label, upload the packing slip and mark Ready to Dispatch, then hand the parcel to Flipkart's courier and
+          confirm the handover: like the Easy Ship pickup, that issues the dispatch note and deducts stock
+          (<a className="text-primary underline" href="/app/flipkart-dashboard">Flipkart dashboard → Order flow</a>).</p>}
+        {canWrite && list.packedAt && !(liveAmazon && list.easyShip) && !liveFlipkart && <fieldset disabled={dispatch.isPending} className="grid gap-2 rounded border p-3 text-sm">
           <legend className="px-1 font-medium">Warehouse dispatch</legend>
           <label>Courier <input className="w-full rounded border p-2" maxLength={100} value={courier} onChange={(e) => setCourier(e.target.value)} /></label>
           <label>AWB / tracking number <input className="w-full rounded border p-2" maxLength={100} value={awb} onChange={(e) => setAwb(e.target.value)} /></label>

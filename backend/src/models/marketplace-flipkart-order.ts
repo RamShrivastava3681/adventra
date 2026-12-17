@@ -38,6 +38,20 @@ export interface MarketplaceFlipkartOrder {
   };
   trackingId?: string;
   invoiceNumber?: string;
+  /** "flipkart_api" for orders imported from the Flipkart Seller API; absent on old sample rows. */
+  source?: "flipkart_api";
+  /** Order item status exactly as Flipkart reports it (e.g. RETURN_REQUESTED). */
+  flipkartStatus?: string;
+  shipmentId?: string;
+  dispatchByDate?: string | null;
+  locationId?: string | null;
+  hsn?: string | null;
+  onHold?: boolean;
+  /** Line amounts as Flipkart reports them for the whole item (all units, GST included). */
+  customerPrice?: number;
+  shippingCharge?: number;
+  flipkartDiscount?: number;
+  lastSyncedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -56,6 +70,18 @@ export async function list(clientId?: string): Promise<MarketplaceFlipkartOrder[
     return items as MarketplaceFlipkartOrder[];
   }
   return db.scanByType("MarketplaceFlipkartOrder", { limit: 1000 }) as Promise<MarketplaceFlipkartOrder[]>;
+}
+
+/** Every Flipkart order item of a client (all pages; the sync compares against these instead of reading items one by one). */
+export async function listAll(clientId: string, max = 20000): Promise<MarketplaceFlipkartOrder[]> {
+  const out: MarketplaceFlipkartOrder[] = [];
+  let start: Record<string, any> | undefined;
+  do {
+    const { items, lastKey } = await db.queryByGSI1(clientId, { entityType: "MarketplaceFlipkartOrder", limit: 1000, reverse: true, exclusiveStartKey: start });
+    out.push(...(items as MarketplaceFlipkartOrder[]));
+    start = lastKey;
+  } while (start && out.length < max);
+  return out;
 }
 
 export async function get(id: string): Promise<MarketplaceFlipkartOrder | null> {
@@ -136,4 +162,44 @@ export async function updateStatus(
 
   await db.putItem(updated);
   return updated;
+}
+
+/** Fields an API sync sets on an order item. */
+export type FlipkartOrderSync = Omit<MarketplaceFlipkartOrder,
+  "pk" | "sk" | "gsi1pk" | "gsi1sk" | "entityType" | "id" | "createdAt" | "updatedAt" | "lastSyncedAt">;
+
+/** Record id of an order item imported from the API: one record per Flipkart order item, never duplicated. */
+export function apiRecordId(orderItemId: string) {
+  return `fk-${orderItemId}`;
+}
+
+const TRACKED: (keyof FlipkartOrderSync)[] = ["orderStatus", "flipkartStatus", "quantity", "sellingPrice", "totalPrice", "customerPrice",
+  "shippingCharge", "flipkartDiscount", "dispatchByDate", "onHold", "shipmentId", "locationId", "deliveryAddress", "fulfilmentType", "paymentType"];
+
+/**
+ * Insert or update an order item imported from the Flipkart API, given its current record (or null).
+ * A delivery address read earlier is kept when this read has none. Returns what happened.
+ */
+export async function upsertFromApi(
+  data: FlipkartOrderSync,
+  current: MarketplaceFlipkartOrder | null,
+  now = db.nowISO(),
+): Promise<"created" | "updated" | "unchanged"> {
+  const id = apiRecordId(data.orderItemId);
+  const next = { ...data, deliveryAddress: data.deliveryAddress?.postalCode || !current ? data.deliveryAddress : current.deliveryAddress };
+  if (current && TRACKED.every((k) => JSON.stringify(current[k] ?? null) === JSON.stringify((next as any)[k] ?? null))) return "unchanged";
+  const item: MarketplaceFlipkartOrder = {
+    ...(current ?? {}),
+    ...next,
+    ...key(id),
+    gsi1pk: `CLIENT#${data.clientId}`,
+    gsi1sk: current?.gsi1sk ?? `MarketplaceFlipkartOrder#${data.orderDate || now}`,
+    entityType: "MarketplaceFlipkartOrder",
+    id,
+    lastSyncedAt: now,
+    createdAt: current?.createdAt ?? now,
+    updatedAt: now,
+  };
+  await db.putItem(item);
+  return current ? "updated" : "created";
 }

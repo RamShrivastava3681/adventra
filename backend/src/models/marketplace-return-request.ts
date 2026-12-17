@@ -11,7 +11,7 @@ export const RETURN_STATUSES = [
 export type ReturnWorkflowStatus = (typeof RETURN_STATUSES)[number];
 
 /** What told WhizUnik about the return. */
-export type ReturnSource = "amazon_return_report" | "easy_ship_rto" | "cancellation_after_dispatch";
+export type ReturnSource = "amazon_return_report" | "easy_ship_rto" | "cancellation_after_dispatch" | "flipkart_customer_return" | "flipkart_courier_return";
 
 export interface ReturnLine {
   /** Line number on the Sales Order and its invoice (1-based). */
@@ -39,7 +39,7 @@ export interface MarketplaceReturnRequest {
   entityType: "MarketplaceReturnRequest";
   id: string;
   clientId: string;
-  channel: "Amazon";
+  channel: "Amazon" | "Flipkart";
   returnNumber: string;
   source: ReturnSource;
   /** Amazon's return identifier (RMA ID) when the return came from the returns report. */

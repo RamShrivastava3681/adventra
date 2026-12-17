@@ -103,8 +103,10 @@ export async function create(
 
 export async function update(id: string, updates: Partial<MarketplaceAmazonSkuMapping>) {
   const { pk, sk } = key(id);
+  // Fields left out of the request arrive as undefined; DynamoDB rejects an update that names them.
+  const defined = Object.fromEntries(Object.entries(updates).filter(([, value]) => value !== undefined));
   return db.updateItem(pk, sk, {
-    ...updates,
+    ...defined,
     updatedAt: db.nowISO(),
   }) as Promise<MarketplaceAmazonSkuMapping | null>;
 }

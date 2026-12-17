@@ -260,6 +260,11 @@ app.listen(config.port, async () => {
   // Start the scheduled Amazon SP-API background sync (orders every 5 minutes)
   startScheduledSync();
 
+  // Scheduled Flipkart order sync (FLIPKART_SYNC_INTERVAL_MINUTES, default 30; read-only towards Flipkart)
+  import("./services/flipkart-sync.service.js")
+    .then(({ startFlipkartScheduledSync }) => startFlipkartScheduledSync())
+    .catch((err) => console.error("  ❌ Failed to start the Flipkart sync scheduler:", err));
+
   // Recompute forecasts for all clients on startup so snapshots are always fresh
   recomputeAllForecastsOnStartup().catch((err) =>
     console.error("  ❌ Forecast recompute on startup failed:", err)

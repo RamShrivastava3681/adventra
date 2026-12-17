@@ -6891,7 +6891,9 @@ router.put("/goods-sales-orders/:id", authMiddleware, async (req, res) => {
     }
     const current = await GoodsSO.get(req.params.id);
     if (!current) return res.status(404).json({ error: "Sales order not found" });
-    if (current.channel === "Amazon") return res.status(409).json({ error: "Imported Amazon orders are managed by marketplace sync and warehouse actions" });
+    if (current.channel === "Amazon" || (current.channel === "Flipkart" && current.flipkart)) {
+      return res.status(409).json({ error: `Imported ${current.channel} orders are managed by marketplace sync and warehouse actions` });
+    }
     if (current.demo === true) return res.status(409).json({ error: "DEMO marketplace orders are managed by warehouse actions; remove them with the demo seed script" });
     // Workflow states are changed only through the dedicated review endpoints.
     // This prevents a generic edit request from skipping Sales, Warehouse, or
@@ -7016,7 +7018,9 @@ router.put("/goods-sales-orders/:id", authMiddleware, async (req, res) => {
 router.delete("/goods-sales-orders/:id", authMiddleware, async (req, res) => {
   try {
     const current = await GoodsSO.get(req.params.id);
-    if (current?.channel === "Amazon") return res.status(409).json({ error: "Imported Amazon orders cannot be deleted manually" });
+    if (current?.channel === "Amazon" || (current?.channel === "Flipkart" && current.flipkart)) {
+      return res.status(409).json({ error: `Imported ${current.channel} orders cannot be deleted manually` });
+    }
     if (current?.demo === true) return res.status(409).json({ error: "Remove DEMO marketplace orders with the demo seed script so their stock records go too" });
     await GoodsSO.remove(req.params.id);
     res.json({ success: true });

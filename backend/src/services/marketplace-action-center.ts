@@ -11,6 +11,7 @@
  * Each document type carries at most one open task, so tasks of different departments for
  * the same order use different document types and can stay open side by side.
  */
+import { config } from "../config.js";
 import * as WorkflowTask from "../models/workflow-task.js";
 import { easyShipRank, PACKED_WORKFLOW_STATES, type GoodsSalesOrder } from "../models/goods-sales-order.js";
 
@@ -46,28 +47,23 @@ export function wantedOrderTasks(so: GoodsSalesOrder): Record<OrderDoc, WantedTa
     marketplace_order: null, marketplace_packing_slip: null, marketplace_invoice: null,
     marketplace_dispatch: null, marketplace_cancellation: null,
   };
-  if (so.channel !== "Amazon" || so.demo === true) return wanted;
+  if (!LIVE_CHANNELS.includes(so.channel ?? "") || so.demo === true) return wanted;
   const status = so.workflowStatus ?? "";
   const cancelled = so.status === "cancelled";
+  const market = so.channel!;
 
   if (status === "cancel_reversal_pending") {
     wanted.marketplace_order = { stage: "cancel_reversal", ownerRole: "warehouse", priority: "high",
       action: "Order cancelled after picking started: verify the goods and return them to available stock" };
   } else if (!cancelled) {
-    wanted.marketplace_order = ORDER_STAGE[status] ?? null;
+    const stage = ORDER_STAGE[status];
+    wanted.marketplace_order = stage ? { ...stage, action: stage.action.replace(/Amazon/g, market) } : null;
   }
   if (cancelled) return wanted;
 
-  const slip = so.packingSlip;
-  if (so.marketplaceHold === "held") {
-    if (!slip || slip.verification === "rejected") {
-      wanted.marketplace_packing_slip = { stage: "upload_packing_slip", ownerRole: "ecommerce",
-        action: slip ? "Packing slip rejected: upload the correct Amazon packing slip" : "Upload the Amazon packing slip from Seller Central" };
-    } else if (slip.verification === "pending") {
-      wanted.marketplace_packing_slip = { stage: "verify_packing_slip", ownerRole: "warehouse",
-        action: "Check the uploaded packing slip against the parcel" };
-    }
-  }
+  if (market === "Flipkart") return flipkartTasks(so, wanted);
+
+  wanted.marketplace_packing_slip = packingSlipTask(so, "Amazon");
 
   const invoice = so.marketplaceInvoice;
   if (invoice?.status === "generated") {
@@ -105,6 +101,71 @@ export function wantedOrderTasks(so: GoodsSalesOrder): Record<OrderDoc, WantedTa
   return wanted;
 }
 
+/** Marketplaces whose live orders get Action Centre tasks. */
+const LIVE_CHANNELS = ["Amazon", "Flipkart"];
+
+/** The packing slip step, the same for Amazon and Flipkart (upload, then check it against the parcel). */
+function packingSlipTask(so: GoodsSalesOrder, market: string): WantedTask | null {
+  const slip = so.packingSlip;
+  if (so.marketplaceHold !== "held") return null;
+  if (!slip || slip.verification === "rejected") {
+    return { stage: "upload_packing_slip", ownerRole: "ecommerce",
+      action: slip ? `Packing slip rejected: upload the correct ${market} packing slip`
+        : market === "Flipkart" ? "Upload the packing slip (print it with the Flipkart label)" : "Upload the Amazon packing slip from Seller Central" };
+  }
+  if (slip.verification === "pending") {
+    return { stage: "verify_packing_slip", ownerRole: "warehouse", action: "Check the uploaded packing slip against the parcel" };
+  }
+  return null;
+}
+
+/**
+ * Flipkart, like Amazon: after packing, Ecommerce generates the label (Flipkart issues its invoice with
+ * it), the packing slip is uploaded and checked, and the shipment is marked Ready to Dispatch; Dispatch
+ * hands the parcel to Flipkart's courier and Finance verifies Flipkart's invoice. The label and Ready to
+ * Dispatch are done from WhizUnik when Flipkart writes are switched on, otherwise on Seller Hub.
+ */
+function flipkartTasks(so: GoodsSalesOrder, wanted: Record<OrderDoc, WantedTask | null>) {
+  const flipkartStatus = String(so.flipkart?.status ?? "").toUpperCase();
+  const packed = so.marketplaceHold === "held" && PACKED_WORKFLOW_STATES.includes(so.workflowStatus ?? "");
+  const where = config.flipkart.enableWrites ? "from WhizUnik" : "on Flipkart Seller Hub";
+  const label = so.flipkart?.label;
+  const rtd = so.flipkart?.readyToDispatch;
+  wanted.marketplace_packing_slip = packed ? packingSlipTask(so, "Flipkart") : null;
+  if (packed && flipkartStatus === "FORM_FAILED") {
+    wanted.marketplace_dispatch = { stage: "flipkart_form_failed", ownerRole: "ecommerce", priority: "high",
+      action: "Flipkart could not generate the label (form failed): fix it on Flipkart Seller Hub" };
+  } else if (packed && ["APPROVED", ""].includes(flipkartStatus)) {
+    wanted.marketplace_dispatch = label?.error
+      ? { stage: "flipkart_label_failed", ownerRole: "ecommerce", priority: "high", action: `Flipkart label not generated: ${label.error}`.slice(0, 240) }
+      : { stage: "flipkart_label", ownerRole: "ecommerce", action: `Generate the Flipkart label ${where}` };
+  } else if (packed && flipkartStatus === "PACKING_IN_PROGRESS") {
+    wanted.marketplace_dispatch = { stage: "flipkart_label_in_progress", ownerRole: "ecommerce",
+      action: "Flipkart is generating the label and invoice; it appears after the next Flipkart sync" };
+  } else if (packed && flipkartStatus === "PACKED") {
+    const slipReady = so.packingSlip && so.packingSlip.verification !== "rejected";
+    wanted.marketplace_dispatch = !slipReady ? null : rtd?.error
+      ? { stage: "flipkart_ready_to_dispatch_failed", ownerRole: "dispatch", priority: "high", action: `Ready to Dispatch failed: ${rtd.error}`.slice(0, 240) }
+      : { stage: "flipkart_ready_to_dispatch", ownerRole: "dispatch", action: `Mark the shipment Ready to Dispatch ${where}` };
+  } else if (packed && flipkartStatus === "READY_TO_DISPATCH") {
+    wanted.marketplace_dispatch = { stage: "flipkart_handover", ownerRole: "dispatch",
+      action: "Hand the parcel to Flipkart's courier and confirm the handover in WhizUnik (dispatch note and stock deduction)" };
+  } else if (packed && ["SHIPPED", "PICKUP_COMPLETE", "DELIVERED", "RETURN_REQUESTED", "RETURNED"].includes(flipkartStatus)) {
+    // Same as Amazon: the courier has the parcel but WhizUnik has not deducted the stock yet.
+    wanted.marketplace_dispatch = { stage: "flipkart_confirm_handover", ownerRole: "dispatch", priority: "urgent",
+      action: "Flipkart reports the parcel has left the warehouse: confirm the handover to deduct stock" };
+  }
+  const invoice = so.marketplaceInvoice;
+  if (invoice?.status === "generated") {
+    wanted.marketplace_invoice = { stage: "finalize_invoice", ownerRole: "treasury",
+      action: `Verify Flipkart invoice ${invoice.number} and finalize it` };
+  } else if (!invoice && so.marketplaceInvoiceError && ["held", "consumed"].includes(so.marketplaceHold ?? "")) {
+    wanted.marketplace_invoice = { stage: "invoice_blocked", ownerRole: "treasury", priority: "high",
+      action: `Flipkart invoice not recorded: ${so.marketplaceInvoiceError}`.slice(0, 240) };
+  }
+  return wanted;
+}
+
 const system = (actor?: string | null) => ({ userId: actor ?? "system", email: actor ?? "system" });
 
 /**
@@ -112,7 +173,7 @@ const system = (actor?: string | null) => ({ userId: actor ?? "system", email: a
  * A Sales Order that was just created has no earlier tasks, so nothing needs closing for it.
  */
 export async function refreshOrderTasks(so: GoodsSalesOrder, actor?: string | null, options: { created?: boolean } = {}): Promise<void> {
-  if (so.channel !== "Amazon" || so.demo === true) return;
+  if (!LIVE_CHANNELS.includes(so.channel ?? "") || so.demo === true) return;
   const wanted = wantedOrderTasks(so);
   for (const docType of ORDER_DOCS) {
     const task = wanted[docType];
@@ -122,7 +183,7 @@ export async function refreshOrderTasks(so: GoodsSalesOrder, actor?: string | nu
     }
     await WorkflowTask.openTask({
       clientId: so.clientId, workflowType: "marketplace", stage: task.stage, docType, docId: so.id,
-      docNumber: so.soNumber, counterparty: `Amazon ${so.externalOrderId}`, docStatus: so.workflowStatus,
+      docNumber: so.soNumber, counterparty: `${so.channel} ${so.externalOrderId}`, docStatus: so.workflowStatus,
       ownerRole: task.ownerRole, requiredAction: task.action, priority: task.priority ?? "normal",
       amount: so.grandTotal, linkedDocs: [{ type: "sales_order", id: so.id, number: so.soNumber }],
     }, system(actor));

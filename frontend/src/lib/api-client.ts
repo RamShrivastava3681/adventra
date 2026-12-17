@@ -83,7 +83,15 @@ export interface EasyShipEvent { status: string; at: string; source: string; det
 export interface EasyShipOrder {
   id: string;
   soNumber: string;
+  /** The marketplace order key: Amazon Order ID, or the Flipkart order id (with -1, -2 for a split order). */
   amazonOrderId: string | null;
+  channel?: string | null;
+  /** Flipkart shipment this order follows (Flipkart orders only). */
+  flipkart?: { orderId: string; shipmentId: string; status: string; trackingId: string | null; courier: string | null;
+    dispatchByDate: string | null;
+    /** Label / Ready to Dispatch requested from WhizUnik, and Flipkart's error if it refused. */
+    label?: { requestedAt: string; requestedBy: string; error: string | null } | null;
+    readyToDispatch?: { requestedAt: string; requestedBy: string; error: string | null } | null } | null;
   orderDate: string;
   status: string;
   workflowStatus: string | null;
@@ -134,7 +142,7 @@ export interface EasyShipOverview {
 }
 
 export interface MarketplaceInvoiceRow {
-  id: string; invoiceNumber: string; issueDate: string; status: string; party: string; amazonOrderId: string;
+  id: string; invoiceNumber: string; issueDate: string; status: string; party: string; channel?: string; amazonOrderId: string;
   salesOrderId: string; soNumber: string; taxableValue: number; gstTotal: number; freight: number; grandTotal: number;
   verification: "pending" | "finalized" | "cancelled"; finalizedBy: string | null; finalizedAt: string | null;
   tally: "not_ready" | "ready" | "exported"; hasPdf: boolean;
@@ -159,7 +167,7 @@ export interface ReturnRequestLine {
 }
 
 export interface ReturnRequest {
-  id: string; returnNumber: string; source: string; amazonReturnId: string | null; amazonOrderId: string; salesOrderId: string;
+  id: string; returnNumber: string; source: string; channel?: string; amazonReturnId: string | null; amazonOrderId: string; salesOrderId: string;
   soNumber: string; invoiceNumber: string | null; status: string; reason: string | null; trackingId: string | null; carrier: string | null;
   locationName: string; lines: ReturnRequestLine[]; receivedAt: string | null; receivedBy: string | null;
   inspectedAt: string | null; inspectedBy: string | null; creditNoteId: string | null; creditNoteNumber: string | null;
@@ -852,6 +860,36 @@ const api = {
       api.post<EasyShipOrder>(`/goods-sales-orders/${encodeURIComponent(id)}/packing-slip/verify`, { decision, note }).then(camelizeResponse),
     generateInvoice: (id: string) =>
       api.post<EasyShipOrder>(`/goods-sales-orders/${encodeURIComponent(id)}/marketplace-invoice/generate`, {}).then(camelizeResponse),
+    /** Flipkart: the order pipeline of Flipkart Sales Orders (one per Flipkart shipment). */
+    flipkartBoard: () => api.get<{ orders: EasyShipOrder[]; overview: EasyShipOverview; flipkartWrites?: boolean }>("/flipkart/order-flow/board").then(camelizeResponse),
+    /** Flipkart: generate the label (Flipkart also issues its invoice). Changes the order on Flipkart. */
+    generateFlipkartLabel: (id: string) =>
+      api.post<EasyShipOrder>(`/goods-sales-orders/${encodeURIComponent(id)}/flipkart/label`, {}).then(camelizeResponse),
+    /** Flipkart: mark the shipment Ready to Dispatch. Changes the order on Flipkart. */
+    flipkartReadyToDispatch: (id: string) =>
+      api.post<EasyShipOrder>(`/goods-sales-orders/${encodeURIComponent(id)}/flipkart/ready-to-dispatch`, {}).then(camelizeResponse),
+    /** Flipkart: Dispatch confirms the handover to Flipkart's courier (dispatch note and stock deduction, like the Easy Ship pickup). */
+    confirmFlipkartHandover: (id: string, trackingId?: string) =>
+      api.post<EasyShipOrder>(`/goods-sales-orders/${encodeURIComponent(id)}/flipkart/confirm-handover`, { trackingId: trackingId || null }).then(camelizeResponse),
+    /** Flipkart: download the shipping label (with Flipkart's invoice) as a PDF. */
+    downloadFlipkartLabel: async (id: string) => {
+      const res = await fetch(`${API_URL}/goods-sales-orders/${encodeURIComponent(id)}/flipkart/label.pdf`, { credentials: "include" });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error((err as any).error || "Could not download the Flipkart label");
+      }
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = (res.headers.get("content-disposition") || "").match(/filename="?([^"]+)"?/)?.[1] ?? "Flipkart-label.pdf";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    },
+    /** Flipkart: record Flipkart's own invoice of the shipment now (the Flipkart sync also does this). */
+    importFlipkartInvoice: (id: string) =>
+      api.post<EasyShipOrder>(`/goods-sales-orders/${encodeURIComponent(id)}/flipkart-invoice/import`, {}).then(camelizeResponse),
     invoices: () => api.get<MarketplaceInvoiceRow[]>("/marketplace-invoices").then(camelizeResponse),
     invoicePdfUrl: (invoiceId: string) => api.get<{ url: string; fileName: string }>(`/marketplace-invoices/${encodeURIComponent(invoiceId)}/pdf`).then(camelizeResponse),
     finalizeInvoice: (invoiceId: string) => api.post<any>(`/marketplace-invoices/${encodeURIComponent(invoiceId)}/finalize`, {}),

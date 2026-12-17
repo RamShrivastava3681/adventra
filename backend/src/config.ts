@@ -237,6 +237,27 @@ export const config = {
     sellerId: process.env.FLIPKART_SELLER_ID || "",
     apiEndpoint: process.env.FLIPKART_API_ENDPOINT || "https://api.flipkart.net/sellers",
     sandbox: process.env.FLIPKART_SANDBOX === "true",
+    locationId: process.env.FLIPKART_LOCATION_ID || "",
+    /**
+     * Client id Flipkart data is stored under. One Flipkart seller account serves every user, so it
+     * defaults to the shared Amazon seller client; without either, each user keeps their own copy.
+     */
+    sharedClientId: (process.env.FLIPKART_SHARED_CLIENT_ID || process.env.AMAZON_SHARED_CLIENT_ID || "").trim() || null,
+    /** How far back shipped and cancelled orders are read on each sync (open orders are always read in full). */
+    syncDays: Math.min(90, Math.max(1, parseInt(process.env.FLIPKART_SYNC_DAYS || "30", 10) || 30)),
+    /**
+     * Scheduled Flipkart sync interval in minutes (0 = off), 5 like Amazon: a quick run of new and open orders and
+     * recent status changes. Runs only with FLIPKART_SHARED_CLIENT_ID or AMAZON_SHARED_CLIENT_ID set.
+     */
+    syncIntervalMinutes: Math.max(0, parseInt(process.env.FLIPKART_SYNC_INTERVAL_MINUTES ?? "5", 10) || 0),
+    /** Every this many minutes the scheduled run is a full one: 90-day follow-up, all returns and the listings. */
+    fullSyncIntervalMinutes: Math.max(5, parseInt(process.env.FLIPKART_FULL_SYNC_INTERVAL_MINUTES ?? "30", 10) || 30),
+    /**
+     * Allow WhizUnik to change orders on Flipkart: generate the label (pack) and mark Ready to Dispatch.
+     * Off unless FLIPKART_ENABLE_WRITES=true; with it off, both are done on Flipkart Seller Hub and WhizUnik
+     * only reads.
+     */
+    enableWrites: process.env.FLIPKART_ENABLE_WRITES === "true",
     isConfigured: Boolean(process.env.FLIPKART_APP_ID && process.env.FLIPKART_APP_SECRET),
   },
 
