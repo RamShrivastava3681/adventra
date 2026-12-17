@@ -35,7 +35,7 @@ interface StockLocationOption {
   id: string;
   name: string;
   status: "active" | "inactive";
-  locationType: string;
+  locationType?: string | null;
 }
 
 interface WarehouseMapping {
@@ -448,7 +448,10 @@ export function OmsMigrationTokensPanel() {
                           <option value="">Select an active warehouse</option>
                           {activeLocations.map((item) => (
                             <option key={item.id} value={item.id}>
-                              {item.name} · {item.locationType.replaceAll("_", " ")}
+                              {item.name}
+                              {typeof item.locationType === "string" && item.locationType
+                                ? ` · ${item.locationType.replaceAll("_", " ")}`
+                                : ""}
                             </option>
                           ))}
                         </select>
