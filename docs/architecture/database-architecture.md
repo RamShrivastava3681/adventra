@@ -113,7 +113,9 @@ never truncated.
 | MarketplaceFlipkartInventory | `MARKETPLACE_FLIPKART_INVENTORY#` | `…` | Flipkart inventory |
 | MarketplaceFlipkartListing | `MARKETPLACE_FLIPKART_LISTING#` | `…` | Flipkart listings |
 | MarketplaceFlipkartReturn | `MARKETPLACE_FLIPKART_RETURN#` | `…` | Flipkart returns |
-| MarketplaceChannel | `MARKETPLACE_CHANNEL#` | `…` | Shopify/AJIO channel state |
+| ShopifyConnection | `SHOPIFY_CONNECTION#{userId}` | same | One OAuth-authorized Shopify store per Adventra user; tokens stay server-side |
+| ShopifyOAuthState | `SHOPIFY_OAUTH_STATE#{sha256(state)}` | same | Short-lived, one-time OAuth state |
+| MarketplaceChannel | `MARKETPLACE_CHANNEL#` | `…` | Customer-scoped Shopify channel data; AJIO channel state |
 | MarketplaceDemo | `MARKETPLACE_DEMO#` | `…` | Demo marketplace orders |
 | Submission | `SUBMISSION#` | `SUBMISSION#` | CRM/HR submissions |
 | CashAccount | `CASH_ACCOUNT#` | `CASH_ACCOUNT#` | Bank/cash accounts |

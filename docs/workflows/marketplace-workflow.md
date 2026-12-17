@@ -99,8 +99,15 @@ Replies use Myntra's `{ statusCode, statusMessage, statusType }` format.
 ```
 GET /api/channels/:channel/dashboard   # channel = shopify | ajio
 POST /api/channels/:channel/sync       # background sync (Shopify only when configured)
+POST /api/shopify/oauth/start          # authenticated; body { "shop": "store.myshopify.com" }
+GET /api/shopify/oauth/callback        # Shopify OAuth callback (HMAC + one-time state)
 ```
-Shopify requires `SHOPIFY_STORE_DOMAIN` + `SHOPIFY_ADMIN_ACCESS_TOKEN`.
+Each Adventra user connects one Shopify store through OAuth. Shopify connection
+and synced data are scoped to that user ID. Configure
+`SHOPIFY_API_KEY` and `SHOPIFY_API_SECRET` on the backend and register
+`https://<app-domain>/api/shopify/oauth/callback` as the Shopify redirect URL.
+Store credentials and synced channel data are customer-scoped; the backend
+refreshes expiring offline tokens as needed.
 AJIO cannot sync yet (no public seller API).
 
 ## Marketplace order → platform order bridge
@@ -118,4 +125,5 @@ Marketplace allocations reserve stock; `consume` decrements them on fulfilment.
 - Amazon sync depends on SP-API application review status; `draft`/review
   applications may return `AccessRestricted`
 - Flipkart live API not implemented (credentials placeholder)
-- Shopify/AJIO: dashboard only; AJIO has no sync capability yet
+- Shopify syncs channel orders, inventory and returns; it does not automatically
+  convert them into platform sales orders. AJIO remains dashboard-only without sync.

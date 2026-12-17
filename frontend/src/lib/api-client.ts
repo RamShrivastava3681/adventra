@@ -1237,6 +1237,8 @@ const api = {
       api.get<any>(`/channels/${channel}/dashboard`).then(camelizeResponse),
     sync: (channel: "shopify" | "ajio") =>
       api.post<any>(`/channels/${channel}/sync`, {}).then(camelizeResponse),
+    connectShopify: (shop: string) =>
+      api.post<any>("/shopify/oauth/start", { shop }).then(camelizeResponse),
   },
 
   // Myntra Seller API V4 integration (real data only: Myntra pushes + our calls)

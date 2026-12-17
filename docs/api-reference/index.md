@@ -55,7 +55,7 @@ Approximately 430+ HTTP route registrations across:
 | Amazon simulator | `routes/amazon-simulator.ts` | ~10 |
 | Flipkart | `routes/flipkart-integration.ts` | ~10 |
 | Myntra | `routes/myntra-integration.ts` | ~18 |
-| Marketplace channels (Shopify/AJIO) | `routes/marketplace-channels.ts` | 2 |
+| Marketplace channels (Shopify/AJIO) | `routes/marketplace-channels.ts` | 4 |
 | Cash flow | `routes/cash-flow.ts` | ~56 |
 | E-Way Bill | `routes/eway-bill.ts` | ~14 |
 | Reports | `routes/reports.ts` | ~14 |

@@ -1,7 +1,7 @@
 /**
  * Shopify Admin API (GraphQL) client and sync for the Shopify dashboard.
  *
- * Auth: custom-app Admin API access token in the X-Shopify-Access-Token header.
+ * Auth: customer-specific OAuth token in the X-Shopify-Access-Token header.
  * Endpoint: https://{store}.myshopify.com/admin/api/{version}/graphql.json
  *
  * Sync pulls orders (last SHOPIFY_SYNC_LOOKBACK_DAYS days), product variant
@@ -9,6 +9,7 @@
  */
 import { config } from "../config.js";
 import * as Channel from "../models/marketplace-channel.js";
+import { getAccessToken } from "./shopify-oauth.service.js";
 
 type Json = any;
 
@@ -18,11 +19,13 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export class ShopifyError extends Error {}
 
 /** One GraphQL request, with a wait-and-retry when Shopify throttles us. */
-export async function graphql(query: string, variables: Record<string, unknown> = {}): Promise<Json> {
-  const { storeDomain, accessToken, apiVersion } = config.shopify;
-  if (!storeDomain || !accessToken) {
-    throw new ShopifyError("Shopify is not connected: set SHOPIFY_STORE_DOMAIN and SHOPIFY_ADMIN_ACCESS_TOKEN.");
-  }
+export async function graphql(
+  clientId: string,
+  query: string,
+  variables: Record<string, unknown> = {},
+): Promise<Json> {
+  const { shopDomain: storeDomain, accessToken } = await getAccessToken(clientId);
+  const { apiVersion } = config.shopify;
   const url = `https://${storeDomain}/admin/api/${apiVersion}/graphql.json`;
   for (let attempt = 0; attempt < 5; attempt++) {
     const res = await fetch(url, {
@@ -153,7 +156,7 @@ export function toChannelOrder(o: Json) {
 const MAX_ORDER_PAGES = 100; // 2,000 orders per sync
 const MAX_VARIANT_PAGES = 50; // 5,000 variants per sync
 
-export async function syncShopify(): Promise<Channel.ChannelSyncState> {
+export async function syncShopify(clientId: string): Promise<Channel.ChannelSyncState> {
   const since = new Date(Date.now() - config.shopify.syncLookbackDays * 86400000).toISOString().slice(0, 10);
   const query = `created_at:>=${since}`;
   const counts = { orders: 0, inventory: 0, returns: 0 };
@@ -164,11 +167,11 @@ export async function syncShopify(): Promise<Channel.ChannelSyncState> {
     // Orders + refunds
     let after: string | null = null;
     for (let page = 0; page < MAX_ORDER_PAGES; page++) {
-      const data = await graphql(ORDERS_QUERY, { after, query });
+      const data = await graphql(clientId, ORDERS_QUERY, { after, query });
       for (const o of data.orders.nodes as Json[]) {
         const order = toChannelOrder(o);
         orderNames.set(order.orderId, order.orderNumber);
-        await Channel.saveOrder("shopify", order);
+        await Channel.saveOrder("shopify", order, clientId);
         counts.orders++;
         for (const r of (o.refunds ?? []) as Json[]) {
           await Channel.saveReturn("shopify", {
@@ -180,7 +183,7 @@ export async function syncShopify(): Promise<Channel.ChannelSyncState> {
             reason: r.note ?? null,
             amount: money(r.totalRefundedSet),
             createdAt: String(r.createdAt),
-          });
+          }, clientId);
           counts.returns++;
         }
       }
@@ -192,7 +195,7 @@ export async function syncShopify(): Promise<Channel.ChannelSyncState> {
     try {
       after = null;
       for (let page = 0; page < MAX_ORDER_PAGES; page++) {
-        const data = await graphql(RETURNS_QUERY, { after, query });
+        const data = await graphql(clientId, RETURNS_QUERY, { after, query });
         for (const o of data.orders.nodes as Json[]) {
           for (const r of (o.returns?.nodes ?? []) as Json[]) {
             await Channel.saveReturn("shopify", {
@@ -205,7 +208,7 @@ export async function syncShopify(): Promise<Channel.ChannelSyncState> {
               amount: 0,
               // Shopify's Return has no creation date here; the order date keeps it stable across syncs.
               createdAt: String(o.createdAt),
-            });
+            }, clientId);
             counts.returns++;
           }
         }
@@ -219,7 +222,7 @@ export async function syncShopify(): Promise<Channel.ChannelSyncState> {
     // Stock per variant
     after = null;
     for (let page = 0; page < MAX_VARIANT_PAGES; page++) {
-      const data = await graphql(VARIANTS_QUERY, { after });
+      const data = await graphql(clientId, VARIANTS_QUERY, { after });
       for (const v of data.productVariants.nodes as Json[]) {
         await Channel.saveInventory("shopify", {
           itemId: numericId(v.id),
@@ -229,7 +232,7 @@ export async function syncShopify(): Promise<Channel.ChannelSyncState> {
           quantity: v.inventoryQuantity ?? null,
           price: v.price != null ? Number(v.price) : null,
           active: String(v.product?.status ?? "ACTIVE").toUpperCase() === "ACTIVE",
-        });
+        }, clientId);
         counts.inventory++;
       }
       if (!data.productVariants.pageInfo.hasNextPage) break;
@@ -244,7 +247,7 @@ export async function syncShopify(): Promise<Channel.ChannelSyncState> {
         (notes.length ? ` ${notes.join(" ")}` : ""),
       counts,
     };
-    await Channel.saveSyncState("shopify", state);
+    await Channel.saveSyncState("shopify", state, clientId);
     return state;
   } catch (err: any) {
     const state: Channel.ChannelSyncState = {
@@ -253,7 +256,7 @@ export async function syncShopify(): Promise<Channel.ChannelSyncState> {
       lastSyncMessage: String(err?.message ?? err),
       counts,
     };
-    await Channel.saveSyncState("shopify", state);
+    await Channel.saveSyncState("shopify", state, clientId);
     return state;
   }
 }

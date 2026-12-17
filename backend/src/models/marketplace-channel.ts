@@ -13,14 +13,21 @@ export type Channel = "shopify" | "ajio";
 /** Order stages shown on the dashboard, in flow order. */
 export type ChannelStage = "New" | "Processing" | "Shipped" | "Delivered" | "Cancelled" | "Returned";
 
-const owner = (channel: Channel) => `CHANNEL_${channel.toUpperCase()}`;
-const gsi1pk = (channel: Channel) => `CLIENT#${owner(channel)}`;
+function owner(channel: Channel, clientId?: string): string {
+  if (channel === "shopify") {
+    if (!clientId) throw new Error("A customer ID is required for Shopify channel data.");
+    return `SHOPIFY_${clientId}`;
+  }
+  return `CHANNEL_${channel.toUpperCase()}`;
+}
 
-async function listType<T>(channel: Channel, entityType: string, limit: number): Promise<T[]> {
+const gsi1pk = (channel: Channel, clientId?: string) => `CLIENT#${owner(channel, clientId)}`;
+
+async function listType<T>(channel: Channel, entityType: string, limit: number, clientId?: string): Promise<T[]> {
   const out: T[] = [];
   let startKey: Record<string, any> | undefined;
   do {
-    const { items, lastKey } = await db.queryByGSI1(owner(channel), {
+    const { items, lastKey } = await db.queryByGSI1(owner(channel, clientId), {
       entityType,
       limit: Math.min(1000, limit - out.length),
       reverse: true,
@@ -48,6 +55,7 @@ export interface ChannelOrder {
   gsi1sk: string;
   entityType: "MarketplaceChannelOrder";
   channel: Channel;
+  clientId?: string;
   /** The marketplace's own id. */
   orderId: string;
   /** Number shown to people, e.g. Shopify "#1001". */
@@ -72,13 +80,16 @@ export interface ChannelOrder {
 export async function saveOrder(
   channel: Channel,
   data: Omit<ChannelOrder, "pk" | "sk" | "gsi1pk" | "gsi1sk" | "entityType" | "channel" | "updatedAt">,
+  clientId?: string,
 ): Promise<void> {
-  const key = `MARKETPLACE_CHANNEL_ORDER#${channel}#${data.orderId}`;
+  const recordOwner = owner(channel, clientId);
+  const key = `MARKETPLACE_CHANNEL_ORDER#${channel}#${channel === "shopify" ? `${recordOwner}#` : ""}${data.orderId}`;
   await db.putItem({
     ...data,
+    ...(clientId ? { clientId } : {}),
     pk: key,
     sk: key,
-    gsi1pk: gsi1pk(channel),
+    gsi1pk: gsi1pk(channel, clientId),
     gsi1sk: `MarketplaceChannelOrder#${data.orderDate}#${data.orderId}`,
     entityType: "MarketplaceChannelOrder",
     channel,
@@ -86,8 +97,8 @@ export async function saveOrder(
   });
 }
 
-export const listOrders = (channel: Channel, limit = 5000) =>
-  listType<ChannelOrder>(channel, "MarketplaceChannelOrder", limit);
+export const listOrders = (channel: Channel, clientId?: string, limit = 5000) =>
+  listType<ChannelOrder>(channel, "MarketplaceChannelOrder", limit, clientId);
 
 // ── Inventory ────────────────────────────────────────────────────────────────
 
@@ -98,6 +109,7 @@ export interface ChannelInventory {
   gsi1sk: string;
   entityType: "MarketplaceChannelInventory";
   channel: Channel;
+  clientId?: string;
   /** Marketplace id of the variant / listing. */
   itemId: string;
   sku: string;
@@ -112,13 +124,16 @@ export interface ChannelInventory {
 export async function saveInventory(
   channel: Channel,
   data: Omit<ChannelInventory, "pk" | "sk" | "gsi1pk" | "gsi1sk" | "entityType" | "channel" | "updatedAt">,
+  clientId?: string,
 ): Promise<void> {
-  const key = `MARKETPLACE_CHANNEL_INVENTORY#${channel}#${data.itemId}#${data.location}`;
+  const recordOwner = owner(channel, clientId);
+  const key = `MARKETPLACE_CHANNEL_INVENTORY#${channel}#${channel === "shopify" ? `${recordOwner}#` : ""}${data.itemId}#${data.location}`;
   await db.putItem({
     ...data,
+    ...(clientId ? { clientId } : {}),
     pk: key,
     sk: key,
-    gsi1pk: gsi1pk(channel),
+    gsi1pk: gsi1pk(channel, clientId),
     gsi1sk: `MarketplaceChannelInventory#${data.sku || data.itemId}#${data.location}`,
     entityType: "MarketplaceChannelInventory",
     channel,
@@ -126,8 +141,8 @@ export async function saveInventory(
   });
 }
 
-export const listInventory = (channel: Channel, limit = 5000) =>
-  listType<ChannelInventory>(channel, "MarketplaceChannelInventory", limit);
+export const listInventory = (channel: Channel, clientId?: string, limit = 5000) =>
+  listType<ChannelInventory>(channel, "MarketplaceChannelInventory", limit, clientId);
 
 // ── Returns / refunds ────────────────────────────────────────────────────────
 
@@ -138,6 +153,7 @@ export interface ChannelReturn {
   gsi1sk: string;
   entityType: "MarketplaceChannelReturn";
   channel: Channel;
+  clientId?: string;
   returnId: string;
   orderId: string;
   orderNumber: string;
@@ -153,13 +169,16 @@ export interface ChannelReturn {
 export async function saveReturn(
   channel: Channel,
   data: Omit<ChannelReturn, "pk" | "sk" | "gsi1pk" | "gsi1sk" | "entityType" | "channel" | "updatedAt">,
+  clientId?: string,
 ): Promise<void> {
-  const key = `MARKETPLACE_CHANNEL_RETURN#${channel}#${data.returnId}`;
+  const recordOwner = owner(channel, clientId);
+  const key = `MARKETPLACE_CHANNEL_RETURN#${channel}#${channel === "shopify" ? `${recordOwner}#` : ""}${data.returnId}`;
   await db.putItem({
     ...data,
+    ...(clientId ? { clientId } : {}),
     pk: key,
     sk: key,
-    gsi1pk: gsi1pk(channel),
+    gsi1pk: gsi1pk(channel, clientId),
     gsi1sk: `MarketplaceChannelReturn#${data.createdAt}#${data.returnId}`,
     entityType: "MarketplaceChannelReturn",
     channel,
@@ -167,8 +186,8 @@ export async function saveReturn(
   });
 }
 
-export const listReturns = (channel: Channel, limit = 5000) =>
-  listType<ChannelReturn>(channel, "MarketplaceChannelReturn", limit);
+export const listReturns = (channel: Channel, clientId?: string, limit = 5000) =>
+  listType<ChannelReturn>(channel, "MarketplaceChannelReturn", limit, clientId);
 
 // ── Sync state ───────────────────────────────────────────────────────────────
 
@@ -179,10 +198,11 @@ export interface ChannelSyncState {
   counts: { orders: number; inventory: number; returns: number } | null;
 }
 
-const syncKey = (channel: Channel) => `MARKETPLACE_CHANNEL_SYNC#${channel}`;
+const syncKey = (channel: Channel, clientId?: string) =>
+  `MARKETPLACE_CHANNEL_SYNC#${channel}${channel === "shopify" ? `#${owner(channel, clientId)}` : ""}`;
 
-export async function getSyncState(channel: Channel): Promise<ChannelSyncState> {
-  const item = (await db.getItem(syncKey(channel))) as any;
+export async function getSyncState(channel: Channel, clientId?: string): Promise<ChannelSyncState> {
+  const item = (await db.getItem(syncKey(channel, clientId))) as any;
   return {
     lastSyncAt: item?.lastSyncAt ?? null,
     lastSyncOk: item?.lastSyncOk ?? null,
@@ -191,12 +211,14 @@ export async function getSyncState(channel: Channel): Promise<ChannelSyncState> 
   };
 }
 
-export async function saveSyncState(channel: Channel, state: ChannelSyncState): Promise<void> {
+export async function saveSyncState(channel: Channel, state: ChannelSyncState, clientId?: string): Promise<void> {
+  const key = syncKey(channel, clientId);
   await db.putItem({
-    pk: syncKey(channel),
-    sk: syncKey(channel),
+    pk: key,
+    sk: key,
     entityType: "MarketplaceChannelSync",
     channel,
+    ...(clientId ? { clientId } : {}),
     ...state,
   });
 }

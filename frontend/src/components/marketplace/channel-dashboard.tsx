@@ -120,6 +120,7 @@ interface ChannelStatus {
   connected: boolean;
   account: string | null;
   canSync: boolean;
+  canConnect: boolean;
   notConnectedMessage: string;
   syncing: boolean;
   lastSyncAt: string | null;
@@ -305,12 +306,14 @@ export function ChannelDashboard({
   const qc = useQueryClient();
   const [range, setRange] = useState<string>("Last 30 days");
   const [tab, setTab] = useState("overview");
+  const [shopDomain, setShopDomain] = useState("");
 
   const q = useQuery<DashboardData>({
     queryKey: ["channel", channel],
     queryFn: () => api.channels.dashboard(channel),
     refetchInterval: (query) => (query.state.data?.status?.syncing ? 3000 : false),
   });
+  const status = q.data?.status;
   const sync = useMutation({
     mutationFn: () => api.channels.sync(channel),
     onSuccess: () => {
@@ -319,8 +322,14 @@ export function ChannelDashboard({
     },
     onError: (e: Error) => toast.error(e.message),
   });
+  const connectShopify = useMutation({
+    mutationFn: () => api.channels.connectShopify(shopDomain.trim() || status?.account || ""),
+    onSuccess: (result: { authorizationUrl: string }) => {
+      window.location.assign(result.authorizationUrl);
+    },
+    onError: (e: Error) => toast.error(e.message),
+  });
 
-  const status = q.data?.status;
   const orders = useMemo(
     () => (q.data?.orders ?? []).filter((o) => inRange(o.orderDate, range)),
     [q.data, range],
@@ -340,17 +349,40 @@ export function ChannelDashboard({
             <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
               {title}
             </h1>
-            {status?.canSync ? (
+            {channel === "shopify" && !status?.connected ? (
               <Button
                 size="sm"
                 className="h-8 px-3.5 text-xs"
-                disabled={syncing}
-                onClick={() => sync.mutate()}
+                disabled={!status?.canConnect || !shopDomain.trim() || connectShopify.isPending}
+                onClick={() => connectShopify.mutate()}
                 style={{ background: accent }}
               >
-                <RefreshCw className={cn("mr-1.5 h-3.5 w-3.5", syncing && "animate-spin")} />
-                {syncing ? "Syncing…" : "Sync Now"}
+                {connectShopify.isPending ? "Connecting…" : "Connect Shopify"}
               </Button>
+            ) : status?.canSync ? (
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  className="h-8 px-3.5 text-xs"
+                  disabled={syncing}
+                  onClick={() => sync.mutate()}
+                  style={{ background: accent }}
+                >
+                  <RefreshCw className={cn("mr-1.5 h-3.5 w-3.5", syncing && "animate-spin")} />
+                  {syncing ? "Syncing…" : "Sync Now"}
+                </Button>
+                {channel === "shopify" && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-8 px-3.5 text-xs"
+                    disabled={!status.canConnect || connectShopify.isPending}
+                    onClick={() => connectShopify.mutate()}
+                  >
+                    {connectShopify.isPending ? "Reconnecting…" : "Reconnect"}
+                  </Button>
+                )}
+              </div>
             ) : (
               <Button
                 size="sm"
@@ -384,9 +416,33 @@ export function ChannelDashboard({
               <Clock className="h-3.5 w-3.5" />
               {status?.lastSyncAt ? `Last synced: ${when(status.lastSyncAt)}` : "Not synced yet"}
             </div>
+            {channel === "shopify" && status?.connected && status.account && (
+              <div className="text-xs text-emerald-700 dark:text-emerald-400">
+                Connected to {status.account}
+              </div>
+            )}
           </div>
         </div>
       </header>
+
+      {channel === "shopify" && !status?.connected && !q.isLoading && (
+        <div className="border-b border-slate-200 bg-white px-4 py-4 dark:border-slate-800 dark:bg-slate-900 sm:px-6 lg:px-8">
+          <div className="flex max-w-xl flex-col gap-2">
+            <label htmlFor="shopify-store-domain" className="text-sm font-medium text-slate-800 dark:text-slate-200">
+              Shopify store domain
+            </label>
+            <Input
+              id="shopify-store-domain"
+              value={shopDomain}
+              onChange={(event) => setShopDomain(event.target.value)}
+              placeholder="your-store.myshopify.com"
+              autoComplete="url"
+              disabled={!status?.canConnect || connectShopify.isPending}
+            />
+            <p className="text-xs text-slate-500">{status?.notConnectedMessage}</p>
+          </div>
+        </div>
+      )}
 
       {status?.connected && status.lastSyncOk === false && (
         <div className="border-b border-rose-200 bg-rose-50 px-4 py-3 text-xs dark:border-rose-800/50 dark:bg-rose-900/20 sm:px-6 lg:px-8">

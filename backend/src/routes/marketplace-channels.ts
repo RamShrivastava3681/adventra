@@ -11,12 +11,21 @@ import { Router, Request, Response } from "express";
 import { authMiddleware } from "../middleware/auth.js";
 import { config } from "../config.js";
 import * as ChannelModel from "../models/marketplace-channel.js";
+import * as ShopifyConnection from "../models/shopify-connection.js";
 import { syncShopify } from "../services/shopify-api.service.js";
+import {
+  callbackUrl,
+  createAuthorizationUrl,
+  exchangeAuthorizationCode,
+  normalizeShopDomain,
+  ShopifyOAuthError,
+  verifyCallbackHmac,
+} from "../services/shopify-oauth.service.js";
 
 const router = Router();
 
 const CHANNELS: ChannelModel.Channel[] = ["shopify", "ajio"];
-const running = new Set<ChannelModel.Channel>();
+const running = new Set<string>();
 
 function channelOf(req: Request, res: Response): ChannelModel.Channel | null {
   const ch = String(req.params.channel).toLowerCase() as ChannelModel.Channel;
@@ -27,21 +36,26 @@ function channelOf(req: Request, res: Response): ChannelModel.Channel | null {
   return ch;
 }
 
-function connection(channel: ChannelModel.Channel) {
+function connection(
+  channel: ChannelModel.Channel,
+  shopifyConnection?: ShopifyConnection.ShopifyConnection | null,
+) {
   if (channel === "shopify") {
-    const s = config.shopify;
     return {
-      connected: s.isConfigured,
-      account: s.storeDomain || null,
-      canSync: s.isConfigured,
-      notConnectedMessage:
-        "Connect the Shopify store: create a custom app in Shopify admin (Settings → Apps → Develop apps) with read_orders, read_products, read_inventory and read_returns, then set SHOPIFY_STORE_DOMAIN and SHOPIFY_ADMIN_ACCESS_TOKEN on the server.",
+      connected: Boolean(shopifyConnection),
+      account: shopifyConnection?.shopDomain ?? null,
+      canSync: Boolean(shopifyConnection),
+      canConnect: config.shopify.oauthConfigured,
+      notConnectedMessage: config.shopify.oauthConfigured
+        ? "Connect your Shopify store to sync its orders, inventory and returns."
+        : "Shopify OAuth is not configured. Set SHOPIFY_API_KEY and SHOPIFY_API_SECRET on the server.",
     };
   }
   const a = config.ajio;
   return {
     connected: a.isConfigured,
     account: a.sellerId || null,
+    canConnect: false,
     // No AJIO API client yet: AJIO shares API access and docs only after OMS approval.
     canSync: false,
     notConnectedMessage:
@@ -49,20 +63,93 @@ function connection(channel: ChannelModel.Channel) {
   };
 }
 
+router.post("/shopify/oauth/start", authMiddleware, async (req: Request, res: Response) => {
+  try {
+    const clientId = req.user!.userId;
+    const shopDomain = normalizeShopDomain(req.body?.shop);
+    const existing = await ShopifyConnection.getConnection(clientId);
+    if (existing && existing.shopDomain !== shopDomain) {
+      return res.status(409).json({
+        success: false,
+        error: `This Adventra customer is already connected to ${existing.shopDomain}.`,
+      });
+    }
+    const authorizationUrl = await createAuthorizationUrl(clientId, shopDomain);
+    return res.json({ success: true, authorizationUrl });
+  } catch (err) {
+    if (err instanceof ShopifyOAuthError) {
+      const status = err.message.includes("not configured") ? 503 : 400;
+      return res.status(status).json({ success: false, error: err.message });
+    }
+    console.error("[shopify] Could not start OAuth:", err);
+    return res.status(500).json({ success: false, error: "Could not start Shopify authorization." });
+  }
+});
+
+router.get("/shopify/oauth/callback", async (req: Request, res: Response) => {
+  try {
+    const params = new URLSearchParams(req.originalUrl.split("?")[1] ?? "");
+    const hmac = params.get("hmac");
+    const shopDomain = normalizeShopDomain(params.get("shop"));
+    const code = params.get("code");
+    const state = params.get("state");
+
+    if (!verifyCallbackHmac(req.originalUrl, hmac)) {
+      return res.status(401).json({ success: false, error: "Shopify authorization signature is invalid." });
+    }
+    if (!code || !state) {
+      return res.status(400).json({ success: false, error: "Shopify authorization response is incomplete." });
+    }
+
+    const pending = await ShopifyConnection.getOAuthState(state);
+    if (!pending || pending.shopDomain !== shopDomain) {
+      return res.status(400).json({ success: false, error: "Shopify authorization state is invalid or expired." });
+    }
+    const consumed = await ShopifyConnection.consumeOAuthState(state);
+    if (!consumed || consumed.clientId !== pending.clientId) {
+      return res.status(400).json({ success: false, error: "Shopify authorization state has already been used." });
+    }
+
+    const existing = await ShopifyConnection.getConnection(consumed.clientId);
+    if (existing && existing.shopDomain !== shopDomain) {
+      return res.status(409).json({ success: false, error: "This Adventra customer is already connected to another Shopify store." });
+    }
+
+    const tokens = await exchangeAuthorizationCode(shopDomain, code);
+    await ShopifyConnection.saveConnection(consumed.clientId, { shopDomain, ...tokens });
+    return res.redirect(303, `${config.appUrl}/app/shopify-dashboard?shopify=connected`);
+  } catch (err) {
+    if (err instanceof ShopifyOAuthError) {
+      return res.status(400).json({ success: false, error: err.message });
+    }
+    console.error("[shopify] OAuth callback failed:", err);
+    return res.status(500).json({ success: false, error: "Shopify connection failed. Return to Adventra and try again." });
+  }
+});
+
 router.get("/channels/:channel/dashboard", authMiddleware, async (req: Request, res: Response) => {
   try {
     const channel = channelOf(req, res);
     if (!channel) return;
+    const clientId = req.user!.userId;
+    const shopifyConnection =
+      channel === "shopify" ? await ShopifyConnection.getConnection(clientId) : null;
     const [orders, inventory, returns, sync] = await Promise.all([
-      ChannelModel.listOrders(channel),
-      ChannelModel.listInventory(channel),
-      ChannelModel.listReturns(channel),
-      ChannelModel.getSyncState(channel),
+      ChannelModel.listOrders(channel, channel === "shopify" ? clientId : undefined),
+      ChannelModel.listInventory(channel, channel === "shopify" ? clientId : undefined),
+      ChannelModel.listReturns(channel, channel === "shopify" ? clientId : undefined),
+      ChannelModel.getSyncState(channel, channel === "shopify" ? clientId : undefined),
     ]);
-    const strip = <T extends Record<string, any>>({ pk, sk, gsi1pk, gsi1sk, entityType, ...rest }: T) => rest;
+    const strip = <T extends Record<string, any>>(
+      { pk, sk, gsi1pk, gsi1sk, entityType, clientId: _clientId, ...rest }: T,
+    ) => rest;
     res.json({
       success: true,
-      status: { ...connection(channel), syncing: running.has(channel), ...sync },
+      status: {
+        ...connection(channel, shopifyConnection),
+        syncing: running.has(`${channel}:${channel === "shopify" ? clientId : "shared"}`),
+        ...sync,
+      },
       orders: orders.map(strip),
       inventory: inventory.map(strip),
       returns: returns.map(strip),
@@ -75,15 +162,19 @@ router.get("/channels/:channel/dashboard", authMiddleware, async (req: Request, 
 router.post("/channels/:channel/sync", authMiddleware, async (req: Request, res: Response) => {
   const channel = channelOf(req, res);
   if (!channel) return;
-  const conn = connection(channel);
+  const clientId = req.user!.userId;
+  const shopifyConnection =
+    channel === "shopify" ? await ShopifyConnection.getConnection(clientId) : null;
+  const conn = connection(channel, shopifyConnection);
   if (!conn.canSync) return res.status(400).json({ success: false, error: conn.notConnectedMessage });
-  if (running.has(channel)) return res.json({ success: true, started: false, message: "A sync is already running" });
+  const runningKey = `${channel}:${channel === "shopify" ? clientId : "shared"}`;
+  if (running.has(runningKey)) return res.json({ success: true, started: false, message: "A sync is already running" });
 
-  running.add(channel);
-  const job = channel === "shopify" ? syncShopify() : Promise.reject(new Error("No sync for this channel"));
+  running.add(runningKey);
+  const job = channel === "shopify" ? syncShopify(clientId) : Promise.reject(new Error("No sync for this channel"));
   job
     .catch((err) => console.error(`[${channel}] sync failed:`, err?.message))
-    .finally(() => running.delete(channel));
+    .finally(() => running.delete(runningKey));
   res.status(202).json({ success: true, started: true });
 });
 

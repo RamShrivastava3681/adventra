@@ -292,7 +292,7 @@ unchanged.
 
 ---
 
-## Shopify & AJIO (shared channel dashboard)
+## Shopify & AJIO channel dashboard
 
 Base path: `/api/channels/:channel` where `:channel` is `shopify` or `ajio`.
 
@@ -301,11 +301,27 @@ Base path: `/api/channels/:channel` where `:channel` is `shopify` or `ajio`.
 | GET | `/channels/:channel/dashboard` | Status + orders + inventory + returns |
 | POST | `/channels/:channel/sync` | Start a background sync (202 Accepted) |
 
-Shopify sync requires `SHOPIFY_STORE_DOMAIN` and `SHOPIFY_ADMIN_ACCESS_TOKEN`.
+Shopify OAuth endpoints:
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/shopify/oauth/start` | Authenticated; body `{ "shop": "store.myshopify.com" }`; returns Shopify authorization URL |
+| GET | `/shopify/oauth/callback` | Validates Shopify HMAC/state, exchanges the authorization code, and stores the connection for the authenticated customer |
+
+Each Shopify connection, sync state, and synced channel record is scoped to the
+authenticated Adventra user (the platform's current customer key). One store
+can be connected per user. Configure `SHOPIFY_API_KEY` and
+`SHOPIFY_API_SECRET` on the backend. In the Shopify app configuration, set the
+callback URL to `https://<app-domain>/api/shopify/oauth/callback`. Token refresh
+is handled by the backend; tokens must never be returned to the browser.
+
 AJIO has no public seller API — `canSync` is false until AJIO shares API
 access.
 
-**Database entities:** `MarketplaceChannel`
+**Database entities:** `ShopifyConnection`, `ShopifyOAuthState`,
+`MarketplaceChannelOrder`, `MarketplaceChannelInventory`,
+`MarketplaceChannelReturn`, `MarketplaceChannelSync` (Shopify records are
+customer-scoped)
 
 **Configuration (from `backend/.env`):**
 
@@ -314,7 +330,7 @@ access.
 | Amazon SP-API | `AMAZON_CLIENT_ID`, `AMAZON_CLIENT_SECRET`, `AMAZON_REFRESH_TOKEN`, `AMAZON_MARKETPLACE_ID`, `AMAZON_SELLER_ID` |
 | Flipkart | `FLIPKART_APP_ID`, `FLIPKART_APP_SECRET`, `FLIPKART_SELLER_ID` |
 | Myntra | `MYNTRA_MERCHANT_ID`, `MYNTRA_SECRET_KEY`, `MYNTRA_OUTBOUND_TOKEN` |
-| Shopify | `SHOPIFY_STORE_DOMAIN`, `SHOPIFY_ADMIN_ACCESS_TOKEN` |
+| Shopify OAuth | `SHOPIFY_API_KEY`, `SHOPIFY_API_SECRET` |
 | AJIO | `AJIO_API_BASE_URL`, `AJIO_SELLER_ID`, `AJIO_API_KEY` |
 
 No production secrets are recorded in this documentation.
