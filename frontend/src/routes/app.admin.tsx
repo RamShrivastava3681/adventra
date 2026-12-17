@@ -41,6 +41,8 @@ export const Route = createFileRoute("/app/admin")({
 const ROLE_OPTIONS = [
   { value: "sales_rep", label: "Salesman" },
   { value: "operations", label: "Operations" },
+  { value: "procurement", label: "Procurement" },
+  { value: "warehouse", label: "Warehouse" },
   { value: "checker", label: "Checker" },
   { value: "treasury", label: "Treasury" },
   { value: "reporting_manager", label: "Reporting Manager" },
@@ -50,6 +52,8 @@ const ROLE_OPTIONS = [
 const ROLE_COLORS: Record<string, string> = {
   super_admin: "bg-amber-500/10 text-amber-600 dark:text-amber-400",
   sales_rep: "bg-blue-100 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300",
+  procurement: "bg-primary-soft text-primary",
+  warehouse: "bg-primary-soft text-primary",
   operations: "bg-primary-soft text-[#0a4a8a] dark:text-[#63baff]",
   checker: "bg-warning/10 text-warning",
   treasury: "bg-primary/10 text-primary",
@@ -61,6 +65,8 @@ const ROLE_LABELS: Record<string, string> = {
   super_admin: "Super Admin",
   sales_rep: "Salesman",
   operations: "Operations",
+  procurement: "Procurement",
+  warehouse: "Warehouse",
   checker: "Checker",
   treasury: "Treasury",
   reporting_manager: "Reporting Mgr",
@@ -1057,11 +1063,11 @@ function AdminPage() {
             </div>
           )}
           <p className="mt-3 text-[10px] text-muted-foreground">
-            Checkers approve newly submitted invoices into the funding queue (maker–checker).
-            Treasury then pays supplier advances on approval, settles balances on the due date, and
+            Purchase invoice recorders may approve their own bills. Credit notes need a different checker or administrator.
+            Treasury pays supplier advances on approval, settles balances on the due date, and
             records customer receipts. Marking an invoice paid closes it and removes it from the
-            queue. New roles (Operations, Reporting Manager) are placeholders — working permissions
-            can be configured later. Creating and deleting users is restricted to the super admin.
+            queue. Only admins, Procurement and Warehouse can edit the catalogue. Assign the relevant
+            role to Operations users who manage products. Only the super admin can create or delete users.
           </p>
 
           {/* Delete-user confirmation */}

@@ -1,3 +1,4 @@
+import { recordViewSearch, useReportRecord } from "@/hooks/useReportRecord";
 import { createFileRoute } from "@tanstack/react-router";
 import {
   PaymentTermsFields,
@@ -57,6 +58,7 @@ import {
 
 export const Route = createFileRoute("/app/debtors")({
   component: DebtorsPage,
+  validateSearch: recordViewSearch,
 });
 
 const COUNTRIES = [
@@ -152,13 +154,15 @@ export function DebtorsPage() {
     },
   });
 
+  useReportRecord("/app/debtors", debtorsQ.data, setViewing);
+
   const invoicesQ = useQuery({
     queryKey: ["invoices-for-debtors"],
     queryFn: async () => {
       const data = (await api.invoices.list()) as Array<Record<string, unknown>>;
       return data.map((invoice) => ({
         debtor_id: String(invoice.debtorId ?? invoice.debtor_id ?? "") || null,
-        amount: Number(invoice.amount ?? 0),
+        amount: Math.max(0, Number(invoice.amount ?? 0) - Number(invoice.amount_received ?? 0) - Number(invoice.credit_applied ?? 0)),
         status: String(invoice.status ?? "").toLowerCase(),
         due_date: String(invoice.dueDate ?? invoice.due_date ?? "") || null,
         activity_date:
@@ -182,10 +186,11 @@ export function DebtorsPage() {
     staleTime: 60_000,
   });
 
+  const creditQ = useQuery({ queryKey: ["credit-debit-notes"], queryFn: () => api.creditDebitNotes.list() });
   const customers = debtorsQ.data ?? EMPTY_CUSTOMERS;
   const invoices = invoicesQ.data ?? EMPTY_CUSTOMER_INVOICES;
   const openInvoices = useMemo(
-    () => invoices.filter((invoice) => invoice.status !== "paid" && invoice.status !== "rejected"),
+    () => invoices.filter((invoice) => !["paid", "rejected", "draft", "cancelled"].includes(invoice.status)),
     [invoices],
   );
   const exposureByCustomer = useMemo(() => {
@@ -194,8 +199,14 @@ export function DebtorsPage() {
       if (!invoice.debtor_id) continue;
       totals.set(invoice.debtor_id, (totals.get(invoice.debtor_id) ?? 0) + invoice.amount);
     }
+    for (const note of creditQ.data ?? []) {
+      if (!note.debtor_id || !(note.remaining_credit > 0)) continue;
+      const balance = (totals.get(note.debtor_id) || 0) - Number(note.remaining_credit);
+      if (balance > 0) totals.set(note.debtor_id, balance);
+      else totals.delete(note.debtor_id);
+    }
     return totals;
-  }, [openInvoices]);
+  }, [openInvoices, creditQ.data]);
   const exposureFor = (id: string) => exposureByCustomer.get(id) ?? 0;
   const overdueExposure = openInvoices
     .filter(isInvoiceOverdue)
@@ -970,6 +981,7 @@ function DebtorModal({
     website: debtor?.website ?? "",
     contact_name: debtor?.contact_name ?? "",
     contact_email: debtor?.contact_email ?? "",
+    reminders_disabled: debtor?.reminders_disabled ?? false,
     contact_designation: debtor?.contact_designation ?? "",
     contact_phone: debtor?.contact_phone ?? "",
     salesman_name: debtor?.salesman_name ?? "",
@@ -1108,6 +1120,7 @@ function DebtorModal({
       website: form.website || null,
       contactName: form.contact_name || null,
       contactEmail: form.contact_email || null,
+      remindersDisabled: form.reminders_disabled,
       contactDesignation: form.contact_designation || null,
       contactPhone: form.contact_phone || null,
       salesmanName: form.salesman_name || null,
@@ -1617,6 +1630,20 @@ function DebtorModal({
                 />
               </L>
             </div>
+            <label className="mt-3 flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                className="mt-1 accent-primary"
+                checked={!!form.reminders_disabled}
+                onChange={(e) => setForm({ ...form, reminders_disabled: e.target.checked })}
+              />
+              <span>
+                Turn off payment reminders for this customer
+                <span className="block text-xs text-muted-foreground">
+                  Internal alerts and admin emails will continue.
+                </span>
+              </span>
+            </label>
           </Section>
 
           <Section title="Assigned salesman">
@@ -1951,6 +1978,7 @@ function DebtorDetailModal({
             <D label="Contact name" value={debtor.contact_name ?? "—"} />
             <D label="Designation" value={debtor.contact_designation ?? "—"} />
             <D label="Contact email" value={debtor.contact_email ?? "—"} />
+            <D label="Payment reminders" value={debtor.reminders_disabled ? "Off" : "Use company settings"} />
             <D label="Contact phone" value={debtor.contact_phone ?? "—"} />
           </div>
           {(debtor.salesman_name || debtor.salesman_phone || debtor.salesman_email) && (

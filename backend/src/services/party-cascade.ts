@@ -184,6 +184,11 @@ export async function cascadeDeleteCustomer(
   const partyInvoices = (invoices as any[]).filter(
     (i) => inScope(i, clientScope) && String(i.debtorId ?? "") === debtorId,
   );
+  // Check before removing any associated records. An issued invoice or its
+  // correction history must not disappear through a customer deletion.
+  if (partyInvoices.some((i) => i.status !== "draft" || i.irn || i.marketplace)) {
+    throw Object.assign(new Error("This customer has retained invoices. Keep the customer and use a credit note or reversal to correct an issued invoice."), { status: 409 });
+  }
   const invoiceIds = new Set(partyInvoices.map((i) => String(i.id)));
 
   const partyProformas = (proformas as any[]).filter(

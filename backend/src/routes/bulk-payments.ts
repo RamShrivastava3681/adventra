@@ -6,7 +6,6 @@ import * as db from "../dynamodb.js";
 import * as AuditLog from "../models/audit-log.js";
 import * as Invoice from "../models/invoice.js";
 import * as PurchaseInvoice from "../models/purchase-invoice.js";
-import * as CDNote from "../models/credit-debit-note.js";
 import * as Debtor from "../models/debtor.js";
 import * as Vendor from "../models/vendor.js";
 import * as Supplier from "../models/supplier.js";
@@ -71,15 +70,6 @@ async function partiallyPayPurchaseInvoice(inv: PurchaseInvoice.PurchaseInvoice,
   return PurchaseInvoice.update(inv.id, { amountPaid: (Number(inv.amountPaid) || 0) + amount });
 }
 
-async function settleCreditNote(noteId: string): Promise<{ ok: boolean; error?: string }> {
-  const note = await CDNote.get(noteId);
-  if (!note) return { ok: false, error: "Credit note not found" };
-  if (note.kind !== "credit") return { ok: false, error: "Only credit notes can be settled as credit" };
-  if (note.status !== "approved") return { ok: false, error: `Credit note status is "${note.status}", must be approved` };
-  await CDNote.update(noteId, { status: "applied" });
-  return { ok: true };
-}
-
 type Closed = { id: string; invoiceNumber: string; amount: number; latePaymentDays: number };
 type Partial = { id: string; invoiceNumber: string; amountPaid: number; remaining: number };
 type Skipped = { id: string; invoiceNumber: string; reason: string };
@@ -142,6 +132,9 @@ const processPurchaseSchema = z.object({
 router.post("/bulk-payments/process-purchase", requireBulkPayWrite, async (req: Request, res: Response) => {
   try {
     const parsed = processPurchaseSchema.parse(req.body);
+    if (parsed.settleCreditNoteIds.length) {
+      return res.status(400).json({ error: "Customer credits cannot be applied to a supplier payment" });
+    }
     const scope = effectiveListScope(req);
 
     const vendor = await Vendor.get(parsed.vendorId);
@@ -219,12 +212,6 @@ router.post("/bulk-payments/process-purchase", requireBulkPayWrite, async (req: 
 
     const settledCredits: string[] = [];
     const creditErrors: Array<{ id: string; error: string }> = [];
-    for (const noteId of parsed.settleCreditNoteIds) {
-      const r = await settleCreditNote(noteId);
-      if (r.ok) settledCredits.push(noteId);
-      else creditErrors.push({ id: noteId, error: r.error ?? "Failed to settle" });
-    }
-
     const record = await BulkPayment.create({
       clientId: (req as any).user.userId,
       debtorId: debtorKey,
@@ -267,7 +254,7 @@ router.post("/bulk-payments/process-purchase", requireBulkPayWrite, async (req: 
 router.get("/bulk-payments/balance/:debtorId", async (req: Request, res: Response) => {
   try {
     const payments = (await BulkPayment.list(effectiveListScope(req))).filter(
-      (p) => p.debtorId === req.params.debtorId && Number(p.remaining) > 0,
+      (p) => p.debtorId === req.params.debtorId && !p.proofId && Number(p.remaining) > 0,
     );
     res.json({ totalRemaining: payments.reduce((s, p) => s + Number(p.remaining), 0), paymentCount: payments.length });
   } catch (err: any) {

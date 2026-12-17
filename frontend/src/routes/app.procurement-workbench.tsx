@@ -343,13 +343,13 @@ const OPEN_PO_STATUSES = new Set([
 ]);
 
 /* Purchase-invoice statuses awaiting processing/approval (not terminal). */
-const PENDING_PI_STATUSES = new Set(["draft", "pending", "verified", "overdue", "disputed"]);
+const PENDING_PI_STATUSES = new Set(["draft", "pending", "verified"]);
 
 function ProcurementWorkbenchPage() {
-  const { isAdmin, isOperations, isClient, isChecker, isTreasury } = useAuth();
+  const { isAdmin, isSuperAdmin, isOperations, isClient, isChecker, isTreasury, roles } = useAuth();
   // Procurement (operations) records and owns supplier invoices — same rule
   // as the standalone page; everyone else stays read-only in this tab.
-  const invoicesReadOnly = !(isAdmin || isOperations || (isClient && !isChecker && !isTreasury));
+  const invoicesReadOnly = !(isAdmin || isSuperAdmin || isOperations || roles.includes("procurement") || (isClient && !isChecker && !isTreasury));
   const navigate = useNavigate();
   const [section, setSection] = useState<ProcSection>("workbench");
   const [query, setQuery] = useState("");
@@ -932,7 +932,7 @@ function ProcurementWorkbenchPage() {
                           Invoices awaiting approval
                         </div>
                         <div className="mt-0.5 text-xs text-muted-foreground">
-                          Need checker action
+                          The recorder can approve for payment
                         </div>
                       </div>
                       <span

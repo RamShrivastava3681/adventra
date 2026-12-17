@@ -45,6 +45,7 @@ export interface WorkflowTask {
   docStatus: string | null;
   ownerRole: string;
   assignedUser: string | null;
+  assignedUserName?: string | null;
   prevOwner: string | null;
   requiredAction: string;
   nextAction: string | null;
@@ -247,8 +248,22 @@ export async function touchTask(
   await db.updateItem(pk, sk, { ...patch, updatedAt: db.nowISO() });
 }
 
+/** Do not reopen or recreate a task that advanced while the queue was on screen. */
+export async function assignOpenTask(id: string, user: { id: string; name: string } | null) {
+  const { pk, sk } = taskKey(id);
+  return db.updateItemIf(
+    pk, sk,
+    { assignedUser: user?.id ?? null, assignedUserName: user?.name ?? null, updatedAt: db.nowISO() },
+    "#status = :open", { ":open": "open" }, true, { "#status": "status" },
+  ) as Promise<WorkflowTask | null>;
+}
+
+export function isDueToday(t: Pick<WorkflowTask, "dueDate" | "status">, today = db.todayDate()): boolean {
+  return t.status === "open" && t.dueDate?.slice(0, 10) === today;
+}
+
 export function isOverdue(t: Pick<WorkflowTask, "dueDate" | "status">, today = db.todayDate()): boolean {
-  return t.status === "open" && !!t.dueDate && t.dueDate < today;
+  return t.status === "open" && !!t.dueDate && t.dueDate.slice(0, 10) < today;
 }
 
 /** Mark the last overdue-reminder date on a task (fire-and-forget safe). */

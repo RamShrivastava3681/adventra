@@ -48,7 +48,11 @@ function redactQrConfidentialFields(value: unknown): unknown {
   if (typeof value !== "object" || value instanceof Date) return value;
   const result: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-    if (
+    if ((key === "bankDetails" || key === "bank_details") &&
+        (value as Record<string, unknown>).entityType === "PurchaseOrder") {
+      // Legacy advance proformas contain a snapshot of the seller bank text.
+      result[key] = null;
+    } else if (
       key === "signedQrPayload" ||
       key === "signed_qr_payload" ||
       key === "signedQrSignature" ||

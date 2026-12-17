@@ -278,7 +278,7 @@ function fulfilmentBadge(type: string) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export function FlipkartDashboardPage() {
-  const { user } = useAuth();
+  const { user, canSyncChannels } = useAuth();
   const queryClient = useQueryClient();
   const clientId = user?.id || "";
 
@@ -559,7 +559,8 @@ export function FlipkartDashboardPage() {
             size="sm"
             className="bg-[#2874F0] hover:bg-[#1a5bc4] text-white"
             onClick={() => syncMutation.mutate()}
-            disabled={syncMutation.isPending}
+            disabled={!canSyncChannels || syncMutation.isPending}
+            title={!canSyncChannels ? "Only operations and admins can sync" : undefined}
           >
             {syncMutation.isPending ? (
               <>

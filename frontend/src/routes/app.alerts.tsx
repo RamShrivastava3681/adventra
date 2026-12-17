@@ -185,7 +185,7 @@ function primaryRoleLabel(roles: string[] | undefined): string {
 function money(n: unknown): string {
   const v = Number(n);
   if (!Number.isFinite(v) || v <= 0) return "";
-  return `$${v.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+  return `₹${v.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
 }
 
 function refLabel(e: AuditEntry): string {
@@ -324,7 +324,7 @@ function relativeTime(iso: string | null): string {
 
 function AlertsPage() {
   const qc = useQueryClient();
-  const { isAdmin } = useAuth();
+  const { isAdmin, user } = useAuth();
 
   const [search, setSearch] = useState("");
   const [userFilter, setUserFilter] = useState("all");
@@ -332,7 +332,8 @@ function AlertsPage() {
   const [actionFilter, setActionFilter] = useState("all");
 
   const alertsQ = useQuery({
-    queryKey: ["alerts", "all"],
+    queryKey: ["alerts", "all", user?.id],
+    enabled: !!user?.id,
     queryFn: async () => {
       const data = await api.alerts.list();
       return (data ?? []).reverse();
@@ -349,14 +350,29 @@ function AlertsPage() {
     mutationFn: async (id: string) => {
       await api.alerts.markRead(id);
     },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["alerts"] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["alerts"] });
+      // The topbar unread badge has its own query; refresh it too.
+      qc.invalidateQueries({ queryKey: ["topbar-alerts"] });
+    },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Failed"),
+  });
+
+  const resolve = useMutation({
+    mutationFn: api.alerts.resolve,
+    onSuccess: () => toast.success("Alert resolved"),
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not resolve alert"),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ["alerts"] });
+      qc.invalidateQueries({ queryKey: ["topbar-alerts"] });
+    },
   });
 
   const generateAlerts = useMutation({
     mutationFn: async () => api.alerts.generate(),
     onSuccess: (res: any) => {
       qc.invalidateQueries({ queryKey: ["alerts"] });
+      qc.invalidateQueries({ queryKey: ["topbar-alerts"] });
       const count = res?.generated ?? res?.count ?? 0;
       toast.success(
         count > 0
@@ -603,6 +619,8 @@ function AlertsPage() {
                       key={`s-${item.alert.id}`}
                       alert={item.alert}
                       onMarkRead={(id) => markRead.mutate(id)}
+                      onResolve={isAdmin ? (id) => resolve.mutate(id) : undefined}
+                      resolving={resolve.isPending && resolve.variables === item.alert.id}
                     />
                   ),
                 )}
@@ -655,7 +673,12 @@ const ALERT_TYPE_META: Record<string, { label: string; cls: string }> = {
   },
 };
 
-function AlertRow({ alert, onMarkRead }: { alert: AlertItem; onMarkRead: (id: string) => void }) {
+function AlertRow({ alert, onMarkRead, onResolve, resolving }: {
+  alert: AlertItem;
+  onMarkRead: (id: string) => void;
+  onResolve?: (id: string) => void;
+  resolving: boolean;
+}) {
   const typeMeta = ALERT_TYPE_META[alert.type];
   return (
     <li className={`flex items-start gap-4 p-4 ${alert.is_read ? "opacity-60" : ""}`}>
@@ -679,12 +702,23 @@ function AlertRow({ alert, onMarkRead }: { alert: AlertItem; onMarkRead: (id: st
           </span>
         </div>
       </div>
+      {onResolve && (
+        <button
+          type="button"
+          title="Resolve this alert for the team"
+          disabled={resolving}
+          onClick={() => onResolve(alert.id)}
+          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs hover:bg-muted disabled:opacity-50"
+        >
+          <ShieldCheck className="h-3 w-3" /> Resolve
+        </button>
+      )}
       {!alert.is_read && (
         <button
           onClick={() => onMarkRead(alert.id)}
           className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border px-2.5 py-1 text-xs hover:bg-muted"
         >
-          <Check className="h-3 w-3" /> Mark read
+          <Check className="h-3 w-3" /> Mark read for me
         </button>
       )}
     </li>

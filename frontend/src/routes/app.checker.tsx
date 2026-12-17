@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import api from "@/lib/api-client";
+import { refreshReceivables } from "@/components/receivable-allocation";
 import { useAuth } from "@/lib/auth-context";
 import {
   PageHeader,
@@ -38,7 +39,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { InvoiceDetailModal, ProformaDetailModal, PurchaseOrderDetailModal } from "@/components/document-view";
+import { PurchaseOrderDetailModal } from "@/components/document-view";
 
 export const Route = createFileRoute("/app/checker")({
   component: CheckerPage,
@@ -51,7 +52,6 @@ export const Route = createFileRoute("/app/checker")({
  * Sales Orders (SO)   | salesperson_name               | created_at
  * Purchase Orders(PO) | buyer_name                     | created_at
  * Sales Invoices (SI) | salesperson_name (goods) / —   | created_at
- * Purchase InvoicesPI | — (client_id only)             | created_at
  * Proformas (PF)      | — (client_id only)             | created_at
  * Credit/Debit Notes  | — (client_id only)             | created_at
  *
@@ -62,24 +62,6 @@ export const Route = createFileRoute("/app/checker")({
  * Approval ageing buckets are computed client-side from created_at:
  *   Due Today = age 0 · This Week = age 1–7 · Overdue = age > 7
  * ──────────────────────────────────────────────────────────────────────── */
-
-type Row = {
-  kind: "sale" | "purchase";
-  id: string;
-  invoice_number: string;
-  amount: number;
-  po_number?: string | null;
-  advance: number;
-  net: number;
-  issue_date: string | null;
-  due_date: string | null;
-  party: string;
-  client_id?: string | null;
-  noa_status?: string;
-  noa_comments?: string | null;
-  /** Raw document from the list endpoint — powers the read-only View modal. */
-  raw: any;
-};
 
 /* ── Workbench nav tabs (in-page filter state — no new routes) ── */
 type TabKey = "queue" | "po" | "approved" | "returned" | "history";
@@ -92,11 +74,10 @@ const TABS: Array<{ key: TabKey; label: string }> = [
   { key: "history", label: "Approval History" },
 ];
 
-type ItemType = "purchase_order" | "proforma" | "note";
+type ItemType = "purchase_order" | "note";
 
 const TYPE_LABEL: Record<ItemType, string> = {
   purchase_order: "Purchase Order",
-  proforma: "Proforma",
   note: "Credit / Debit Note",
 };
 
@@ -142,49 +123,19 @@ type QueueItem = {
 };
 
 function CheckerPage() {
-  const { isAdmin, isChecker, user } = useAuth();
-  const canReview = isAdmin || isChecker;
+  const { isAdmin, isChecker, user, isSuperAdmin } = useAuth();
+  const canReview = isAdmin || isSuperAdmin || isChecker;
   const qc = useQueryClient();
 
   const [tab, setTab] = useState<TabKey>("queue");
-  const [queueFilter, setQueueFilter] = useState<"all" | "proforma" | "note">("all");
+  const [queueFilter, setQueueFilter] = useState<"all" | "po" | "note">("all");
   const [page, setPage] = useState(1);
   const PAGE_SIZE = 15;
 
-  const [viewInv, setViewInv] = useState<{ kind: "sale" | "purchase"; raw: any } | null>(null);
   const [viewNote, setViewNote] = useState<{ note: any; selfCreated: boolean } | null>(null);
-  const [approveFor, setApproveFor] = useState<{ row: Row; utr: string; amount: string } | null>(null);
-  const [viewPf, setViewPf] = useState<any | null>(null);
   const [viewPo, setViewPo] = useState<any | null>(null);
 
   /* ── Pending queues — queries unchanged from the original checker page ── */
-
-  const purchasesQ = useQuery({
-    queryKey: ["checker-purchases"],
-    queryFn: async () => {
-      const data = await api.purchaseInvoices.list();
-      // New lifecycle: creator marks the invoice Verified; the checker approves
-      // it for payment. Legacy "pending" invoices still surface here too.
-      return data.filter((p: any) => ["verified", "pending"].includes(p.status));
-    },
-  });
-
-  const reviewPurchase = useMutation({
-    mutationFn: async ({ id, decision }: { id: string; decision: "approved" | "disputed" }) => {
-      // Approve → Approved for Payment (enters the AP queue). Dispute → back
-      // to draft so the creator can fix it.
-      await api.purchaseInvoices.update(id, {
-        status: decision === "approved" ? "approved_for_payment" : "draft",
-      });
-    },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["checker-purchases"] });
-      qc.invalidateQueries({ queryKey: ["purchase_invoices"] });
-      qc.invalidateQueries({ queryKey: ["queue-purchases"] });
-      toast.success("Decision recorded");
-    },
-    onError: (e) => toast.error(e instanceof Error ? e.message : "Failed"),
-  });
 
   // Reject-with-reason prompt state for purchase orders.
   const [poRejectFor, setPoRejectFor] = useState<{ id: string; number: string } | null>(null);
@@ -238,7 +189,7 @@ function CheckerPage() {
       await api.creditDebitNotes.update(id, { status: decision });
     },
     onSuccess: (_data, vars) => {
-      qc.invalidateQueries({ queryKey: ["checker-notes"] });
+      refreshReceivables(qc);
       qc.invalidateQueries({ queryKey: ["credit-debit-notes"] });
       qc.invalidateQueries({ queryKey: ["queue-notes"] });
       qc.invalidateQueries({ queryKey: ["purchase-returns"] });
@@ -310,29 +261,6 @@ function CheckerPage() {
     onError: (e) => toast.error(e instanceof Error ? e.message : "Failed"),
   });
 
-  /* ── Invoice rows (kept for the UTR approve modal + sales NOA context) ── */
-  const invoiceRows: Row[] = [
-    ...((purchasesQ.data ?? []) as Array<Record<string, any>>).map((p): Row => {
-      const storedAdv = Number(p.advance_deducted ?? 0);
-      const adv = storedAdv > 0 ? storedAdv : 0;
-      const amt = Number(p.amount ?? p.grand_total ?? 0);
-      const net = storedAdv > 0 ? amt : Math.max(0, amt - adv);
-      return {
-        kind: "purchase",
-        id: p.id,
-        invoice_number: p.invoice_number,
-        amount: amt,
-        po_number: p.goods_po_number ?? p.po_number,
-        advance: adv,
-        net,
-        issue_date: p.issue_date,
-        due_date: p.due_date,
-        party: p.supplier_name ?? partyMap[p.vendor_id] ?? p.vendor?.name ?? "—",
-        client_id: p.client_id,
-        raw: p,
-      };
-    }),
-  ];
   /* ── Creator-name resolution (admin only — /admin/users is admin-gated) ── */
   const usersQ = useQuery({
     queryKey: ["checker-users"],
@@ -402,29 +330,6 @@ function CheckerPage() {
       });
     }
 
-    // Purchase invoices
-    for (const p of (purchasesQ.data ?? []) as any[]) {
-      out.push({
-        key: `pi-${p.id}`,
-        type: "proforma", // reuse proforma type for display (or note)
-        docNumber: p.invoice_number,
-        statusCode: p.status,
-        createdBy: creatorFor(null, p.client_id),
-        value: Number(p.amount ?? p.grand_total ?? 0),
-        submittedOn: p.created_at,
-        summary: `Supplier invoice${p.supplier_name ? ` from ${p.supplier_name}` : ""}`,
-        ageDays: ageDaysSince(p.created_at),
-        selfCreated: p.client_id === user?.id && !isAdmin,
-        onReview: () =>
-          setViewInv({ kind: "purchase", raw: invoiceRows.find((r) => r.id === p.id)?.raw ?? p }),
-        onApprove: () => reviewPurchase.mutate({ id: p.id, decision: "approved" }),
-        onReject: () => reviewPurchase.mutate({ id: p.id, decision: "disputed" }),
-        approveLabel: "Approve",
-        rejectLabel: "Dispute",
-        approvePending: reviewPurchase.isPending,
-      });
-    }
-
     // Credit / debit notes
     for (const n of (notesQ.data ?? []) as any[]) {
       out.push({
@@ -432,16 +337,16 @@ function CheckerPage() {
         type: "note",
         docNumber: n.note_number,
         statusCode: n.status,
-        createdBy: creatorFor(null, n.client_id),
+        createdBy: creatorFor(null, n.created_by || n.client_id),
         value: Number(n.amount) || 0,
         submittedOn: n.created_at,
         summary: `${n.kind === "credit" ? "Credit" : "Debit"} note${n.purchase_return_number ? ` · return ${n.purchase_return_number}` : ""}${n.reason ? ` · ${n.reason}` : ""}`,
         ageDays: ageDaysSince(n.created_at),
-        selfCreated: n.client_id === user?.id && !isAdmin,
+        selfCreated: [user?.id, user?.email].includes(n.created_by || n.client_id) && (n.kind === "credit" || !isAdmin),
         // Notes open a dedicated read-only detail view where the checker can
         // approve/reject. Credit notes raised from sales returns appear here.
         onReview: () => {
-          const sc = n.client_id === user?.id && !isAdmin;
+          const sc = [user?.id, user?.email].includes(n.created_by || n.client_id) && (n.kind === "credit" || !isAdmin);
           setViewNote({ note: n, selfCreated: sc });
         },
         onApprove: () =>
@@ -468,7 +373,6 @@ function CheckerPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     posQ.data,
-    purchasesQ.data,
     notesQ.data,
     partyMap,
     userMap,
@@ -560,9 +464,9 @@ function CheckerPage() {
 
   /* ── Derived: counts, filtering, ageing buckets, pagination ── */
   const countPO = (posQ.data ?? []).length;
-  const countInv = (purchasesQ.data ?? []).length + (notesQ.data ?? []).length;
+  const countNotes = (notesQ.data ?? []).length;
   const countTotal =
-    countPO + countInv;
+    countPO + countNotes;
 
   const isHistoryTab = tab === "approved" || tab === "returned" || tab === "history";
 
@@ -571,7 +475,7 @@ function CheckerPage() {
     const t = TAB_TO_TYPE[tab];
     if (t) list = list.filter((i) => i.type === t);
     else if (tab === "queue") {
-      if (queueFilter === "proforma") list = list.filter((i) => i.type === "proforma");
+      if (queueFilter === "po") list = list.filter((i) => i.type === "purchase_order");
       else if (queueFilter === "note") list = list.filter((i) => i.type === "note");
       // "all" keeps every type
     }
@@ -606,7 +510,6 @@ function CheckerPage() {
   }, [historyQ.data, tab]);
 
   const queueLoading =
-    purchasesQ.isLoading ||
     posQ.isLoading ||
     notesQ.isLoading;
 
@@ -659,7 +562,7 @@ function CheckerPage() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">All document types</SelectItem>
-                  <SelectItem value="proforma">Proforma advances</SelectItem>
+                  <SelectItem value="po">Purchase orders</SelectItem>
                   <SelectItem value="note">Credit / Debit notes</SelectItem>
                 </SelectContent>
               </Select>
@@ -725,8 +628,8 @@ function CheckerPage() {
                 tone={countPO > 0 ? "amber" : "neutral"}
               />
               <KpiCard
-                label="Invoices"
-                value={countInv}
+                label="Credit / Debit notes"
+                value={countNotes}
                 sub="Awaiting your review"
                 icon={<FileText className="h-[18px] w-[18px]" />}
               />
@@ -894,7 +797,7 @@ function CheckerPage() {
                           <td className="px-4 py-2.5 text-right whitespace-nowrap">
                             {!canReview ? (
                               <span className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider text-muted-foreground">
-                                <Lock className="h-3 w-3" /> Checker only
+                                <Lock className="h-3 w-3" /> Checker / admin
                               </span>
                             ) : it.selfCreated ? (
                               <span

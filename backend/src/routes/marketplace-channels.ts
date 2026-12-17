@@ -9,6 +9,7 @@
  */
 import { Router, Request, Response } from "express";
 import { authMiddleware } from "../middleware/auth.js";
+import { requireChannelSync } from "../middleware/roles.js";
 import { config } from "../config.js";
 import * as ChannelModel from "../models/marketplace-channel.js";
 import * as ShopifyConnection from "../models/shopify-connection.js";
@@ -63,7 +64,7 @@ function connection(
   };
 }
 
-router.post("/shopify/oauth/start", authMiddleware, async (req: Request, res: Response) => {
+router.post("/shopify/oauth/start", authMiddleware, requireChannelSync, async (req: Request, res: Response) => {
   try {
     const clientId = req.user!.userId;
     const shopDomain = normalizeShopDomain(req.body?.shop);
@@ -159,7 +160,7 @@ router.get("/channels/:channel/dashboard", authMiddleware, async (req: Request, 
   }
 });
 
-router.post("/channels/:channel/sync", authMiddleware, async (req: Request, res: Response) => {
+router.post("/channels/:channel/sync", authMiddleware, requireChannelSync, async (req: Request, res: Response) => {
   const channel = channelOf(req, res);
   if (!channel) return;
   const clientId = req.user!.userId;

@@ -621,6 +621,41 @@ function CellValue({ col, row }: { col: ReportColumn; row: any }) {
   }
 }
 
+/** Keep an actual, keyboard-accessible link in the first column. Its hit area
+ * covers the row, including numeric cells, even when columns are hidden. */
+export function ReportSourceLink({ report, id, children }: {
+  report: ReportDef["id"];
+  id?: string;
+  children: ReactNode;
+}) {
+  if (!id || id === "unknown") return <>{children}</>;
+  const source = {
+    "sales-invoices": { to: "/app/invoices", search: { view: id } },
+    "purchase-invoices": { to: "/app/purchases", search: { openInvoice: id } },
+    proformas: { to: "/app/proformas", search: { pfId: id } },
+    aging: { to: "/app/debtors", search: { view: id } },
+    portfolio: { to: "/app/debtors", search: { view: id } },
+    debtors: { to: "/app/debtors", search: { view: id } },
+    suppliers: { to: "/app/suppliers", search: { view: id } },
+    advances: { to: "/app/advances", search: { view: id } },
+    expenses: { to: "/app/expenses", search: { view: id } },
+    inventory: { to: "/app/products", search: { view: id } },
+    "balance-sheet": null,
+    "profit-loss": null,
+  } as const;
+  const target = source[report];
+  if (!target) return <>{children}</>;
+  return (
+    <Link
+      {...target}
+      title="Open source record"
+      className="font-medium text-primary underline-offset-4 after:absolute after:inset-0 hover:underline focus-visible:underline"
+    >
+      {children}
+    </Link>
+  );
+}
+
 export function ReportTable({
   def,
   rows,
@@ -678,13 +713,19 @@ export function ReportTable({
           </thead>
           <tbody>
             {rows.map((r, i) => (
-              <tr key={r.id ?? i} className="border-b border-border/60 transition-colors last:border-0 hover:bg-primary/[0.03]">
-                {columns.map((c) => (
+              <tr key={r.id ?? r.uid ?? r.buyer_id ?? i} className="relative border-b border-border/60 transition-colors last:border-0 hover:bg-primary/[0.03]">
+                {columns.map((c, index) => (
                   <td
                     key={c.key}
                     className={`px-4 py-3 align-middle ${numericCol(c) ? "text-right" : "text-left"} ${c.kind === "text" ? "max-w-[280px]" : ""}`}
                   >
-                    <CellValue col={c} row={r} />
+                    {index === 0 ? (
+                      <ReportSourceLink report={def.id} id={r.id ?? r.uid ?? r.buyer_id}>
+                        <CellValue col={c} row={r} />
+                      </ReportSourceLink>
+                    ) : (
+                      <CellValue col={c} row={r} />
+                    )}
                   </td>
                 ))}
               </tr>

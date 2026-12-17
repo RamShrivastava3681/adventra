@@ -871,14 +871,13 @@ export async function createCreditNote(
   const rate = order.taxInformation?.taxRate ?? 0;
   const split = splitGstInclusive(amount, rate);
   const refund = ret.refundId ? await AmazonRefund.get(ret.refundId) : null;
-  const now = db.nowISO();
   const cn = await CreditDebitNote.create({
-    clientId: ctx.clientId,
+    clientId: ctx.clientId, createdBy: actor.userId || actor.email, debtorId: ctx.customerId,
     kind: "credit",
     noteNumber: docNumber(ctx, "CN", ret.amazonOrderId),
     amount,
     reason: `${ctx.channel} return ${ret.returnNumber}: ${ret.returnReason ?? "customer return"}`,
-    status: refund ? "refunded" : "approved",
+    status: refund ? "refunded" : "pending",
     counterparty: ctx.customerName,
     lineItems: [
       {
@@ -909,8 +908,7 @@ export async function createCreditNote(
       acceptedQty: approvedQty,
       refundReference: refund?.refundReference ?? null,
     },
-  });
-  await CreditDebitNote.update(cn.id, { approvedBy: actor.email, approvedByName: actor.email, approvedAt: now });
+  }, actor);
   const updated = (await AmazonReturn.update(ret.id, {
     creditNoteId: cn.id,
     creditNoteNumber: cn.noteNumber,

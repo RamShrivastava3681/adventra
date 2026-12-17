@@ -1,3 +1,4 @@
+import { useAuth } from "@/lib/auth-context";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -210,7 +211,9 @@ const emptyOrderForm = (defaults: any) => ({
 export function AmazonSimulatorPage() {
   const queryClient = useQueryClient();
   const [mode, setMode] = useState<"live" | "demo">("live");
+  const { canEditProducts } = useAuth();
   const isLive = mode === "live";
+  const canReceiveStock = !isLive || canEditProducts;
   const sim = isLive ? (api as any).amazonLive : api.amazonSimulator;
 
   const {
@@ -543,7 +546,7 @@ export function AmazonSimulatorPage() {
           <Button
             size="sm"
             variant="destructive"
-            disabled={!!busy}
+            disabled={!!busy || !canEditProducts}
             onClick={() => {
               if (
                 window.confirm(
@@ -650,7 +653,7 @@ export function AmazonSimulatorPage() {
           <Button
             size="sm"
             variant="outline"
-            disabled={!!busy}
+            disabled={!!busy || !canReceiveStock}
             onClick={() =>
               act(
                 "stock",
@@ -659,7 +662,7 @@ export function AmazonSimulatorPage() {
               )
             }
           >
-            Add demo stock
+            {isLive ? "Receive stock" : "Add demo stock"}
           </Button>
         </div>
       </Section>
@@ -1581,7 +1584,7 @@ export function AmazonSimulatorPage() {
                   </select>
                 </div>
               )}
-              {retry.ex.errorReason === "StockShortage" && (
+              {canReceiveStock && retry.ex.errorReason === "StockShortage" && (
                 <div>
                   <Label className="text-[11px]">Receive demo stock first (qty, 0 = none)</Label>
                   <Input
@@ -1605,7 +1608,7 @@ export function AmazonSimulatorPage() {
                               ? retry.mapToSku || undefined
                               : undefined,
                           addStock:
-                            retry.ex.errorReason === "StockShortage"
+                            canReceiveStock && retry.ex.errorReason === "StockShortage"
                               ? Number(retry.addStock) || undefined
                               : undefined,
                         }),

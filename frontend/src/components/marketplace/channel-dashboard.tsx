@@ -65,6 +65,7 @@ import {
 import { TablePagination, usePagination } from "@/components/ui/table-pagination";
 import { cn } from "@/lib/utils";
 import api from "@/lib/api-client";
+import { useAuth } from "@/lib/auth-context";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types (camelCase after camelizeResponse)
@@ -303,6 +304,7 @@ export function ChannelDashboard({
   title: string;
   accent: string;
 }) {
+  const { canSyncChannels } = useAuth();
   const qc = useQueryClient();
   const [range, setRange] = useState<string>("Last 30 days");
   const [tab, setTab] = useState("overview");
@@ -349,7 +351,7 @@ export function ChannelDashboard({
             <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
               {title}
             </h1>
-            {channel === "shopify" && !status?.connected ? (
+            {canSyncChannels && channel === "shopify" && !status?.connected ? (
               <Button
                 size="sm"
                 className="h-8 px-3.5 text-xs"
@@ -359,7 +361,7 @@ export function ChannelDashboard({
               >
                 {connectShopify.isPending ? "Connecting…" : "Connect Shopify"}
               </Button>
-            ) : status?.canSync ? (
+            ) : canSyncChannels && status?.canSync ? (
               <div className="flex items-center gap-2">
                 <Button
                   size="sm"

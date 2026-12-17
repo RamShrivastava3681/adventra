@@ -231,8 +231,8 @@ the checker and keeps `pending_review`; second distinct checker advances to
 A purchase invoice records a supplier payable. **Never creates stock** — only a
 confirmed GRN credits inventory. Lines come from the linked goods PO.
 
-Lifecycle: `draft` → `verified` (procurement) → `approved_for_payment`
-(checker) → `partially_paid` → `paid` (treasury). `cancelled`/`disputed`
+Lifecycle: `draft` → `approved_for_payment` → `partially_paid` → `paid` (Treasury).
+The recorder may approve directly. `verified` is optional and never creates a checker task. `cancelled`/`disputed`
 require a reason.
 
 ### GET /purchase-invoices
@@ -279,8 +279,8 @@ unique per supplier.
 **Purpose:** Update a purchase invoice. Status transitions are role-gated:
 - `cancelled`: admin or creator
 - `paid`/`partially_paid`: admin or treasury (requires UTR/payment reference)
-- `approved_for_payment`: admin/checker/creator/operations
-- `verified`: admin/creator/operations
+- `approved_for_payment`: creator, procurement, operations, admin or checker
+- `verified`: optional; admin, creator, procurement or operations
 - `draft`: admin/creator/checker
 
 Payments can only be recorded by treasury/admin and require a UTR.

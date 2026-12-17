@@ -1,3 +1,4 @@
+import { useAuth } from "@/lib/auth-context";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -1813,6 +1814,8 @@ function EditPricingForm({
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Failed to update pricing"),
   });
+  const { canEditProducts } = useAuth();
+  if (!canEditProducts) return null;
 
   return (
     <div className="rounded-xl border border-border/50 bg-card p-4">

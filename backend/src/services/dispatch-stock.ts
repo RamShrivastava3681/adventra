@@ -41,7 +41,6 @@ export async function checkAndAlertLowStock(clientId: string, productIds: string
         (a: any) =>
           a.type === "low_stock" &&
           a.productId === prod.id &&
-          !a.isRead &&
           String(a.createdAt ?? "").slice(0, 10) === today,
       );
       if (alreadySentToday) continue;

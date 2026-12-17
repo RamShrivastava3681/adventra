@@ -501,7 +501,7 @@ export const AmazonLiveWorkflowService = {
         unitCost: 500,
         unitOfMeasure: "piece",
         season: "All-Season",
-      });
+      }, actor, "Marketplace stock entry");
     }
 
     const movement = await StockMovement.create({

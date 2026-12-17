@@ -1,5 +1,6 @@
 import { v4 as uuid } from "uuid";
 import * as db from "../dynamodb.js";
+import { auditWrite, type WorkflowActor } from "./audit-log.js";
 import { fyTag, nextInSeries } from "../lib/doc-series.js";
 import { inclusiveTotals } from "../lib/gst.js";
 import { PaymentTermsType, normalizePaymentTermsType, normalizeAdvancePct } from "../lib/payment-terms.js";
@@ -40,6 +41,9 @@ export interface Invoice {
   promisedPaymentDate?: string | null;
   expectedDispatchDate?: string | null;
   status: string;
+  cancelledAt?: string;
+  cancelledBy?: string | null;
+  creditApplied?: number;
   advanceRate: number; feeRate: number;
   paidDate: string | null; amountReceived: number | null; receiptDate: string | null;
   shortPayment: number | null; lateDays: number | null;
@@ -263,21 +267,75 @@ export function netReceivable(
   return round2(Math.max(0, grand - adv));
 }
 
-/** Balance still owed by the debtor: net receivable − amount received (≥ 0). */
+/** Balance still owed by the debtor: net receivable less separately tracked cash and applied credits. */
 export function balanceOutstanding(
-  inv: Pick<Invoice, "amount" | "grandTotal" | "advanceDeducted" | "amountReceived">,
+  inv: Pick<Invoice, "amount" | "grandTotal" | "advanceDeducted" | "amountReceived" | "creditApplied">,
 ): number {
-  return Math.max(0, round2(netReceivable(inv) - (Number(inv.amountReceived) || 0)));
+  return Math.max(0, round2(netReceivable(inv) - (Number(inv.amountReceived) || 0) - (Number(inv.creditApplied) || 0)));
 }
 
 /** Derive the payment status from the amount received vs the net receivable. */
 export function paymentStatus(
-  inv: Pick<Invoice, "amount" | "grandTotal" | "advanceDeducted" | "amountReceived" | "status">,
+  inv: Pick<Invoice, "amount" | "grandTotal" | "advanceDeducted" | "amountReceived" | "creditApplied" | "status">,
 ): string {
   const balance = balanceOutstanding(inv);
   if (balance <= 0.005) return "paid";
-  if ((Number(inv.amountReceived) || 0) > 0) return "partially_paid";
+  if (Number(inv.amountReceived) > 0 || Number(inv.creditApplied) > 0) return "partially_paid";
   return inv.status;
+}
+
+/** Marketplace receivables become collectible only after Finance finalizes them. */
+export function canSettle(invoice: Invoice): boolean {
+  if (invoice.marketplace && invoice.marketplace.verification !== "finalized") return false;
+  return ["pending", "issued", "approved", "funded", "advanced", "overdue", "partially_paid"].includes(invoice.status)
+    && balanceOutstanding(invoice) > 0;
+}
+
+export interface Allocation {
+  invoiceId: string;
+  amount: number;
+}
+
+/** Read the selected invoices consistently before a conditional multi-document commit.
+ * With just IDs, allocate in selection order, capping at the remaining invoice balance.
+ * Explicit splits must be exact — never silently reduce a user-entered amount. */
+export async function planAllocation(
+  debtorId: string,
+  available: number,
+  input: { invoiceIds?: string[]; allocations?: Allocation[] },
+) {
+  const explicit = input.allocations !== undefined;
+  if (explicit && input.invoiceIds?.length) throw new Error("Select invoices or enter a split, not both");
+  if (explicit && !Array.isArray(input.allocations)) throw new Error("Invalid invoice allocations");
+  const ids = explicit ? input.allocations!.map((a) => a?.invoiceId) : input.invoiceIds ?? [];
+  if (!Array.isArray(ids) || !ids.length) throw new Error("Select at least one invoice");
+  if (ids.length > 90) throw new Error("Select at most 90 invoices per allocation");
+  if (new Set(ids).size !== ids.length) throw new Error("An invoice may be selected only once");
+  if (ids.some((id) => typeof id !== "string" || !id.trim())) throw new Error("Invalid invoice selection");
+  const items = await Promise.all(ids.map((id) => db.getItem(`INVOICE#${id}`, undefined, true) as Promise<Invoice | null>));
+  let remaining = available;
+  const rows = items.map((invoice, index) => {
+    if (!invoice || !debtorId || invoice.debtorId !== debtorId || !canSettle(invoice)) {
+      throw new Error("Select outstanding, issued invoices for this customer only");
+    }
+    const balance = balanceOutstanding(invoice);
+    const amount = explicit ? money(input.allocations![index].amount) : Math.min(remaining, balance);
+    if (amount <= 0 || amount > remaining || amount > balance) {
+      throw new Error(`Check the allocation for ${invoice.invoiceNumber}: it exceeds an available balance`);
+    }
+    remaining = round2(remaining - amount);
+    return { invoice, amount, balance };
+  });
+  return { rows, remaining };
+}
+
+export function money(value: unknown): number {
+  const amount = Number(value);
+  if ((typeof value !== "string" && typeof value !== "number") || !/^\d+(?:\.\d{1,2})?$/.test(String(value).trim()) ||
+      amount <= 0 || !Number.isSafeInteger(Math.round(amount * 100))) {
+    throw new Error("Enter a positive amount with at most two decimal places");
+  }
+  return round2(amount);
 }
 
 export async function list(clientId?: string) {
@@ -433,7 +491,24 @@ export async function create(data: InvoiceInput) {
   return item;
 }
 
-export async function update(id: string, updates: Partial<Invoice>) {
+/** Issuing and cancelling compete for the same draft, so only one can succeed. */
+export async function transitionDraft(current: Invoice, status: "approved" | "cancelled", actor: WorkflowActor) {
+  if (current.status !== "draft") return null;
+  const at = db.nextVersion(current.updatedAt);
+  const item = {
+    ...current, status, updatedAt: at,
+    ...(status === "cancelled" && { cancelledAt: at, cancelledBy: actor.userId }),
+  };
+  const ok = await db.transactReplacements([
+    { item, expected: db.versionOf(current) },
+    auditWrite(actor, status === "approved" ? "invoice.issued" : "invoice.cancelled", current.id, {
+      entityType: "invoice", entityRef: current.invoiceNumber, prevStatus: current.status, status,
+    }, at),
+  ]);
+  return ok ? item : null;
+}
+
+export async function update(id: string, updates: Partial<Invoice>, original?: Invoice) {
   const patch: Record<string, any> = { updatedAt: db.nowISO() };
   const allowed = ["amount","status","paidDate","amountReceived","receiptDate","shortPayment","lateDays","advanceRate","feeRate","poNumber","poDate","poAmount","purchaseInvoiceId","purchaseOrderId","supplierId","lineItems","subtotal","taxRate","taxAmount","notes","documents","noaStatus","noaSentAt","noaRespondedAt","noaComments","issueDate","dueDate","expectedDate","invoiceNumber","debtorId",      "lastOverdueReminderDate","debtorReminderToken","customerContact","billingAddress","deliveryAddress","goodsSalesOrderId","goodsSalesOrderNumber","paymentTerms","paymentTermsType","advancePct","lines","subtotalGoods","totalDiscount","gstTotal","freight","grandTotal","linkedCustomerProformaId","linkedCustomerProformaNumber","advanceDeducted","expectedDispatchDate","utr_reference","payment_amount",
   // camelCase variants arrive here because the global snake→camel request
@@ -469,6 +544,13 @@ export async function update(id: string, updates: Partial<Invoice>) {
     patch.advanceDeducted = round2(advance);
     patch.amount = round2(Math.max(0, grandTotal - advance));
   }
+  if (original) {
+    const item = { ...original, ...patch, updatedAt: db.nextVersion(original.updatedAt) };
+    if (!await db.transactReplacements([{ item, expected: db.versionOf(original) }])) {
+      throw Object.assign(new Error("Invoice changed. Refresh before editing."), { status: 409 });
+    }
+    return item;
+  }
   return db.updateItem(`INVOICE#${id}`, `INVOICE#${id}`, patch);
 }
 
@@ -479,12 +561,12 @@ export async function update(id: string, updates: Partial<Invoice>) {
 export async function recordPayment(id: string, amountReceived: number, receiptDate: string) {
   const current = await get(id);
   if (!current) throw new Error("Invoice not found");
-  if (current.status === "cancelled") throw new Error("Cannot record a payment on a cancelled invoice");
-  const amt = Number(amountReceived) || 0;
+  if (!canSettle(current)) throw new Error("Choose an issued invoice with an outstanding balance");
+  const amt = money(amountReceived);
   if (amt <= 0) throw new Error("Payment amount must be greater than zero");
   const prior = Number(current.amountReceived) || 0;
   // Clamp to the net receivable so the stored received amount never exceeds it.
-  const received = round2(Math.min(prior + amt, netReceivable(current)));
+  const received = round2(prior + Math.min(amt, balanceOutstanding(current)));
   const status = paymentStatus({ ...current, amountReceived: received });
   const patch: Partial<Invoice> = {
     amountReceived: received,
@@ -495,7 +577,7 @@ export async function recordPayment(id: string, amountReceived: number, receiptD
   if (status === "paid" && current.dueDate) {
     patch.lateDays = Math.max(0, Math.round((Date.now() - new Date(current.dueDate).getTime()) / 86_400_000));
   }
-  return update(id, patch);
+  return update(id, patch, current);
 }
 
 export async function remove(id: string) { return db.deleteItem(`INVOICE#${id}`); }

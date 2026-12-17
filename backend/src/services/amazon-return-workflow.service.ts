@@ -393,8 +393,11 @@ export async function settleReturn(returnId: string, actor: string): Promise<Mar
 }
 
 /** Finance reviews the Credit Note; a return it belongs to is then complete. */
-export async function reviewCreditNote(noteId: string, actor: string) {
-  const note = await reviewMarketplaceCreditNote(noteId, actor);
+export async function reviewCreditNote(
+  noteId: string, actor: string,
+  reviewer: Parameters<typeof reviewMarketplaceCreditNote>[2],
+) {
+  const note = await reviewMarketplaceCreditNote(noteId, actor, reviewer);
   const returnId = note.marketplaceLinks?.returnId as string | undefined;
   let request: MarketplaceReturnRequest | null = null;
   if (returnId) {

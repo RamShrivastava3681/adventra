@@ -36,7 +36,7 @@ async function resolveRecipients(
       if (!email.includes("@")) continue;
       if (u.clientId && clientId && u.clientId !== clientId) continue;
       const roles: string[] = Array.isArray(u.roles) ? u.roles : [];
-      if (roles.includes(ownerRole) || roles.includes("factor_admin") || roles.includes("super_admin")) {
+      if (u.id === assignedUser || roles.includes(ownerRole) || roles.includes("factor_admin") || roles.includes("super_admin")) {
         emails.add(email);
       }
     }

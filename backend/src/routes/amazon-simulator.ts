@@ -3,6 +3,7 @@
  * services/amazon-demo-simulator.service.ts), so nothing here can read or change live data.
  */
 import { Router, Request, Response } from "express";
+import { requireProductEditor } from "../middleware/roles.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { DemoIsolationError } from "../lib/demo-context.js";
 import { PipelineError } from "../services/marketplace-fulfilment.service.js";
@@ -30,7 +31,7 @@ function handle(fn: (req: Request) => Promise<unknown>) {
 const base = "/amazon/simulator";
 
 router.get(`${base}/state`, authMiddleware, handle((req) => Sim.getState(actorOf(req))));
-router.post(`${base}/reset`, authMiddleware, handle((req) => Sim.resetDemoBaseline(actorOf(req))));
+router.post(`${base}/reset`, authMiddleware, requireProductEditor, handle((req) => Sim.resetDemoBaseline(actorOf(req))));
 router.post(`${base}/journey/run`, authMiddleware, handle((req) => Sim.runFullDemoJourney(actorOf(req))));
 
 router.post(`${base}/orders`, authMiddleware, handle((req) => Sim.addDemoAmazonOrder(req.body ?? {}, actorOf(req))));

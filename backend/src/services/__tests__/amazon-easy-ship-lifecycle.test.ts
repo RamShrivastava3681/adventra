@@ -480,9 +480,9 @@ describe("§11 return workflow", () => {
     expect(notes).toMatchObject([{ kind: "credit", noteNumber: "CN-IN-1-1", amount: 1120, status: "pending", counterparty: "Amazon India",
       invoiceId: soFor("ORDER-1").marketplaceInvoice.id, taxAmount: 120, subtotal: 1000,
       marketplaceLinks: { amazonOrderId: "ORDER-1", salesOrderId: id, invoiceNumber: "IN-1", returnNumber: "RET-ORDER-1-1" } }]);
-    expect(openTasks("marketplace_credit_note")).toMatchObject([{ stage: "review_credit_note", ownerRole: "treasury" }]);
+    expect(openTasks("marketplace_credit_note")).toMatchObject([{ stage: "review_credit_note", ownerRole: "checker" }]);
     expect((await listSelectable(CLIENT, "credit-notes")).map((row) => row.docNumber)).toEqual([]);
-    const reviewed = await Returns.reviewCreditNote(notes[0].id, "finance@whizunik");
+    const reviewed = await Returns.reviewCreditNote(notes[0].id, "finance@whizunik", { userId: "checker", email: "finance@whizunik", roles: ["checker"] });
     expect(reviewed.request).toMatchObject({ status: "COMPLETED" });
     expect((await listSelectable(CLIENT, "credit-notes")).map((row) => row.docNumber)).toEqual(["CN-IN-1-1"]);
     expect(openTasks("marketplace_credit_note")).toHaveLength(0);

@@ -2,6 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import api from "@/lib/api-client";
+import { PostingDialog, refreshReceivables, type Posting } from "@/components/receivable-allocation";
 import { useAuth } from "@/lib/auth-context";
 import { PageHeader, Card, fmtMoney, fmtDate } from "@/components/ledger-ui";
 import {
@@ -23,19 +24,23 @@ import { SearchableSelect } from "@/components/ui/searchable-select";
 import { TransactionFilters, type TxFiltersConfig } from "@/components/transaction-filters";
 
 export const Route = createFileRoute("/app/notes")({
+  validateSearch: (search: Record<string, unknown>) => ({ invoice: typeof search.invoice === "string" ? search.invoice : undefined }),
   component: NotesPage,
 });
 
 type Kind = "credit" | "debit";
-type Status = "pending" | "approved" | "rejected" | "applied" | "void" | "issued";
+type Status = "draft" | "cancelled" | "refunded" | "pending" | "approved" | "rejected" | "applied" | "void" | "issued";
 
 const STATUS_LABEL: Record<Status, string> = {
-  pending: "Pending checker",
-  approved: "Approved · awaiting apply",
+  draft: "Draft",
+  pending: "Pending approval",
+  approved: "Approved",
+  refunded: "Refunded",
+  cancelled: "Cancelled",
   rejected: "Rejected",
   applied: "Applied",
   void: "Void",
-  issued: "Pending checker",
+  issued: "Pending approval",
 };
 
 function statusClass(s: Status) {
@@ -48,10 +53,16 @@ function statusClass(s: Status) {
 }
 
 export function NotesPage() {
-  const { user, isAdmin, isClient, isChecker, isTreasury } = useAuth();
-  const canCreate = isAdmin || (isClient && !isChecker && !isTreasury);
+  const { user, isAdmin, isSuperAdmin, isClient, isChecker, isTreasury } = useAuth();
+  const { invoice } = Route.useSearch();
+  const admin = isAdmin || isSuperAdmin;
+  const canCreate = admin || isTreasury || (isClient && !isChecker);
+  const canDecide = admin || isChecker;
+  const canPost = admin || isTreasury;
+  const [posting, setPosting] = useState<Posting | null>(null);
+  const own = (row: any) => [user?.id, user?.email].includes(row.created_by ?? row.client_id);
   const qc = useQueryClient();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(!!invoice && canCreate);
   const [viewing, setViewing] = useState<any | null>(null);
 
   const notesQ = useQuery({
@@ -64,30 +75,13 @@ export function NotesPage() {
     },
   });
 
-  const remove = useMutation({
-    mutationFn: async (id: string) => {
-      await api.creditDebitNotes.delete(id);
+  const changeStatus = useMutation({
+    mutationFn: ({ id, status }: { id: string; status: string }) => api.creditDebitNotes.update(id, { status }),
+    onSuccess: (_result, { status }) => {
+      refreshReceivables(qc);
+      toast.success(status === "pending" ? "Submitted for approval" : `Note ${status}`);
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["credit-debit-notes"] });
-      qc.invalidateQueries({ queryKey: ["tally-records"] });
-      qc.invalidateQueries({ queryKey: ["tally-overview"] });
-      toast.success("Removed");
-    },
-    onError: (e) => toast.error(e instanceof Error ? e.message : "Failed"),
-  });
-
-  const voidNote = useMutation({
-    mutationFn: async (id: string) => {
-      await api.creditDebitNotes.update(id, { status: "void" });
-    },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["credit-debit-notes"] });
-      qc.invalidateQueries({ queryKey: ["tally-records"] });
-      qc.invalidateQueries({ queryKey: ["tally-overview"] });
-      toast.success("Voided");
-    },
-    onError: (e) => toast.error(e instanceof Error ? e.message : "Failed"),
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Failed to update note"),
   });
 
   const rows = notesQ.data ?? [];
@@ -103,7 +97,7 @@ export function NotesPage() {
     ],
     statusField: (r) => r.status,
     statusLabel: STATUS_LABEL,
-    statusOrder: ["pending", "issued", "approved", "rejected", "applied", "void"],
+    statusOrder: ["draft", "pending", "issued", "approved", "applied", "refunded", "rejected", "cancelled", "void"],
     dateField: (r) => r.note_date,
     dateLabel: "Note date",
     sortFields: [
@@ -129,7 +123,7 @@ export function NotesPage() {
       <PageHeader
         eyebrow="Adjustments"
         title="Credit & debit notes"
-        description="Raise credit notes (refunds, discounts) and debit notes (extra charges, claims). Every note routes to the Checker desk for approval, then the Funding queue, where Treasury applies it — automatically adjusting the linked sales or purchase invoice."
+        description="An independent checker or admin approves credit. Approval reduces the customer balance immediately. Apply credit to specific invoices or record an actual refund separately."
         icon={<FileMinus className="h-5 w-5" />}
         actions={
           canCreate ? (
@@ -141,7 +135,7 @@ export function NotesPage() {
             </button>
           ) : (
             <span className="inline-flex items-center gap-2 rounded-md border border-border px-3 py-1.5 text-[10px] uppercase tracking-widest text-muted-foreground">
-              Read-only · {isChecker ? "Checker" : isTreasury ? "Treasury" : "View"}
+              {isChecker ? "Checker review" : "Read-only"}
             </span>
           )
         }
@@ -149,22 +143,22 @@ export function NotesPage() {
 
       <div className="mx-auto w-full max-w-[1440px] space-y-6 px-4 py-6 md:px-8 md:py-8">
         <div className="grid gap-4 md:grid-cols-3">
-          <Card title="Pending checker">
+          <Card title="Pending approval">
             <div className="num text-2xl text-sem-attention">{pendingCount}</div>
             <div className="mt-1 text-xs text-muted-foreground">
-              Awaiting maker–checker approval
+              Awaiting independent approval
             </div>
           </Card>
-          <Card title="Approved · awaiting apply">
+          <Card title="Approved">
             <div className="num text-2xl text-primary">{approvedCount}</div>
             <div className="mt-1 text-xs text-muted-foreground">
-              Sitting in the funding queue for treasury
+              Approved credit already reduces the customer balance
             </div>
           </Card>
           <Card title="Applied">
             <div className="num text-2xl text-primary">{appliedCount}</div>
             <div className="mt-1 text-xs text-muted-foreground">
-              Adjustment posted to linked invoice
+              Allocated to one or more invoices
             </div>
           </Card>
         </div>
@@ -270,15 +264,8 @@ export function NotesPage() {
                               >
                                 {STATUS_LABEL[r.status as Status] ?? r.status}
                               </span>
-                              {canCreate && (r.status === "pending" || r.status === "issued") && (
-                                <button
-                                  onClick={() => {
-                                    if (confirm("Void this note?")) voidNote.mutate(r.id);
-                                  }}
-                                  className="ml-2 text-[10px] uppercase tracking-widest text-muted-foreground hover:text-destructive"
-                                >
-                                  Void
-                                </button>
+                              {Number(r.remaining_credit) > 0 && (
+                                <div className="mt-1 text-xs text-muted-foreground">{fmtMoney(r.remaining_credit)} available</div>
                               )}
                             </td>
 
@@ -298,15 +285,27 @@ export function NotesPage() {
                                 >
                                   View
                                 </button>
-                                {canCreate && (r.status === "pending" || r.status === "issued") && (
-                                  <button
+                                {r.status === "draft" && (admin || own(r)) && (
+                                  <button className="rounded-md border px-2 py-1 text-xs" disabled={changeStatus.isPending}
+                                    onClick={() => changeStatus.mutate({ id: r.id, status: "pending" })}>Submit</button>
+                                )}
+                                {canDecide && !own(r) && !r.purchase_return_id && ["pending", "issued"].includes(r.status) && (
+                                  <button className="rounded-md border border-primary/40 px-2 py-1 text-xs text-primary" disabled={changeStatus.isPending}
+                                    onClick={() => changeStatus.mutate({ id: r.id, status: "approved" })}>Approve</button>
+                                )}
+                                {canPost && Number(r.remaining_credit) > 0 && (
+                                  <>
+                                    <button className="rounded-md border px-2 py-1 text-xs" onClick={() => setPosting({ kind: "credit", row: r })}>Apply credit</button>
+                                    {!r.marketplace_links && (
+                                      <button className="rounded-md border px-2 py-1 text-xs" onClick={() => setPosting({ kind: "refund", row: r })}>Record refund</button>
+                                    )}
+                                  </>
+                                )}
+                                {!r.purchase_return_id && !r.marketplace_links && (own(r) || admin) && ["draft", "pending", "issued"].includes(r.status) && (
+                                  <button className="rounded-md border px-2 py-1 text-xs" disabled={changeStatus.isPending}
                                     onClick={() => {
-                                      if (confirm("Delete this note?")) remove.mutate(r.id);
-                                    }}
-                                    className="rounded-md border border-border px-2 py-1 text-xs text-muted-foreground hover:border-destructive hover:text-destructive"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </button>
+                                      if (confirm("Cancel this note and retain its history?")) changeStatus.mutate({ id: r.id, status: "cancelled" });
+                                    }}>Cancel</button>
                                 )}
                               </div>
                             </td>
@@ -322,15 +321,13 @@ export function NotesPage() {
         </TransactionFilters>
       </div>
 
-      {open && user && (
+      {posting && <PostingDialog posting={posting} onClose={() => setPosting(null)} />}
+      {open && user && canCreate && (
         <NewNoteModal
+          invoiceId={invoice}
           userId={user.id}
           onClose={() => setOpen(false)}
-          onCreated={() => {
-            qc.invalidateQueries({ queryKey: ["credit-debit-notes"] });
-            qc.invalidateQueries({ queryKey: ["tally-records"] });
-            qc.invalidateQueries({ queryKey: ["tally-overview"] });
-          }}
+          onCreated={() => refreshReceivables(qc)}
         />
       )}
 
@@ -371,6 +368,14 @@ function NoteDetailModal({ note, onClose }: { note: any; onClose: () => void }) 
             <Detail label="Counterparty" value={note.counterparty ?? "—"} />
             <Detail label="Linked" value={link ? `${link.kind} · ${link.num}` : "Unlinked"} />
           </div>
+          <div className="space-y-1 text-xs text-muted-foreground">
+            <p>Created by {note.created_by || note.client_id} · {fmtDate(note.created_at)}</p>
+            {note.approved_by && <p>Approved by {note.approved_by_name || note.approved_by} · {fmtDate(note.approved_at)}</p>}
+            {note.allocations?.map((a: any, index: number) => (
+              <p key={index}>Applied to {a.invoice_number} · {fmtMoney(a.amount)} · {fmtDate(a.applied_at)}</p>
+            ))}
+            {note.refund && <p>Refund {note.refund.reference} · {fmtMoney(note.refund.amount)} · {fmtDate(note.refund.refunded_at)}</p>}
+          </div>
           {note.reason && (
             <div>
               <div className="mb-1 text-xs uppercase tracking-widest text-muted-foreground">
@@ -401,10 +406,12 @@ function Detail({ label, value }: { label: string; value: string }) {
 }
 
 function NewNoteModal({
+  invoiceId,
   userId,
   onClose,
   onCreated,
 }: {
+  invoiceId?: string;
   userId: string;
   onClose: () => void;
   onCreated: () => void;
@@ -417,8 +424,8 @@ function NewNoteModal({
     amount: "",
     reason: "",
     counterparty: "",
-    link_kind: "none" as "none" | "sale" | "purchase",
-    link_id: "",
+    link_kind: "sale" as "none" | "sale" | "purchase",
+    link_id: invoiceId ?? "",
     tax_rate: "0",
   });
   type Line = { description: string; quantity: number; unit_price: number };
@@ -462,6 +469,7 @@ function NewNoteModal({
     queryFn: async () => {
       const data = await api.invoices.list();
       return data
+        .filter((i: any) => !["draft", "rejected", "cancelled"].includes(i.status) && (!i.marketplace || i.marketplace.verification === "finalized"))
         .map((i: any) => ({
           id: i.id,
           invoice_number: i.invoiceNumber ?? i.invoice_number,
@@ -494,7 +502,8 @@ function NewNoteModal({
   }, [form.link_kind, salesQ.data, purchQ.data]);
 
   const create = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (status: "draft" | "pending") => {
+      if (form.kind === "credit" && !form.reason.trim()) throw new Error("Enter a reason for the credit");
       if (!form.note_number.trim()) throw new Error("Note number is required");
       if (form.link_kind !== "none" && !form.link_id) throw new Error("Select the linked invoice");
       const cleanLines = lines
@@ -519,9 +528,10 @@ function NewNoteModal({
       const payload: any = {
         client_id: userId,
         kind: form.kind,
+        status,
         note_number: form.note_number.trim(),
         note_date: form.note_date,
-        amount: totalAmt,
+        amount: Math.round(totalAmt * 100) / 100,
         reason: form.reason || null,
         counterparty: form.counterparty || null,
         invoiceId: form.link_kind === "sale" && form.link_id ? form.link_id : null,
@@ -535,9 +545,9 @@ function NewNoteModal({
       };
       await api.creditDebitNotes.create(payload);
     },
-    onSuccess: () => {
+    onSuccess: (_result, status) => {
       onCreated();
-      toast.success("Note submitted for checker approval");
+      toast.success(status === "draft" ? "Draft saved" : "Note submitted for approval");
       onClose();
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Failed"),
@@ -561,7 +571,7 @@ function NewNoteModal({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            create.mutate();
+            create.mutate("pending");
           }}
           className="space-y-4 p-5"
         >
@@ -585,7 +595,7 @@ function NewNoteModal({
                 <button
                   key={k}
                   type="button"
-                  onClick={() => setForm({ ...form, kind: k })}
+                  onClick={() => setForm({ ...form, kind: k, link_kind: k === "credit" ? "sale" : "purchase", link_id: "" })}
                   className={`rounded-md border px-3 py-2 text-sm capitalize ${form.kind === k ? "border-primary text-primary" : "border-border text-muted-foreground hover:text-foreground"}`}
                 >
                   {k} note
@@ -770,6 +780,7 @@ function NewNoteModal({
           <L label="Link to invoice">
             <select
               className={inputBase}
+              disabled={form.kind === "credit"}
               value={form.link_kind}
               onChange={(e) =>
                 setForm({
@@ -807,7 +818,7 @@ function NewNoteModal({
               />
             </L>
           )}
-          <L label="Reason">
+          <L label={form.kind === "credit" ? "Reason *" : "Reason"}>
             <textarea
               rows={2}
               className={inputBase}
@@ -832,6 +843,8 @@ function NewNoteModal({
             >
               Cancel
             </button>
+            <button type="button" className="rounded-md border px-4 py-2 text-sm" disabled={create.isPending}
+              onClick={() => create.mutate("draft")}>Save draft</button>
             <button
               disabled={create.isPending}
               className="inline-flex items-center gap-2 rounded-[10px] bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground shadow-sm transition-all hover:-translate-y-px hover:shadow-md disabled:opacity-60"

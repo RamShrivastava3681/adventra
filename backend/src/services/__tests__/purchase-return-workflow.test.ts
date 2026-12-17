@@ -15,6 +15,14 @@ vi.mock("../../dynamodb.js", () => ({
     store.set(key(item.pk, item.sk), { ...item });
     return item;
   }),
+  transactReplacements: vi.fn(async (writes: { item: any; expected: Record<string, string> | null }[]) => {
+    for (const { item, expected } of writes) {
+      const current = store.get(key(item.pk, item.sk));
+      if (expected ? Object.entries(expected).some(([k, v]) => current?.[k] !== v) : current) return false;
+    }
+    for (const { item } of writes) store.set(key(item.pk, item.sk), { ...item });
+    return true;
+  }),
   getItem: vi.fn(async (pk: string, sk?: string) => store.get(key(pk, sk ?? pk)) ?? null),
   updateItem: vi.fn(async (pk: string, sk: string, patch: any) => {
     const current = store.get(key(pk, sk)) ?? { pk, sk };

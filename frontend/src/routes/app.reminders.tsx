@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import api from "@/lib/api-client";
+import { useAuth } from "@/lib/auth-context";
 import {
   BellRing,
   Send,
@@ -43,6 +44,9 @@ interface ReminderLog {
   isOverdue: boolean;
   status: "sent" | "failed";
   counterpartyName: string;
+  kind?: "noa" | "reminder";
+  retryOf?: string;
+  retriedAt?: string;
 }
 
 // ─── Helpers ─────────────────────────────────────────────
@@ -272,8 +276,9 @@ function ReminderSettingsCard() {
             <div className="font-medium">Email customers</div>
             <p className="mt-1 max-w-xl text-xs text-muted-foreground">
               {sendToCustomer
-                ? "On the same days, sales-invoice reminders also go straight to the customer's contact email (balance due, no internal notes). You still get your copy. Customers without an email on file are skipped. Supplier (purchase) reminders are never emailed out."
-                : "Off — customers are only reminded when you click the forward link in your reminder email."}
+                ? "Customers with an email on file receive scheduled sales reminders for the balance due, without internal notes. You still get your copy. Suppliers are not emailed."
+                : "Off — customers do not receive automatic emails. You can still forward reminders manually."}{" "}
+              Customers with payment reminders turned off in their contact details are always skipped.
             </p>
           </div>
           <Switch
@@ -425,7 +430,10 @@ function InvoiceReminderModal({ onClose }: { onClose: () => void }) {
       qc.invalidateQueries({ queryKey: ["reminder-logs"] });
       toast.success(data.message || "Reminder sent successfully");
     },
-    onError: (e) => toast.error(e instanceof Error ? e.message : "Failed to send reminder"),
+    onError: (e) => {
+      qc.invalidateQueries({ queryKey: ["reminder-logs"] });
+      toast.error(e instanceof Error ? e.message : "Failed to send reminder");
+    },
   });
 
   return (
@@ -562,6 +570,14 @@ function InvoiceReminderModal({ onClose }: { onClose: () => void }) {
 // ─── Main Component ──────────────────────────────────────
 
 function RemindersPage() {
+  const { isAdmin } = useAuth();
+  const qc = useQueryClient();
+  const retry = useMutation({
+    mutationFn: api.reminderLogs.retry,
+    onSuccess: (result) => toast.success(result.message),
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Retry failed"),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["reminder-logs"] }),
+  });
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<"all" | "sales" | "purchase">("all");
   const [recipientFilter, setRecipientFilter] = useState<"all" | "admin" | "debtor">("all");
@@ -886,6 +902,21 @@ function RemindersPage() {
                             </span>
                           )}
                         </Badge>
+                        {log.retryOf && <div className="text-xs text-muted-foreground">Retry attempt</div>}
+                        {log.retriedAt ? (
+                          <div className="text-xs text-muted-foreground">Retried</div>
+                        ) : log.status === "failed" && log.kind !== "noa" && isAdmin ? (
+                          <button
+                            type="button"
+                            disabled={retry.isPending}
+                            onClick={() => retry.mutate(log.id)}
+                            title={`Retry ${log.invoiceNumber} to ${log.recipientEmail}`}
+                            className="ml-2 inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs hover:bg-muted disabled:opacity-50"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            {retry.isPending && retry.variables === log.id ? "Retrying…" : "Retry"}
+                          </button>
+                        ) : null}
                       </td>
                     </tr>
                   ))}

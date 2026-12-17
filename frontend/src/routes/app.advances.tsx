@@ -1,3 +1,4 @@
+import { recordViewSearch, useReportRecord } from "@/hooks/useReportRecord";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -13,6 +14,7 @@ import { inputBase } from "@/components/dialog";
 
 export const Route = createFileRoute("/app/advances")({
   component: AdvancesPage,
+  validateSearch: recordViewSearch,
 });
 
 /** Named export — the Finance workbench lazy-loads this page as a tab. */
@@ -31,7 +33,12 @@ export function AdvancesPage() {
     },
   });
 
-  const rows = (advancesQ.data ?? []).filter((a: any) => a.side === tab);
+  const [focusId, setFocusId] = useState<string | null>(null);
+  useReportRecord("/app/advances", advancesQ.data, (advance) => {
+    setTab(advance.side);
+    setFocusId(advance.id);
+  });
+  const rows = (advancesQ.data ?? []).filter((a: any) => a.side === tab && (!focusId || a.id === focusId));
 
   const advanceConfig: TxFiltersConfig<any> = {
     searchPlaceholder: "Search by counterparty, PO / invoice, reference…",
@@ -133,7 +140,10 @@ export function AdvancesPage() {
           {(["sales", "purchase"] as const).map((s) => (
             <button
               key={s}
-              onClick={() => setTab(s)}
+              onClick={() => {
+                setFocusId(null);
+                setTab(s);
+              }}
               className={`rounded-full border px-3 py-1 text-xs uppercase tracking-widest transition ${
                 tab === s
                   ? "border-primary bg-primary/10 text-primary"
@@ -145,6 +155,14 @@ export function AdvancesPage() {
           ))}
         </div>
 
+        {focusId && (
+          <div className="flex items-center gap-3 text-sm text-muted-foreground">
+            Showing the advance selected in Reports.
+            <button className="text-primary underline" onClick={() => setFocusId(null)}>
+              Show all advances
+            </button>
+          </div>
+        )}
         <TransactionFilters data={rows} config={advanceConfig}>
           {(filtered) => (
             <Card>

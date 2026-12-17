@@ -472,16 +472,16 @@ dispatch workflow.
 
 ### DELETE /invoices/:id
 
-**Purpose:** Delete a sales invoice.
+**Purpose:** Cancel a draft while keeping the original record and audit history. Issued invoices cannot be deleted or cancelled. Use a credit note or reversal document instead.
 
-**Auth:** JWT
+**Auth:** JWT, creator or admin.
 
-**Success response (200):** `{ success: true }`
+**Success response (200):** Cancelled draft with `success: true`. Returns `409` for non-drafts.
 
 ### PUT /invoices/:id
 
 **Purpose:** Update a sales invoice. Status changes to `approved`/`rejected`/
-`disputed` are checker-only; `cancelled` is creator-or-admin. Once IRN is
+`disputed` require a checker or admin; `cancelled` requires a draft and its creator or admin. Once IRN is
 recorded, content edits are blocked (only status/payment/NOA/EWB/print fields
 stay editable). Paid/cancelled invoices are frozen for content.
 

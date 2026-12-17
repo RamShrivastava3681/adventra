@@ -136,7 +136,7 @@ async function seedBaseline(actor: Actor) {
       hsnCode: c.hsn,
       reorderLevel: 0,
       status: "active",
-    });
+    }, actor, "Demo baseline");
     await StockMovement.create({
       clientId: DEMO_TENANT_ID,
       productId: product.id,

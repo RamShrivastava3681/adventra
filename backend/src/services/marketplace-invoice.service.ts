@@ -19,6 +19,8 @@ import * as Invoice from "../models/invoice.js";
 import * as Debtor from "../models/debtor.js";
 import * as Product from "../models/product.js";
 import * as CreditDebitNote from "../models/credit-debit-note.js";
+import { auditWrite } from "../models/audit-log.js";
+import * as CustomerCredit from "./customer-credit.service.js";
 import { round2, splitGstInclusive } from "../lib/gst.js";
 import { STATE_CODES, stateCodeFromName } from "./tally/states.js";
 import { PACKED_WORKFLOW_STATES, type GoodsSalesOrder } from "../models/goods-sales-order.js";
@@ -446,6 +448,7 @@ export async function createMarketplaceCreditNote(request: CreditRequest): Promi
     const now = db.nowISO();
     const id = randomUUID();
     const note = CreditDebitNote.buildNote({
+      createdBy: request.actor, debtorId: invoice.debtorId,
       clientId: so.clientId, kind: "credit", noteNumber: `CN-${invoice.invoiceNumber}-${sequence}`, amount,
       reason: request.reason.slice(0, 300), status: "pending", invoiceId: invoice.id, counterparty: channelParty(so.channel).name,
       lineItems, subtotal: round2(taxable + freight), taxRate: rates.size === 1 ? [...rates][0] : 0, taxAmount: round2(tax),
@@ -464,12 +467,16 @@ export async function createMarketplaceCreditNote(request: CreditRequest): Promi
         freightCredited: Boolean(ledger?.freightCredited) || freight > 0, revision: String(sequence), updatedAt: now },
         expected: ledger ? { revision: String(ledger.revision) } : null },
       { item: note, expected: null },
+      auditWrite({ userId: request.actor }, "credit_note.created", id, {
+        entityType: "credit_debit_note", entityRef: note.noteNumber, invoiceId: invoice.id,
+        reason: note.reason, createdBy: request.actor, amount, status: note.status,
+      }, now),
       orderTimeline(so, now, `Credit Note ${note.noteNumber} for ₹${amount.toFixed(2)} generated against invoice ${invoice.invoiceNumber} ` +
-        `(${request.reason}). Sent to Finance for review.`, { actor: request.actor }),
+        `(${request.reason}). Sent for checker or admin review.`, { actor: request.actor }),
     ]);
     if (!committed) continue;
     await openDocTask({ clientId: so.clientId, docType: "marketplace_credit_note", docId: id, docNumber: note.noteNumber,
-      orderId: so.externalOrderId!, stage: "review_credit_note", ownerRole: "treasury", status: "pending", amount,
+      orderId: so.externalOrderId!, stage: "review_credit_note", ownerRole: "checker", status: "pending", amount,
       action: `Review Credit Note ${note.noteNumber} against invoice ${invoice.invoiceNumber}`,
       linkedDocs: [{ type: "sales_order", id: so.id, number: so.soNumber }, { type: "sales_invoice", id: invoice.id, number: invoice.invoiceNumber }] }, request.actor);
     return { note, created: true };
@@ -477,15 +484,14 @@ export async function createMarketplaceCreditNote(request: CreditRequest): Promi
   throw new MarketplaceConflict("The Credit Note could not be saved because the invoice changed. Retry.");
 }
 
-/** Finance review of an automatic Credit Note; a reviewed note is offered to Tally. */
-export async function reviewMarketplaceCreditNote(noteId: string, actor: string): Promise<CreditDebitNote.CreditDebitNote> {
-  const note = await CreditDebitNote.get(noteId);
-  if (!note || note.source !== CREDIT_NOTE_SOURCE) throw new MarketplaceConflict("This is not a marketplace Credit Note");
-  if (note.status !== "approved") {
-    const now = db.nowISO();
-    await CreditDebitNote.update(noteId, { status: "approved", approvedBy: actor, approvedByName: actor, approvedAt: now });
-    Object.assign(note, { status: "approved", approvedBy: actor, approvedByName: actor, approvedAt: now });
-  }
+/** The review is independent of the employee who generated the credit. */
+export async function reviewMarketplaceCreditNote(
+  noteId: string, actor: string,
+  reviewer: Parameters<typeof CustomerCredit.decide>[2],
+): Promise<CreditDebitNote.CreditDebitNote> {
+  const current = await CreditDebitNote.get(noteId);
+  if (!current || current.source !== CREDIT_NOTE_SOURCE) throw new MarketplaceConflict("This is not a marketplace Credit Note");
+  const note = current.status === "approved" ? current : await CustomerCredit.decide(current, "approved", reviewer);
   await closeDocTasks("marketplace_credit_note", noteId, "Credit Note reviewed by Finance", actor);
   return note;
 }
@@ -529,11 +535,11 @@ export async function reverseInvoiceForCancellation(soId: string, actor: string)
 }
 
 /** Payment state of an invoice: what was received, what is still outstanding. */
-export function invoicePaymentState(invoice: Pick<Invoice.Invoice, "status" | "amount" | "amountReceived">) {
+export function invoicePaymentState(invoice: Pick<Invoice.Invoice, "status" | "amount" | "amountReceived" | "creditApplied">) {
   const received = round2(Number(invoice.amountReceived) || 0);
   const outstanding = Invoice.balanceOutstanding(invoice as Invoice.Invoice);
   const status: "unpaid" | "partially_paid" | "paid" = invoice.status === "paid" || (received > 0 && outstanding <= 0.005)
-    ? "paid" : received > 0 ? "partially_paid" : "unpaid";
+    ? "paid" : received > 0 || Number(invoice.creditApplied) > 0 ? "partially_paid" : "unpaid";
   return { status, received, outstanding: round2(Math.max(0, outstanding)) };
 }
 

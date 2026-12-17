@@ -1,6 +1,7 @@
 import * as Invoice from "../../models/invoice.js";
 import * as PurchaseInvoice from "../../models/purchase-invoice.js";
 import * as PaymentReceipt from "../../models/payment-receipt.js";
+import * as Proof from "../payment-proof.service.js";
 import * as BulkPayment from "../../models/bulk-payment.js";
 import * as CreditDebitNote from "../../models/credit-debit-note.js";
 import * as Debtor from "../../models/debtor.js";
@@ -100,6 +101,7 @@ export interface TallyImportReport {
 }
 
 export interface TallyImportOptions {
+  actor?: import("../../models/audit-log.js").WorkflowActor;
   clientId: string;
   createMissingMasters?: boolean;
   updatedBy?: string | null;
@@ -786,6 +788,7 @@ async function resolveProduct(
     createMissing: boolean;
     clientId: string;
     report: TallyImportReport;
+    actor?: TallyImportOptions["actor"];
     forPurchase: boolean;
   },
 ): Promise<any> {
@@ -805,7 +808,7 @@ async function resolveProduct(
     hsnCode: line.hsnCode || null,
     gstRate: line.gstRate ?? null,
     status: "active",
-  });
+  }, maps.actor, "Tally voucher import");
   maps.byName.set(name.toLowerCase(), created);
   maps.bySku.set(sku.toUpperCase(), created);
   maps.report.masters.stockItems.created++;
@@ -960,7 +963,7 @@ async function importMasters(
         }
         if (!existing.unitOfMeasure && master.unit) updates.unitOfMeasure = master.unit;
         if (Object.keys(updates).length) {
-          await Product.update(existing.id, updates);
+          await Product.update(existing.id, updates, options.actor, "Tally master import");
           report.masters.stockItems.updated++;
         } else {
           report.masters.stockItems.skipped++;
@@ -977,7 +980,7 @@ async function importMasters(
           hsnCode: master.hsnCode || null,
           gstRate: master.gstRate ?? null,
           status: "active",
-        });
+        }, options.actor, "Tally master import");
         productByName.set(master.name.trim().toLowerCase(), created);
         productBySku.set(sku.toUpperCase(), created);
         report.masters.stockItems.created++;
@@ -1051,7 +1054,7 @@ async function importVouchers(
   for (const receipt of receipts as any[]) {
     if (receipt.status === "verified" && receipt.invoiceId) {
       receiptKeys.add(
-        `${receipt.invoiceId}|${round2(Number(receipt.amount) || 0)}|${receipt.receiptDate || ""}`,
+        `${receipt.invoiceId}|${round2(Number(receipt.recordedAmount ?? receipt.amount) || 0)}|${receipt.receiptDate || ""}`,
       );
       if (receipt.utr) receiptKeys.add(`utr|${String(receipt.utr).toUpperCase()}`);
     }
@@ -1067,6 +1070,7 @@ async function importVouchers(
   const debtorMaps = { byName: debtorByName, byGstin: debtorByGstin, createMissing, clientId, report };
   const supplierMaps = { byName: supplierByName, byGstin: supplierByGstin, createMissing, report };
   const productMaps = {
+    actor: options.actor,
     byName: productByName,
     bySku: productBySku,
     takenSkus,
@@ -1268,7 +1272,7 @@ const created = await Invoice.create({
           ewayBillNo: voucher.ewayBillNo || null,
           ewayBillDate: voucher.ewayBillDate ? normalizeDate(voucher.ewayBillDate) : null,
           notes: voucher.narration || "Imported from Tally XML.",
-        });
+        }, options.actor);
         purchasesByKey.set(key, created);
         report.vouchers.purchases.created++;
         if (!lines.length) {
@@ -1297,14 +1301,13 @@ const created = await Invoice.create({
           amount,
           utr,
           paymentMode: "Tally XML",
-          submittedBy: updatedBy,
-        });
-        await PaymentReceipt.verify(submitted.id, {
-          receiptDate,
+          submittedBy: updatedBy, debtorId: invoice.debtorId,
+        }, options.actor);
+        await Proof.post(submitted.id, {
+          amountMode: "full", invoiceIds: [invoice.id], receiptDate,
           collectionAccount: "Tally XML Import",
           paymentMode: "Tally XML",
-          verifiedBy: updatedBy,
-        });
+        }, { ...options.actor, userId: options.actor?.userId || clientId, email: updatedBy });
         receiptKeys.add(key);
         if (utr) receiptKeys.add(`utr|${utr.toUpperCase()}`);
         report.vouchers.receipts.created++;
@@ -1384,11 +1387,11 @@ const created = await Invoice.create({
           noteNumber,
           noteDate: voucher.date || new Date().toISOString().slice(0, 10),
           amount: round2(voucher.amount),
-          reason: voucher.narration || null,
-          status: "approved",
+          reason: voucher.narration || `Imported credit ${noteNumber} from Tally`,
+          status: "pending",
+          createdBy: options.actor?.userId || clientId,
+          debtorId: source?.debtorId || null,
           invoiceId: source?.id || null,
-          appliedInvoiceId: source?.id || null,
-          appliedInvoiceNumber: source?.invoiceNumber || null,
           counterparty: voucher.partyName || null,
           lineItems: lines,
           subtotal,
@@ -1396,7 +1399,7 @@ const created = await Invoice.create({
           taxAmount: round2(Math.max(0, round2(voucher.amount) - subtotal)),
           notes: "Imported from Tally XML.",
           source: "tally",
-        });
+        }, options.actor);
         notesByNumber.set(noteNumber.trim().toLowerCase(), created);
         report.vouchers.creditNotes.created++;
       } else if (type.includes("debit note")) {

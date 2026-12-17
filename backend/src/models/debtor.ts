@@ -25,6 +25,8 @@ export interface Debtor {
   /** Customer segment: Dealer | Retailer | Defence | Others. */
   customerType: string | null;
   postalCode: string | null; phone: string | null; website: string | null;
+  /** Suppresses customer payment emails, not internal alerts or admin copies. */
+  remindersDisabled?: boolean;
   contactName: string | null; contactEmail: string | null; contactDesignation: string | null; contactPhone: string | null;
   /** Assigned salesman for this debtor. */
   salesmanName: string | null;
@@ -140,6 +142,7 @@ export async function create(data: Partial<Debtor> & { name: string }) {
     state: (data as any).state || firstBilling?.state || null,
     customerType: normalizeCustomerType((data as any).customerType),
     postalCode: data.postalCode || firstBilling?.postalCode || null, phone: data.phone || null, website: data.website || null,
+    remindersDisabled: data.remindersDisabled === true,
     contactName: data.contactName || null, contactEmail: data.contactEmail || null,
     contactDesignation: data.contactDesignation || null, contactPhone: data.contactPhone || null,
     salesmanName: data.salesmanName || null,
@@ -184,6 +187,7 @@ export async function update(id: string, updates: Partial<Debtor>) {
   const allowed = ["name","industry","billingAddress","shippingAddress","billingAddresses","shippingAddresses","city","country","state","customerType","postalCode","phone","website","contactName","contactEmail","contactDesignation","contactPhone","salesmanName","salesmanPhone","salesmanEmail","paymentTermsDays","paymentTermsType","advancePct","defaultPaymentTermId","creditLimit","enforceCreditLimit","gstin","panCardNo","stateCode","documents","notes"];
   const patch: Record<string, any> = { updatedAt: db.nowISO() };
   for (const k of allowed) { if ((updates as any)[k] !== undefined) patch[k] = (updates as any)[k]; }
+  if (typeof updates.remindersDisabled === "boolean") patch.remindersDisabled = updates.remindersDisabled;
   if (patch.customerType !== undefined) patch.customerType = normalizeCustomerType(patch.customerType);
   if (patch.creditLimit !== undefined) {
     const raw = patch.creditLimit;

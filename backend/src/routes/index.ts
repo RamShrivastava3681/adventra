@@ -28,6 +28,7 @@ import {
 import {
   requireAdmin,
   requireSuperAdmin,
+  requireProductEditor,
   requireChecker,
   requireRole,
   effectiveListScope,
@@ -128,6 +129,8 @@ import * as Vendor from "../models/vendor.js";
 import * as Supplier from "../models/supplier.js";
 import * as Transporter from "../models/transporter.js";
 import * as Invoice from "../models/invoice.js";
+import * as CustomerCredit from "../services/customer-credit.service.js";
+import * as Proof from "../services/payment-proof.service.js";
 import * as PurchaseInvoice from "../models/purchase-invoice.js";
 import * as PurchaseOrder from "../models/purchase-order.js";
 import * as GoodsPO from "../models/goods-purchase-order.js";
@@ -381,7 +384,7 @@ router.post("/auth/logout", (req, res) => {
   res.json({ success: true });
 });
 router.get("/auth/me", authMiddleware, (req, res) => User.getProfile(req, res));
-router.put("/auth/profile", authMiddleware, (req, res) =>
+router.put("/auth/profile", authMiddleware, auditAdminAction, (req, res) =>
   User.updateProfile(req, res),
 );
 
@@ -520,7 +523,7 @@ function validPrice(value: unknown, label: string) {
 }
 
 /** Creates the complete parent → colour → final-SKU hierarchy atomically from configured masters. */
-router.post("/products/create-hierarchy", authMiddleware, async (req, res) => {
+router.post("/products/create-hierarchy", authMiddleware, requireProductEditor, async (req, res) => {
   try {
     const body = req.body || {}; const clientId = req.user!.userId;
     const [category, gender] = await Promise.all([SkuMaster.get(body.categoryMasterId), SkuMaster.get(body.genderMasterId)]);
@@ -549,20 +552,20 @@ router.post("/products/create-hierarchy", authMiddleware, async (req, res) => {
       unitOfMeasure: body.unitOfMeasure || "piece", categoryMasterId: category.id, genderMasterId: gender.id, status: "active",
       hsnCode: String(body.hsnCode ?? "").trim() || null,
       imageUrl: String(body.imageUrl ?? "").trim() || null };
-    const parent = await Product.create({ ...common, clientId, sku: parentSku, skuLevel: "parent" });
+    const parent = await Product.create({ ...common, clientId, sku: parentSku, skuLevel: "parent" }, req.user!, body.reason);
     const colourProducts: any[] = []; const variants: any[] = [];
     // Variant-matrix opt-outs: frontend sends ["<colorId>:<sizeId>"] for disabled cells.
     const disabled = new Set(Array.isArray(body.disabledKeys) ? body.disabledKeys.map((x: unknown) => String(x)) : []);
     for (const color of colors as SkuMaster.SkuMaster[]) {
       const colorSku = `${parentSku}-${color.code}`;
       if (taken.has(colorSku)) throw new Error(`SKU already exists: ${colorSku}`);
-      const colourProduct = await Product.create({ ...common, clientId, parentId: parent.id, sku: colorSku, skuLevel: "color", color: color.name, colorMasterId: color.id });
+      const colourProduct = await Product.create({ ...common, clientId, parentId: parent.id, sku: colorSku, skuLevel: "color", color: color.name, colorMasterId: color.id }, req.user!, body.reason);
       colourProducts.push(colourProduct); taken.add(colorSku);
       for (const size of sizes as SkuMaster.SkuMaster[]) {
         if (disabled.has(`${color.id}:${size.id}`)) continue;
         const sku = `${colorSku}-${size.code}`;
         if (taken.has(sku)) throw new Error(`SKU already exists: ${sku}`);
-        variants.push(await Product.create({ ...common, clientId, parentId: colourProduct.id, sku, skuLevel: "variant", color: color.name, size: size.name, colorMasterId: color.id, sizeMasterId: size.id }));
+        variants.push(await Product.create({ ...common, clientId, parentId: colourProduct.id, sku, skuLevel: "variant", color: color.name, size: size.name, colorMasterId: color.id, sizeMasterId: size.id }, req.user!, body.reason));
         taken.add(sku);
       }
     }
@@ -586,7 +589,7 @@ router.get("/products/check-sku", authMiddleware, async (req, res) => {
 router.get("/products", authMiddleware, async (req, res) => {
   try {
     const items = await Product.list(effectiveListScope(req));
-    res.json(items);
+    res.json(items.filter((p) => !p.archivedAt));
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -656,7 +659,7 @@ async function resolveVariantParent(clientId: string, parentId: string, isStaff:
   return parent;
 }
 
-router.post("/products", authMiddleware, async (req, res) => {
+router.post("/products", authMiddleware, requireProductEditor, async (req, res) => {
   const clientId = req.user!.userId;
   const body = req.body || {};
   // Child SKUs inherit the parent's commercial details server-side; only
@@ -668,6 +671,7 @@ router.post("/products", authMiddleware, async (req, res) => {
         body.parentId,
         isStaffAccount(req.user?.roles),
       );
+      if (parent.archivedAt) throw new Error("Cannot add a variant under an archived SKU");
       for (const key of VARIANT_INHERITED_FIELDS) {
         if ((parent as any)[key] !== undefined && (body as any)[key] === undefined) {
           (body as any)[key] = (parent as any)[key];
@@ -712,30 +716,42 @@ router.post("/products", authMiddleware, async (req, res) => {
     return res.status(400).json({ error: "HSN code is required" });
   }
   try {
-    const item = await Product.create({
-      ...body,
-      clientId,
-    });
+    if (body.status && body.status !== "active" && !req.user!.roles.some((r) => ["factor_admin", "super_admin"].includes(r))) {
+      return res.status(403).json({ error: "Only an administrator may deactivate a product" });
+    }
+    const item = await Product.create({ ...body, clientId }, req.user!, body.reason);
     res.status(201).json(item);
   } catch (err: any) {
+    if (/already exists/i.test(err?.message ?? "")) return res.status(409).json({ error: err.message });
     res.status(500).json({ error: err.message });
   }
 });
-router.put("/products/:id", authMiddleware, async (req, res) => {
+async function updateProduct(req: Request, res: Response) {
   try {
-    const item = await Product.update(req.params.id, req.body);
-    res.json(item);
+    const body = req.body || {};
+    const current = await Product.get(req.params.id);
+    if (!current) return res.status(404).json({ error: "Product not found" });
+    if (body.status !== undefined && !req.user!.roles.some((r) => ["factor_admin", "super_admin"].includes(r))) {
+      if (body.status !== current.status) return res.status(403).json({ error: "Only an administrator may change product status" });
+      delete body.status;
+    }
+    if (body.sku !== undefined && (typeof body.sku !== "string" || !body.sku.trim())) {
+      return res.status(400).json({ error: "Enter a valid SKU" });
+    }
+    res.json(await Product.update(current.id, body, req.user!, body.reason));
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(409).json({ error: err.message });
   }
-});
+}
+router.put("/products/:id", authMiddleware, requireProductEditor, updateProduct);
+router.patch("/products/:id", authMiddleware, requireProductEditor, updateProduct);
 /**
  * POST /products/bulk-variants — create multiple size SKUs under one colour
  * SKU in a single call. Body: { colourProductId, sizes: string[],
  * sizeSystem?: "EU"|"UK"|"US"|"Custom", sizeMasterId?: string }.
  * Existing sizes are skipped (reported) rather than failing the batch.
  */
-router.post("/products/bulk-variants", authMiddleware, async (req, res) => {
+router.post("/products/bulk-variants", authMiddleware, requireProductEditor, async (req, res) => {
   try {
     const body = req.body || {};
     if (!body.colourProductId && !body.colorProductId)
@@ -755,6 +771,7 @@ router.post("/products/bulk-variants", authMiddleware, async (req, res) => {
           ? body.sizeMasterIds
           : null,
       },
+      req.user!,
     );
     trackAction(req, "product.bulk_variants_created", body.colourProductId || body.colorProductId, {
       entityType: "product",
@@ -766,50 +783,14 @@ router.post("/products/bulk-variants", authMiddleware, async (req, res) => {
     res.status(400).json({ error: err.message });
   }
 });
-router.delete("/products/:id", authMiddleware, async (req, res) => {
+router.delete("/products/:id", authMiddleware, requireRole("factor_admin", "super_admin"), async (req, res) => {
   try {
     const product = await Product.get(req.params.id);
     if (!product) return res.status(404).json({ error: "Product not found" });
-    // Only the owning client (or any platform-staff account) may delete a
-    // product; the cascade runs against the product's own client scope.
-    const isStaff = isStaffAccount(req.user?.roles);
-    if (product.clientId !== req.user!.userId && !isStaff) {
-      return res.status(403).json({ error: "Forbidden" });
-    }
-    const ownerId = product.clientId;
-    // Variant cascade: deleting a parent also deletes every child SKU. Each
-    // one removes its catalogue record AND everything that hangs off it —
-    // inventory movements and forecast snapshots. Documents (invoices,
-    // orders, GRNs, dispatches) keep their snapshot copies.
-    const siblings = (await Product.list(ownerId)) as any[];
-    // SKU hierarchies may be parent → colour → final size SKU. Remove every
-    // descendant rather than only the first variant level.
-    const childIds: string[] = [];
-    const pending = [product.id];
-    while (pending.length) {
-      const parentId = pending.shift()!;
-      const direct = siblings.filter((p) => p.parentId === parentId).map((p) => p.id);
-      childIds.push(...direct);
-      pending.push(...direct);
-    }
-    const { removeAllForProduct } =
-      await import("../models/forecast-variable.js");
-    let movementsDeleted = 0;
-    let forecastsDeleted = 0;
-    for (const id of [product.id, ...childIds]) {
-      movementsDeleted += (await StockMovement.removeByProduct(ownerId, id)) ?? 0;
-      forecastsDeleted += (await removeAllForProduct(ownerId, id)) ?? 0;
-      await Product.remove(id);
-    }
-    recomputeForecast(ownerId);
-    res.json({
-      success: true,
-      movementsDeleted,
-      forecastsDeleted,
-      variantsDeleted: childIds.length,
-    });
+    const archived = await Product.archive(product, req.user!, req.body?.reason || "Administrator archived SKU family");
+    res.json({ success: true, archived });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(409).json({ error: err.message });
   }
 });
 
@@ -822,7 +803,8 @@ router.get("/catalogue-settings", authMiddleware, async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
-router.put("/catalogue-settings", authMiddleware, async (req, res) => {
+// Changing the default margin rewrites every product in the shared catalogue.
+router.put("/catalogue-settings", authMiddleware, requireProductEditor, auditAdminAction, async (req, res) => {
   try {
     const raw = req.body.defaultMinimumMargin;
     const margin = Number(raw);
@@ -849,8 +831,8 @@ router.put("/catalogue-settings", authMiddleware, async (req, res) => {
     const products = await Product.list();
     for (const p of products) {
       const m = (p as any).minimumGrossMarginPercentage;
-      if (m !== null && m !== undefined && m !== 0.4) continue;
-      await Product.update(p.id, { minimumGrossMarginPercentage: null });
+      if (p.archivedAt || m !== 0.4) continue;
+      await Product.update(p.id, { minimumGrossMarginPercentage: null }, req.user!, "Catalogue default margin");
     }
 
     res.json(settings);
@@ -1642,7 +1624,7 @@ router.delete("/debtors/:id", authMiddleware, requireAdmin, async (req, res) => 
     });
     res.json({ success: true, deleted });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status === 409 ? 409 : 500).json({ error: err.message });
   }
 });
 
@@ -1767,7 +1749,12 @@ router.get("/workflow-tasks", authMiddleware, async (req, res) => {
     const rank = (t: any) =>
       t.assignedUser === me || t.assignedUser === req.user!.userId ? 0
       : roleOf.includes(t.ownerRole) || t.ownerRole === "sales" && roleOf.includes("client") ? 1 : 2;
-    let rows = tasks.map((t) => ({ ...t, overdue: WorkflowTask.isOverdue(t) }));
+    const today = db.todayDate();
+    let rows = tasks.map((t) => ({
+      ...t,
+      overdue: WorkflowTask.isOverdue(t, today),
+      dueToday: WorkflowTask.isDueToday(t, today),
+    }));
     rows.sort((a: any, b: any) => rank(a) - rank(b) || String(b.createdAt).localeCompare(String(a.createdAt)));
 
     // Optional server-side filters for the Action Centre (kept backward
@@ -1802,15 +1789,12 @@ router.get("/workflow-tasks", authMiddleware, async (req, res) => {
     if (roleQueue) rows = rows.filter((t) => t.ownerRole === roleQueue);
 
     const filterKey = String(req.query.filter ?? "");
-    const today = db.todayDate();
     if (filterKey === "mine") {
       rows = rows.filter((t) => t.assignedUser === me || t.assignedUser === req.user!.userId);
     } else if (filterKey === "due_today") {
-      rows = rows.filter((t) => String(t.dueDate ?? "").slice(0, 10) === today);
+      rows = rows.filter((t) => t.dueToday);
     } else if (filterKey === "overdue") {
-      rows = rows.filter(
-        (t) => t.overdue || (Boolean(t.dueDate) && String(t.dueDate) < today),
-      );
+      rows = rows.filter((t) => t.overdue);
     } else if (filterKey === "rejected") {
       rows = rows.filter(
         (t) =>
@@ -1833,6 +1817,28 @@ router.get("/workflow-tasks", authMiddleware, async (req, res) => {
       });
     }
     res.json(rows);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+// Assignment changes the personal queue, never the role needed for the action.
+router.put("/workflow-tasks/:id/assign", authMiddleware, requireAdmin, auditAdminAction, async (req, res) => {
+  try {
+    const userId = req.body?.userId;
+    if (userId !== null && (typeof userId !== "string" || !userId.trim())) {
+      return res.status(400).json({ error: "Choose a user, or null to unassign" });
+    }
+    let assignee = null;
+    if (userId) {
+      const user = await db.getItem(`USER#${userId}`);
+      if (!user || user.entityType !== "User") return res.status(404).json({ error: "User not found" });
+      assignee = { id: user.id, name: user.contactName || user.email };
+    }
+    const task = await WorkflowTask.assignOpenTask(req.params.id, assignee);
+    if (!task) return res.status(409).json({ error: "Task is no longer open" });
+    timelineStatus(req, task, task.docStatus, task.docStatus ?? "open",
+      assignee ? `Assigned to ${assignee.name}` : `Returned to the ${task.ownerRole} queue`, "assignment");
+    res.json(task);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -1899,6 +1905,7 @@ router.post("/timeline/:docType/:docId", authMiddleware, async (req, res) => {
 });
 
 // ---- Payment receipts (Sales submits → Treasury verifies) ----
+const canPostReceivables = requireRole("treasury", "factor_admin", "super_admin");
 router.get("/payment-receipts", authMiddleware, async (req, res) => {
   try {
     res.json(await PaymentReceipt.list(effectiveListScope(req)));
@@ -1909,21 +1916,23 @@ router.get("/payment-receipts", authMiddleware, async (req, res) => {
 router.post("/payment-receipts", authMiddleware, async (req, res) => {
   try {
     const body = req.body || {};
+    const source = body.invoiceId ? await Invoice.get(body.invoiceId) : null;
+    const proforma = body.proformaId ? await PurchaseOrder.get(body.proformaId) : null;
+    if (body.invoiceId && (!source || !Invoice.canSettle(source))) {
+      return res.status(400).json({ error: "Choose an issued invoice with an outstanding balance" });
+    }
+    if (body.proformaId && (!proforma?.debtorId || proforma.side !== "sales" || proforma.proformaStatus === "cancelled")) {
+      return res.status(400).json({ error: "Choose a valid sales proforma" });
+    }
     const item = await PaymentReceipt.submit({
-      clientId: req.user!.userId,
-      salesOrderId: body.salesOrderId ?? body.sales_order_id ?? null,
-      salesOrderNumber: body.salesOrderNumber ?? body.sales_order_number ?? null,
-      proformaId: body.proformaId ?? body.proforma_id ?? null,
-      proformaNumber: body.proformaNumber ?? body.proforma_number ?? null,
-      invoiceId: body.invoiceId ?? body.invoice_id ?? null,
-      invoiceNumber: body.invoiceNumber ?? body.invoice_number ?? null,
-      amount: Number(body.amount) || 0,
-      utr: body.utr ?? null,
-      paymentMode: body.paymentMode ?? body.payment_mode ?? null,
-      proofName: body.proofName ?? body.proof_name ?? null,
-      proofUrl: body.proofUrl ?? body.proof_url ?? null,
-      submittedBy: req.user!.email,
-    });
+      clientId: req.user!.userId, debtorId: source?.debtorId ?? proforma?.debtorId,
+      salesOrderId: source?.goodsSalesOrderId ?? proforma?.linkedGoodsSoId ?? null,
+      salesOrderNumber: source?.goodsSalesOrderNumber ?? null,
+      proformaId: proforma?.id, proformaNumber: proforma?.proformaNumber,
+      invoiceId: source?.id, invoiceNumber: source?.invoiceNumber,
+      amount: body.amount, utr: body.utr, paymentMode: body.paymentMode,
+      proofName: body.proofName, proofUrl: body.proofUrl, submittedBy: req.user!.email,
+    }, req.user!);
     timelineStatus(req, { clientId: req.user!.userId, docType: "payment", docId: item.id, docNumber: item.utr },
       null, "submitted", `Payment proof submitted by ${req.user!.email} — ₹${item.amount}${item.utr ? ` · UTR ${item.utr}` : ""}`, "payment_proof");
     advanceWorkflow(req, {
@@ -1950,18 +1959,21 @@ router.post("/payment-receipts", authMiddleware, async (req, res) => {
     res.status(400).json({ error: err.message });
   }
 });
-router.post("/payment-receipts/:id/verify", authMiddleware, requireRole("treasury", "factor_admin"), async (req, res) => {
+router.post("/payment-receipts/:id/allocate", authMiddleware, canPostReceivables, async (req, res) => {
   try {
-    const body = req.body || {};
-    const item = await PaymentReceipt.verify(req.params.id, {
-      receiptDate: body.receiptDate ?? body.receipt_date ?? "",
-      collectionAccount: body.collectionAccount ?? body.collection_account ?? null,
-      paymentMode: body.paymentMode ?? body.payment_mode ?? null,
-      verifiedBy: req.user!.email,
-    });
-    await WorkflowTask.closeTasksForDoc("payment", item.id, req.user, "Payment verified");
+    const { item } = await Proof.post(req.params.id, req.body ?? {}, req.user!, true);
+    res.json(item);
+  } catch (err: any) {
+    res.status([404, 409].includes(err.status) ? err.status : 400).json({ error: err.message });
+  }
+});
+router.post("/payment-receipts/:id/verify", authMiddleware, canPostReceivables, async (req, res) => {
+  try {
+    const { item, replay } = await Proof.post(req.params.id, req.body ?? {}, req.user!);
+    if (replay) return res.json(item);
+    await WorkflowTask.closeTasksForDoc("payment", item.id, req.user, "Payment verified").catch(() => null);
     timelineStatus(req, { clientId: item.clientId, docType: "payment", docId: item.id, docNumber: item.utr },
-      "submitted", "verified", `Treasury verified ₹${item.amount} on ${item.receiptDate}`, "payment_proof");
+      "submitted", "verified", `Treasury verified and recorded ₹${item.recordedAmount} on ${item.receiptDate}`, "payment_proof");
     // Advance → Paid cascade: proforma paid + next Finance task (PDF-2 §6).
     if (item.proformaId) {
       try {
@@ -2034,7 +2046,7 @@ router.post("/payment-receipts/:id/verify", authMiddleware, requireRole("treasur
         const { notifyWorkflowTask } = await import("../email.js");
         const r = await notifyWorkflowTask({
           taskName: "Payment verified", docNumber: item.utr || item.proformaNumber || item.invoiceNumber || item.id,
-          requiredAction: `₹${item.amount} verified by Treasury`, ownerRole: "client",
+          requiredAction: `₹${item.recordedAmount} verified by Treasury`, ownerRole: "client",
           submittedBy: req.user!.email, appPath: "/app/workspace",
         });
         await NotificationLog.log({
@@ -2046,12 +2058,12 @@ router.post("/payment-receipts/:id/verify", authMiddleware, requireRole("treasur
     } catch (e) { console.error("  ⚠ Verify email failed:", e); }
     res.json(item);
   } catch (err: any) {
-    res.status(400).json({ error: err.message });
+    res.status([404, 409].includes(err.status) ? err.status : 400).json({ error: err.message });
   }
 });
-router.post("/payment-receipts/:id/reject", authMiddleware, requireRole("treasury", "factor_admin"), async (req, res) => {
+router.post("/payment-receipts/:id/reject", authMiddleware, canPostReceivables, async (req, res) => {
   try {
-    const item = await PaymentReceipt.reject(req.params.id, String(req.body?.reason ?? ""), req.user!.email);
+    const item = await PaymentReceipt.reject(req.params.id, String(req.body?.reason ?? ""), req.user!);
     await WorkflowTask.closeTasksForDoc("payment", item.id, req.user, "Payment proof rejected");
     timelineStatus(req, { clientId: item.clientId, docType: "payment", docId: item.id, docNumber: item.utr },
       "submitted", "rejected", `Treasury rejected proof: ${item.rejectReason}`, "rejection");
@@ -2069,8 +2081,15 @@ router.get("/workflow-settings", authMiddleware, async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
-router.put("/workflow-settings", authMiddleware, requireAdmin, async (req, res) => {
+router.put("/workflow-settings", authMiddleware, requireAdmin, auditAdminAction, async (req, res) => {
   try {
+    const b = req.body || {};
+    if (b.escalationEmail != null && b.escalationEmail !== "" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(b.escalationEmail)))
+      return res.status(400).json({ error: "Escalation email is not a valid email address" });
+    if (b.reminderHoursBefore != null && !(Number(b.reminderHoursBefore) >= 0 && Number(b.reminderHoursBefore) <= 720))
+      return res.status(400).json({ error: "Reminder hours must be between 0 and 720" });
+    if (b.overdueReminder != null && !["daily", "off"].includes(String(b.overdueReminder)))
+      return res.status(400).json({ error: "Overdue reminder must be daily or off" });
     res.json(await WorkflowSettings.update(req.user!.userId, req.body || {}));
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -2394,16 +2413,9 @@ async function assertPaymentConditionForInvoice(so: any, lines: any[]): Promise<
     })),
   ).grandTotal;
   // Verified money = receipts against any proforma/invoice of this order.
-  const receipts = await PaymentReceipt.list((so as any).clientId).catch(() => [] as any[]);
-  const mine = (receipts as any[]).filter(
-    (r) => r.status === "verified" && (r.salesOrderId === so.id || (r.proformaId && r.proformaNumber)),
-  );
-  const byProforma = new Map<string, number>();
-  for (const r of mine) {
-    if (r.proformaId) byProforma.set(r.proformaId, (byProforma.get(r.proformaId) ?? 0) + Number(r.amount));
-  }
-  const verified = [...byProforma.values()].reduce((s, v) => s + v, 0)
-    + mine.filter((r) => !r.proformaId).reduce((s, r) => s + Number(r.amount), 0);
+  const receipts = await PaymentReceipt.list();
+  const mine = receipts.filter((r) => r.status === "verified" && r.salesOrderId === so.id);
+  const verified = mine.reduce((total, proof) => total + Number(proof.recordedAmount ?? proof.amount), 0);
   if (condition === "advance_required") {
     const advancePct = Number((so as any).advancePct ?? 0) || 0;
     const soValue = Number(so.grandTotal) || invoiceValue;
@@ -2575,6 +2587,9 @@ router.get("/receipts/:id/tally-xml", authMiddleware, async (req, res) => {
     const receipt = await PaymentReceipt.get(req.params.id);
     if (!receipt || (receipt.clientId !== req.user!.userId && !isStaffAccount(req.user?.roles))) {
       return res.status(404).json({ error: "Receipt not found" });
+    }
+    if (receipt.status !== "verified" || Number(receipt.remaining) > 0) {
+      return res.status(409).json({ error: "Verify and fully allocate this payment before exporting a receipt" });
     }
     const config = await Tally.getConfig("shared") || await Tally.getConfig(req.user!.userId);
     if (!config) {
@@ -2868,6 +2883,9 @@ router.post("/invoices", authMiddleware, async (req, res) => {
   try {
     const clientId = req.user!.userId;
     const body = req.body || {};
+    if (body.status !== undefined && !["draft", "pending", "approved"].includes(body.status)) {
+      return res.status(400).json({ error: "Create a draft or issue the invoice first." });
+    }
     if (!body.debtorId)
       return res.status(400).json({ error: "Select a customer" });
     // Goods invoices always carry catalogue lines.
@@ -2955,10 +2973,7 @@ router.post("/invoices", authMiddleware, async (req, res) => {
         const totals = Invoice.computeTotals((body.lines ?? []) as any[], Number(body.freight) || 0);
         const advDed = Math.min(totals.grandTotal, Math.max(0, Math.round((Number(body.advanceDeducted) || 0) * 100) / 100));
         const newAmount = Math.round(Math.max(0, totals.grandTotal - advDed) * 100) / 100;
-        const invoices = await Invoice.list(clientId).catch(() => [] as any[]);
-        const exposure = (invoices as any[])
-          .filter((i: any) => i.debtorId === body.debtorId && !["paid", "cancelled", "rejected"].includes(i.status))
-          .reduce((s: number, i: any) => s + (Number(i.amount) || 0), 0);
+        const exposure = await CustomerCredit.exposure(body.debtorId);
         if (exposure + newAmount > limit) {
           return res.status(400).json({ error: `Credit limit exceeded — this invoice (₹${newAmount.toLocaleString("en-IN")}) would push exposure to ₹${(exposure + newAmount).toLocaleString("en-IN")} over limit ₹${limit.toLocaleString("en-IN")}` });
         }
@@ -3128,9 +3143,7 @@ async function autoCreateSalesInvoiceFromSO(
   const enforce = debtor?.enforceCreditLimit;
   const enforceOn = enforce === true || enforce === "true" || enforce === 1 || enforce === "1";
   if (debtor && enforceOn && Number.isFinite(limit) && limit > 0) {
-    const exposure = (priorInvoices as any[])
-      .filter((i: any) => i.debtorId === so.customerId && !["paid", "cancelled", "rejected"].includes(i.status))
-      .reduce((s: number, i: any) => s + (Number(i.amount) || 0), 0);
+    const exposure = await CustomerCredit.exposure(so.customerId);
     if (exposure + finalAmount > limit) {
       console.log(`  ℹ Auto-create invoice skipped for SO ${so.soNumber}: credit limit would be exceeded`);
       return null;
@@ -3395,12 +3408,8 @@ router.post("/invoices/:id/issue", authMiddleware, async (req, res) => {
         .status(400)
         .json({ error: "Confirm the sales order before issuing this invoice" });
     }
-    const updated = await Invoice.update(current.id, { status: "approved" });
-    trackAction(req, "invoice.issued", current.id, {
-      entityType: "invoice",
-      entityRef: current.invoiceNumber,
-      status: "approved",
-    });
+    const updated = await Invoice.transitionDraft(current, "approved", req.user!);
+    if (!updated) return res.status(409).json({ error: "Draft has changed. Refresh before issuing it." });
     // Fire-and-forget domain event (log-only, deduped).
     void writeEvent({
       clientId: (current as any).clientId,
@@ -3601,7 +3610,7 @@ router.delete("/invoices/:id/irn", authMiddleware, async (req, res) => {
 /** POST /invoices/:id/payment — record a customer payment (treasury/admin). */router.post("/invoices/:id/payment", authMiddleware, async (req, res) => {
   try {
     const roles: string[] = req.user!.roles || [];
-    if (!roles.includes("factor_admin") && !roles.includes("treasury")) {
+    if (!roles.includes("factor_admin") && !roles.includes("super_admin") && !roles.includes("treasury")) {
       return res
         .status(403)
         .json({ error: "Only treasury/admin can record payments" });
@@ -3621,7 +3630,15 @@ router.delete("/invoices/:id/irn", authMiddleware, async (req, res) => {
     if (current.status === "paid") {
       return res.status(400).json({ error: "Invoice is already paid" });
     }
+    if (current.status === "disputed") {
+      return res.status(409).json({
+        error: "This invoice is disputed. Resolve the dispute before recording a payment",
+      });
+    }
     const amt = Number(req.body?.amountReceived);
+    if (!Invoice.canSettle(current) || amt > Invoice.balanceOutstanding(current) || Math.round(amt * 100) / 100 !== amt) {
+      return res.status(400).json({ error: "Enter a valid payment within the issued invoice balance" });
+    }
     if (!Number.isFinite(amt) || amt <= 0) {
       return res
         .status(400)
@@ -3636,7 +3653,7 @@ router.delete("/invoices/:id/irn", authMiddleware, async (req, res) => {
       entityType: "invoice",
       entityRef: current.invoiceNumber,
       amountReceived: amt,
-      amountPaid: updated?.amountPaid ?? 0,
+      amountPaid: updated?.amountReceived ?? 0,
     });
     // Fire-and-forget domain event (log-only, deduped).
     void writeEvent({
@@ -3652,7 +3669,8 @@ router.delete("/invoices/:id/irn", authMiddleware, async (req, res) => {
     (async () => {
       try {
         const { syncInvoicePaymentToInflow } = await import("../services/cash-flow-sync.js");
-        await syncInvoicePaymentToInflow(current, amt);
+        // Pass the invoice as it is after the payment, so the forecast is not one payment behind.
+        await syncInvoicePaymentToInflow(updated ?? current, amt);
       } catch (err: any) {
         console.error("  ⚠ Cash-flow sync after payment failed:", err?.message ?? err);
       }
@@ -3791,6 +3809,29 @@ router.post("/bank-reconciliation/apply", authMiddleware, requireRole("factor_ad
   }
 });
 
+const issuedCorrection = "Only a draft can be cancelled. Use a credit note or reversal document to correct an issued invoice; its history must be retained.";
+
+async function cancelSalesDraft(req: Request, res: Response, current: Invoice.Invoice) {
+  if (current.status !== "draft" || current.irn || current.marketplace) {
+    return res.status(409).json({ error: issuedCorrection });
+  }
+  const actor = req.user!;
+  if (actor.userId !== current.clientId && !actor.roles.some((r) => ["factor_admin", "super_admin"].includes(r))) {
+    return res.status(403).json({ error: "Only the creator or an admin can cancel a draft invoice" });
+  }
+  const updated = await Invoice.transitionDraft(current, "cancelled", actor);
+  if (!updated) return res.status(409).json({ error: "Draft changed. Refresh before cancelling it." });
+  timelineStatus(req, { clientId: current.clientId, docType: "sales_invoice", docId: current.id, docNumber: current.invoiceNumber },
+    "draft", "cancelled", "Draft invoice cancelled");
+  try {
+    const { cancelInvoiceInflow } = await import("../services/cash-flow-sync.js");
+    await cancelInvoiceInflow(current);
+  } catch {
+    console.error("Cash-flow cancellation sync failed for invoice", current.id);
+  }
+  return res.json({ ...updated, success: true });
+}
+
 router.put("/invoices/:id", authMiddleware, async (req, res) => {
   try {
     if (
@@ -3801,6 +3842,7 @@ router.put("/invoices/:id", authMiddleware, async (req, res) => {
       const userRoles = req.user!.roles;
       if (
         !userRoles.includes("factor_admin") &&
+        !userRoles.includes("super_admin") &&
         !userRoles.includes("checker")
       ) {
         return res
@@ -3808,28 +3850,28 @@ router.put("/invoices/:id", authMiddleware, async (req, res) => {
           .json({ error: "Only checker/admin can approve/reject" });
       }
     }
-    if (req.body.status === "cancelled") {
-      const userRoles = req.user!.roles || [];
-      const isAdmin = userRoles.includes("factor_admin");
-      const isCreator =
-        req.user!.userId === (await Invoice.get(req.params.id))?.clientId;
-      if (!isAdmin && !isCreator) {
-        return res
-          .status(403)
-          .json({
-            error: "Only the creator or an admin can cancel an invoice",
-          });
-      }
-      const current = await Invoice.get(req.params.id);
-      if (current && !["draft", "pending"].includes(current.status)) {
-        return res
-          .status(400)
-          .json({ error: "Only draft or issued invoices can be cancelled" });
-      }
-    }
     const body = req.body || {};
     const current = await Invoice.get(req.params.id);
     if (!current) return res.status(404).json({ error: "Invoice not found" });
+    if (body.status === "cancelled") return await cancelSalesDraft(req, res, current);
+    if (body.status !== undefined && body.status !== current.status &&
+        !["pending", "approved", "rejected", "disputed", "funded", "advanced", "partially_paid", "paid", "overdue"].includes(body.status)) {
+      return res.status(409).json({ error: issuedCorrection });
+    }
+    if (current.status === "cancelled") return res.status(409).json({ error: "A cancelled draft cannot be reopened." });
+    // Payment and allocation records, not generic invoice edits, own monetary settlement fields.
+    const settlement = ["creditApplied", "amountReceived", "paymentRefs", "receiptDate", "paidDate"];
+    if (settlement.some((key) => body[key] !== undefined && JSON.stringify(body[key]) !== JSON.stringify((current as any)[key])) ||
+        (["paid", "partially_paid"].includes(body.status) && current.status !== body.status)) {
+      return res.status(409).json({ error: "Record a payment or apply a credit note to settle an invoice." });
+    }
+    if (current.status !== "draft") {
+      const fixed = ["lines", "lineItems", "amount", "invoiceNumber", "debtorId", "goodsSalesOrderId", "freight", "advanceDeducted",
+        "grandTotal", "subtotal", "subtotalGoods", "taxAmount", "taxRate", "gstTotal", "totalDiscount", "issueDate", "linkedCustomerProformaId"];
+      if (fixed.some((k) => body[k] !== undefined && JSON.stringify(body[k]) !== JSON.stringify((current as any)[k]))) {
+        return res.status(409).json({ error: issuedCorrection });
+      }
+    }
     // A WhizUnik marketplace invoice (IN- series) keeps its number, party, amounts and Finance status:
     // those change only through the Amazon Easy Ship workflow (finalization, cancellation, Credit Note).
     if (current.marketplace) {
@@ -3842,7 +3884,7 @@ router.put("/invoices/:id", authMiddleware, async (req, res) => {
       }
     }
     // Once an IRN is recorded, normal editing is blocked — use the
-    // cancellation or credit-note workflow instead (PDF §7). Only status,
+    // credit-note or reversal workflow instead. Only status,
     // payment, NOA, EWB-link and print-reference fields stay editable.
     if ((current as any).irn) {
       const irnFrozen = [
@@ -3876,7 +3918,7 @@ router.put("/invoices/:id", authMiddleware, async (req, res) => {
       ];
       if (irnFrozen.some((k) => (body as any)[k] !== undefined)) {
         return res.status(400).json({
-          error: "IRN is recorded — this e-invoice is locked. Use cancellation or a credit note to correct it",
+          error: "IRN is recorded — this e-invoice is locked. Use a credit note or reversal to correct it",
         });
       }
     }
@@ -4000,10 +4042,7 @@ router.put("/invoices/:id", authMiddleware, async (req, res) => {
           const totals = Invoice.computeTotals(effLines as any[], Number(effFreight) || 0);
           const advDed = Math.min(totals.grandTotal, Math.max(0, Math.round((Number(effAdv) || 0) * 100) / 100));
           const newAmount = Math.round(Math.max(0, totals.grandTotal - advDed) * 100) / 100;
-          const invoices = await Invoice.list((current as any).clientId).catch(() => [] as any[]);
-          const exposure = (invoices as any[])
-            .filter((i: any) => i.id !== current.id && i.debtorId === effDebtorId && !["paid", "cancelled", "rejected"].includes(i.status))
-            .reduce((s: number, i: any) => s + (Number(i.amount) || 0), 0);
+          const exposure = await CustomerCredit.exposure(effDebtorId, current.id);
           if (exposure + newAmount > limit) {
             return res.status(400).json({ error: `Credit limit exceeded — this change would push exposure to ₹${(exposure + newAmount).toLocaleString("en-IN")} over limit ₹${limit.toLocaleString("en-IN")}` });
           }
@@ -4014,11 +4053,11 @@ router.put("/invoices/:id", authMiddleware, async (req, res) => {
         console.error("  ⚠ Credit-limit check failed:", (e as any)?.message ?? e);
       }
     }
-    const updated = await Invoice.update(req.params.id, body);
-    // Audit trail — record checker/admin decisions and cancellations.
+    const updated = await Invoice.update(req.params.id, body, current);
+    // Audit trail — record checker/admin decisions.
     if (req.body.status && req.body.status !== current.status) {
       const s = String(req.body.status);
-      if (["approved", "rejected", "disputed", "cancelled"].includes(s)) {
+      if (["approved", "rejected", "disputed"].includes(s)) {
         trackAction(req, `invoice.${s}`, current.id, {
           entityType: "invoice",
           entityRef: current.invoiceNumber,
@@ -4075,18 +4114,15 @@ router.put("/invoices/:id", authMiddleware, async (req, res) => {
     }
     res.json(updated);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status === 409 ? 409 : 500).json({ error: err.message });
   }
 });
 router.delete("/invoices/:id", authMiddleware, async (req, res) => {
   try {
-    // A marketplace invoice is never deleted: a cancellation reverses it with a Credit Note (plan v1.3 §12).
-    const existing = await Invoice.get(req.params.id);
-    if (existing?.marketplace) {
-      return res.status(409).json({ error: `Marketplace invoice ${existing.invoiceNumber} cannot be deleted; a cancelled order reverses it with a Credit Note` });
-    }
-    await Invoice.remove(req.params.id);
-    res.json({ success: true });
+    const current = await Invoice.get(req.params.id);
+    if (!current) return res.status(404).json({ error: "Invoice not found" });
+    // Legacy delete callers must retain the same history as the Cancel button.
+    return await cancelSalesDraft(req, res, current);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -4361,7 +4397,10 @@ router.post("/purchase-invoices", authMiddleware, async (req, res) => {
       ...body,
       clientId,
       vendorId: body.vendorId,
-    });
+      status: "draft",
+      amountPaid: 0,
+      creditAdjusted: 0,
+    }, req.user!);
     let creditApplied = 0;
     let creditError: string | null = null;
     if (creditNoteId) {
@@ -4377,13 +4416,6 @@ router.post("/purchase-invoices", authMiddleware, async (req, res) => {
         creditError = e.message;
       }
     }
-    trackAction(req, "purchase_invoice.created", item.id, {
-      entityType: "purchase_invoice",
-      entityRef: item.invoiceNumber,
-      amount: item.amount,
-      status: item.status,
-      supplier: item.supplierName,
-    });
     // Cash-flow sync: create expected supplier outflow from purchase invoice
     (async () => {
       try {
@@ -4404,8 +4436,7 @@ router.post("/purchase-invoices", authMiddleware, async (req, res) => {
         `Supplier invoice ${item.invoiceNumber ?? item.id} recorded`,
       );
     }
-    // A recorded supplier invoice enters the queue: procurement owns it until
-    // it is verified and pushed to the checker.
+    // Procurement can approve its own recording directly for payment.
     advanceWorkflow(req, {
       workflowType: "purchase_invoice",
       stage: "record_supplier_invoice",
@@ -4415,8 +4446,8 @@ router.post("/purchase-invoices", authMiddleware, async (req, res) => {
       counterparty: item.supplierName ?? null,
       docStatus: item.status ?? "draft",
       ownerRole: "procurement",
-      requiredAction: "Verify the supplier invoice and push to checker",
-      nextAction: "Submit for checker approval",
+      requiredAction: "Review and approve the supplier invoice for payment",
+      nextAction: "Send to Treasury for payment",
       amount: Number(item.amount) || 0,
       linkedDocs: item.goodsPurchaseOrderId
         ? [{ type: "purchase_order", id: item.goodsPurchaseOrderId, number: item.goodsPoNumber ?? null }]
@@ -4443,11 +4474,22 @@ router.put("/purchase-invoices/:id", authMiddleware, async (req, res) => {
     if (!current)
       return res.status(404).json({ error: "Purchase invoice not found" });
     const roles: string[] = req.user!.roles || [];
-    const isAdmin = roles.includes("factor_admin");
+    const isAdmin = roles.includes("factor_admin") || roles.includes("super_admin");
     const isChecker = roles.includes("checker");
     const isTreasury = roles.includes("treasury");
-    const isOperations = roles.includes("operations");
-    const isCreator = req.user!.userId === current.clientId;
+    const isOperations = roles.includes("operations") || roles.includes("procurement");
+    const isCreator = req.user!.userId === (current.createdBy ?? current.clientId);
+    const editable = ["draft", "verified", "pending"].includes(current.status);
+    if (body.status && body.status !== current.status && !editable &&
+        ["draft", "verified", "approved_for_payment", "cancelled"].includes(body.status)) {
+      return res.status(409).json({ error: "This invoice has already left the recording stage." });
+    }
+    if (body.status === "cancelled" && !String(body.reason ?? body.differenceNotes ?? body.notes ?? "").trim()) {
+      return res.status(400).json({ error: "A cancellation reason is required" });
+    }
+    if (editable && (["paid", "partially_paid"].includes(body.status) || Number(body.amountPaid) > 0)) {
+      return res.status(409).json({ error: "Approve the invoice for payment before recording a payment." });
+    }
 
     // ── Role guards on status changes ──
     if (body.status && body.status !== current.status) {
@@ -4460,8 +4502,7 @@ router.put("/purchase-invoices/:id", authMiddleware, async (req, res) => {
             : toStatus === "approved_for_payment"
               ? isAdmin || isChecker || isCreator || isOperations
               : toStatus === "verified"
-                ? // Procurement pushes its invoices to the checker (verified).
-                  isAdmin || isCreator || isOperations
+                ? isAdmin || isCreator || isOperations
                 : toStatus === "draft"
                   ? isAdmin || isCreator || isChecker
                   : false;
@@ -4522,7 +4563,7 @@ router.put("/purchase-invoices/:id", authMiddleware, async (req, res) => {
         (await resolveSupplierName(body.vendorId)) ?? current.supplierName;
     }
     // The purchase-invoice ↔ purchase-order link is MANDATORY — but only for
-    // CONTENT edits. Status/payment/note transitions (checker approval,
+    // CONTENT edits. Status/payment/note transitions (approval,
     // treasury payments, credit-note adjustments) must keep working on legacy
     // invoices created before the rule, which have no linked PO.
     const contentEdit =
@@ -4621,7 +4662,7 @@ router.put("/purchase-invoices/:id", authMiddleware, async (req, res) => {
           });
       }
     }
-    const updated = await PurchaseInvoice.update(req.params.id, body);
+    const updated = await PurchaseInvoice.update(req.params.id, body, { original: current, actor: req.user! });
     // Audit trail — record treasury payment recording (amountPaid delta).
     if (
       body.amountPaid !== undefined &&
@@ -4679,54 +4720,26 @@ router.put("/purchase-invoices/:id", authMiddleware, async (req, res) => {
     // Audit trail — record workflow status transitions.
     if (body.status && body.status !== current.status) {
       const s = String(body.status);
-      // Disputes and cancellations require a reason (PDF-3 §8).
-      if ((s === "disputed" || s === "cancelled") && !String(body.differenceNotes ?? body.notes ?? req.body?.reason ?? "").trim()) {
-        return res.status(400).json({ error: `A reason is required to mark the invoice ${s}` });
+      if (s === "verified") {
+        timelineStatus(req, { clientId: current.clientId, docType: "purchase_invoice", docId: current.id, docNumber: current.invoiceNumber },
+          current.status, s, "Supplier invoice checked — ready to approve for payment");
       }
-      const actionByStatus = {
-        verified: "purchase_invoice.verified",
-        approved_for_payment: "purchase_invoice.approved",
-        paid: "purchase_invoice.paid",
-        partially_paid: "purchase_invoice.partially_paid",
-        cancelled: "purchase_invoice.cancelled",
-      } as Record<string, string>;
-      if (actionByStatus[s]) {
-        trackAction(req, actionByStatus[s], current.id, {
-          entityType: "purchase_invoice",
-          entityRef: current.invoiceNumber,
-          status: s,
-          prevStatus: current.status,
-          amount: current.amount,
-        });
-      }
-      // Verified → pending in checker; approved_for_payment → pending in
-      // treasury: mail admin, treasury and checker users.
-      if (s === "verified" || s === "approved_for_payment") {
+      if (s === "approved_for_payment") {
         notifyPendingQueue(req, {
-          stage: s === "verified" ? "checker" : "treasury",
-          kind: "purchase_invoice",
-          number: current.invoiceNumber,
-          amount: Number((updated as any)?.grandTotal ?? (updated as any)?.amount ?? current.amount) || 0,
-          counterparty: (updated as any)?.supplierName ?? current.supplierName ?? null,
-          dueDate: (updated as any)?.dueDate ?? current.dueDate ?? null,
-          reviewPath: s === "verified" ? "/app/checker" : "/app/queue",
+          stage: "treasury", kind: "purchase_invoice", number: current.invoiceNumber,
+          amount: Number(updated?.amount ?? current.amount) || 0,
+          counterparty: updated?.supplierName ?? current.supplierName ?? null,
+          dueDate: updated?.dueDate ?? current.dueDate ?? null, reviewPath: "/app/queue",
         });
-        timelineStatus(req, { clientId: req.user!.userId, docType: "purchase_invoice", docId: current.id, docNumber: current.invoiceNumber },
-          current.status, s, s === "verified" ? "Invoice submitted for checker approval" : "Checker approved — sent to Treasury");
+        timelineStatus(req, { clientId: current.clientId, docType: "purchase_invoice", docId: current.id, docNumber: current.invoiceNumber },
+          current.status, s, "Approved for payment — ready for Treasury");
         advanceWorkflow(req, {
-          workflowType: "purchase_invoice",
-          stage: s === "verified" ? "checker_approval" : "treasury_payment",
-          docType: "purchase_invoice",
-          docId: current.id,
-          docNumber: current.invoiceNumber,
-          counterparty: (updated as any)?.supplierName ?? current.supplierName ?? null,
-          docStatus: s,
-          ownerRole: s === "verified" ? "checker" : "treasury",
-          requiredAction: s === "verified" ? "Approve or reject invoice" : "Record payment commitment or actual payment",
-          nextAction: s === "verified" ? "Send to Treasury" : "Await goods",
-          amount: Number((updated as any)?.amount ?? current.amount) || 0,
-          paymentStatus: s,
-        }, { timelineKind: "system", docType: "purchase_invoice", appPath: s === "verified" ? "/app/checker" : "/app/queue" });
+          workflowType: "purchase_invoice", stage: "treasury_payment", docType: "purchase_invoice",
+          docId: current.id, docNumber: current.invoiceNumber,
+          counterparty: updated?.supplierName ?? current.supplierName ?? null,
+          docStatus: s, ownerRole: "treasury", requiredAction: "Record payment commitment or actual payment",
+          nextAction: "Await goods", amount: Number(updated?.amount ?? current.amount) || 0, paymentStatus: s,
+        }, { timelineKind: "system", docType: "purchase_invoice", appPath: "/app/queue" });
       }
       if (s === "disputed" || s === "cancelled") {
         timelineStatus(req, { clientId: req.user!.userId, docType: "purchase_invoice", docId: current.id, docNumber: current.invoiceNumber },
@@ -4750,7 +4763,7 @@ router.put("/purchase-invoices/:id", authMiddleware, async (req, res) => {
     }
     res.json(updated);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(err.status === 409 ? 409 : 500).json({ error: err.message });
   }
 });
 router.delete("/purchase-invoices/:id", authMiddleware, async (req, res) => {
@@ -5255,7 +5268,7 @@ router.get("/proformas/:id/pdf", authMiddleware, async (req, res) => {
         }
       }
     } catch { /* master enrichment is best-effort; the record prints as-is */ }
-    const data = proformaToTallyData(enriched, {
+    const data = proformaToTallyData({ ...enriched, bankDetails: null, bank_details: null }, {
       seller,
       bank,
       bankRaw,
@@ -5404,13 +5417,7 @@ router.post(
       }));
       const soValue = Number(so.grandTotal) || 0;
       const advanceAmount = Math.round(soValue * (advancePct / 100) * 100) / 100;
-      let bankDetails: string | null = null;
-      try {
-        const parts = await resolveTallySellerParts(clientId);
-        if (parts.bank) {
-          bankDetails = `${parts.bank.holder} | ${parts.bank.bank} | A/c ${parts.bank.acNo} | IFSC ${parts.bank.ifsc} | ${parts.bank.branch}`;
-        } else bankDetails = parts.bankRaw;
-      } catch { bankDetails = null; }
+      // Do not copy sensitive settings into JSON-visible proforma records.
       const item = await PurchaseOrder.create({
         clientId,
         side: "sales",
@@ -5426,7 +5433,7 @@ router.post(
         linkedGoodsSoId: so.id,
         advanceAmount,
         advanceDueDate: (so as any).reviewedAt?.slice(0, 10) ?? db.todayDate(),
-        bankDetails,
+        bankDetails: null,
         upiDetails: null,
       } as any);
       await PurchaseOrder.update(item.id, { proformaStatus: "draft" } as any);
@@ -7726,7 +7733,7 @@ async function resolveCompanyName(
 
 /** Shared send-to-debtor logic: build PDF, email it, return the fresh token. */
 /** Seller + bank + logo inputs for the Tally-style SO PDF (template first, user record fallback). */
-async function resolveTallySellerParts(clientId: string): Promise<{
+async function resolveTallySellerParts(clientId: string, printFullAccount = false): Promise<{
   seller: { name: string; address: string; gstin: string; stateName: string; stateCode: string; email: string };
   bank: { holder: string; bank: string; acNo: string; ifsc: string; branch: string } | null;
   bankRaw: string | null;
@@ -7737,7 +7744,7 @@ async function resolveTallySellerParts(clientId: string): Promise<{
     Combined.getTemplate(clientId).catch(() => null),
     resolveCompanyName(clientId),
   ]);
-  const t = (template ?? {}) as any;
+  const t = ((printFullAccount ? template : Combined.maskedTemplate(template)) ?? {}) as any;
   // Company identity precedence: the address written in Settings (user
   // profile) wins everywhere; the invoice template is the fallback. Name and
   // email keep the template-first print-branding override. Nothing is
@@ -8030,7 +8037,8 @@ async function buildInvoiceTallyBuffer(
   inv: any,
   clientId: string,
 ): Promise<{ pdf: Buffer; number: string; grandTotal: number }> {
-  const { seller, bank, bankRaw, declarationRaw } = await resolveTallySellerParts(clientId);
+  const approvedForPrint = ["issued", "approved", "paid", "partially_paid", "overdue", "funded", "settled"].includes(inv.status);
+  const { seller, bank, bankRaw, declarationRaw } = await resolveTallySellerParts(clientId, approvedForPrint);
   const {
     invoiceToTallyData,
     buildInvoiceTallyPdf,
@@ -10053,6 +10061,11 @@ router.get("/expenses", authMiddleware, async (req, res) => {
 });
 router.post("/expenses", authMiddleware, async (req, res) => {
   try {
+    const amt = Number(req.body?.amount);
+    if (!Number.isFinite(amt) || amt <= 0)
+      return res.status(400).json({ error: "Expense amount must be greater than zero" });
+    if (!String(req.body?.category ?? "").trim())
+      return res.status(400).json({ error: "Choose an expense category" });
     const item = await Expense.create({
       ...req.body,
       clientId: req.user!.userId,
@@ -10133,6 +10146,11 @@ router.get("/advances", authMiddleware, async (req, res) => {
 });
 router.post("/advances", authMiddleware, async (req, res) => {
   try {
+    const amt = Number(req.body?.amount);
+    if (!Number.isFinite(amt) || amt <= 0)
+      return res.status(400).json({ error: "Advance amount must be greater than zero" });
+    if (!["sales", "purchase"].includes(String(req.body?.side)))
+      return res.status(400).json({ error: "Advance side must be sales or purchase" });
     res
       .status(201)
       .json(await Advance.create({ ...req.body, clientId: req.user!.userId }));
@@ -10203,14 +10221,28 @@ router.get(
 // ===================== ALERTS =====================
 router.get("/alerts", authMiddleware, async (req, res) => {
   try {
-    res.json(await Alert.list());
+    const alerts = await Alert.forUser(req.user!.userId);
+    // Keep resolved records for history and the alert generators' deduplication.
+    const resolved = req.query.status === "resolved";
+    res.json(alerts.filter((alert) => Boolean(alert.resolvedAt) === resolved));
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
 });
 router.put("/alerts/:id/read", authMiddleware, async (req, res) => {
   try {
-    res.json(await Alert.markRead(req.params.id));
+    const alert = await Alert.markRead(req.params.id, req.user!.userId);
+    if (!alert) return res.status(404).json({ error: "No active alert found" });
+    res.json(alert);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+router.put("/alerts/:id/resolve", authMiddleware, requireAdmin, auditAdminAction, async (req, res) => {
+  try {
+    const alert = await Alert.resolve(req.params.id, req.user!.userId);
+    if (!alert) return res.status(404).json({ error: "No active alert found" });
+    res.json(alert);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -10876,75 +10908,81 @@ router.get("/credit-debit-notes", authMiddleware, async (req, res) => {
     const notes = await CDNote.list(effectiveListScope(req));
     const cache = newNotePartyCache();
     const enriched = await Promise.all(
-      notes.map(async (note) => ({
-        ...note,
-        counterparty: await resolveNotePartyCompany(note, cache),
-      })),
+      notes.map(async (note) => {
+        const counterparty = await resolveNotePartyCompany(note, cache);
+        const invoice = note.invoiceId ? cache.invoices.get(note.invoiceId) : null;
+        const purchase = note.purchaseInvoiceId ? cache.purchases.get(note.purchaseInvoiceId) : null;
+        return {
+          ...note, counterparty, debtorId: note.debtorId || invoice?.debtorId || null,
+          remainingCredit: CDNote.availableCredit(note),
+          invoice: invoice ? { id: invoice.id, invoiceNumber: invoice.invoiceNumber, amount: Invoice.balanceOutstanding(invoice) } : null,
+          purchase: purchase ? { id: purchase.id, invoiceNumber: purchase.invoiceNumber, amount: purchase.balanceDue } : null,
+        };
+      }),
     );
     res.json(enriched);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
 });
+function noteError(res: Response, err: any) {
+  const status = [400, 403, 404, 409].includes(err.status) ? err.status : 400;
+  return res.status(status).json({ error: err.message });
+}
+
 router.post("/credit-debit-notes", authMiddleware, async (req, res) => {
   try {
     const body = req.body || {};
     const counterparty = await resolveNotePartyCompany(body, newNotePartyCache());
-    res
-      .status(201)
-      .json(await CDNote.create({ ...body, counterparty, clientId: req.user!.userId }));
+    res.status(201).json(await CustomerCredit.create({ ...body, counterparty }, req.user!));
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    noteError(res, err);
   }
 });
-router.put("/credit-debit-notes/:id", authMiddleware, requireRole("checker"), async (req, res) => {
+
+async function changeNote(req: Request, res: Response) {
   try {
     const note = await CDNote.get(req.params.id);
     if (!note) return res.status(404).json({ error: "Credit/debit note not found" });
-    if (note.status !== "pending") {
-      return res.status(409).json({
-        error: "This credit/debit note is not pending approval",
-      });
+    const { action, status, reason, notes } = req.body ?? {};
+    const actions: Record<string, string> = { approve: "approved", reject: "rejected", submit: "pending", cancel: "cancelled" };
+    const next = req.method === "DELETE" ? "cancelled" : action ? actions[action] : status === "void" ? "cancelled" : status;
+    if (!next) return res.status(400).json({ error: "Choose a valid note action" });
+    let updated: CDNote.CreditDebitNote;
+    if (note.source === "marketplace_easy_ship") {
+      if (next !== "approved") return res.status(409).json({ error: "Use the marketplace return workflow for this note" });
+      const { reviewCreditNote } = await import("../services/amazon-return-workflow.service.js");
+      updated = (await reviewCreditNote(note.id, req.user!.email, req.user!)).note;
+    } else {
+      updated = await CustomerCredit.decide(note, next, req.user!, String(reason ?? notes ?? "").trim());
     }
-    const action = String(req.body?.action || "approve");
-    if (action === "reject") {
-      const reason = String(req.body?.notes ?? req.body?.reason ?? "").trim();
-      const updated = await CDNote.update(req.params.id, {
-        status: "rejected",
-        rejectedBy: req.user!.userId,
-        rejectedAt: db.nowISO(),
-        rejectionReason: reason,
-      });
-      timelineStatus(req, { clientId: note.clientId, docType: "credit_debit_note", docId: note.id, docNumber: note.noteNumber },
-        note.status, "rejected", `Credit/debit note rejected${reason ? `: ${reason}` : ""}`);
-      return res.json(updated);
-    }
-    if (action !== "approve") {
-      return res.status(400).json({ error: "action must be approve or reject" });
-    }
-    // Approve the note
-    const userId = req.user!.userId;
-    const actor: any = await db.getItem(`USER#${userId}`);
-    const userName = actor?.contactName || req.user!.email;
-    const updated = await CDNote.update(req.params.id, {
-      status: "approved",
-      approvedBy: userId,
-      approvedAt: db.nowISO(),
-      approvedByName: userName,
-    });
     timelineStatus(req, { clientId: note.clientId, docType: "credit_debit_note", docId: note.id, docNumber: note.noteNumber },
-      note.status, "approved", `Approved by ${userName}`);
+      note.status, updated.status, `${note.noteNumber} ${updated.status}: ${updated.rejectionReason || updated.reason || ""}`);
     res.json(updated);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    noteError(res, err);
+  }
+}
+router.put("/credit-debit-notes/:id", authMiddleware, changeNote);
+router.delete("/credit-debit-notes/:id", authMiddleware, changeNote);
+
+router.post("/credit-debit-notes/:id/apply", authMiddleware, canPostReceivables, async (req, res) => {
+  try {
+    const note = await CDNote.get(req.params.id);
+    if (!note) return res.status(404).json({ error: "Credit note not found" });
+    res.json(await CustomerCredit.apply(note, req.body ?? {}, req.user!));
+  } catch (err: any) {
+    noteError(res, err);
   }
 });
-router.delete("/credit-debit-notes/:id", authMiddleware, async (req, res) => {
+router.post("/credit-debit-notes/:id/refund", authMiddleware, canPostReceivables, async (req, res) => {
   try {
-    await CDNote.remove(req.params.id);
-    res.json({ success: true });
+    const note = await CDNote.get(req.params.id);
+    if (!note) return res.status(404).json({ error: "Credit note not found" });
+    const reference = typeof req.body?.reference === "string" ? req.body.reference.trim() : "";
+    res.json(await CustomerCredit.recordRefund(note, reference, req.user!));
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    noteError(res, err);
   }
 });
 
@@ -10990,21 +11028,56 @@ router.delete("/balance-entries/:id", authMiddleware, async (req, res) => {
 router.get("/invoice-templates", authMiddleware, async (req, res) => {
   try {
     const template = await Combined.getTemplate(req.user!.userId);
-    res.json(template);
+    res.set("Cache-Control", "no-store").json(Combined.maskedTemplate(template));
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
 });
-router.put("/invoice-templates", authMiddleware, async (req, res) => {
+router.post("/invoice-templates/reveal-bank", authMiddleware, requireRole("factor_admin", "super_admin"), loginLimiter, async (req, res) => {
+  res.set("Cache-Control", "private, no-store");
   try {
-    res.json(
-      await Combined.upsertTemplate({
-        ...req.body,
-        clientId: req.user!.userId,
-      }),
-    );
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    const actor = req.user!;
+    if (req.originalUserId || req.viewAsUserId || !(await User.confirmAdminPassword(actor.userId, req.body?.password))) {
+      trackAction(req, "settings.bank_reveal_denied", actor.userId);
+      return res.status(403).json({ error: "Administrator re-authentication required" });
+    }
+    const template = await Combined.getTemplate(actor.userId);
+    if (!template) return res.status(404).json({ error: "No bank details configured" });
+    await db.putItem(AuditLog.auditWrite(actor, "settings.bank_revealed", template.id, {}).item);
+    res.json({ bankAcNo: template.bankAcNo, bankDetails: template.bankDetails });
+  } catch {
+    res.status(500).json({ error: "Unable to verify bank access" });
+  }
+});
+// Invoice template carries the company's bank details printed on invoices: only the
+// account owner (client) or an admin may change it, and every change is audited.
+router.put("/invoice-templates", authMiddleware, requireRole("client", "factor_admin", "super_admin"), auditAdminAction, async (req, res) => {
+  try {
+    const b = req.body || {};
+    if (b.primaryColor != null && b.primaryColor !== "" && !/^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(String(b.primaryColor)))
+      return res.status(400).json({ error: "Colour must be a hex value such as #1F6FEB" });
+    if (b.logoUrl != null && b.logoUrl !== "" && !/^(https?:\/\/|data:image\/)/i.test(String(b.logoUrl)))
+      return res.status(400).json({ error: "Logo must be an http(s) link or an uploaded image" });
+    if (b.bankIfsc != null && b.bankIfsc !== "" && !/^[A-Z]{4}0[A-Z0-9]{6}$/i.test(String(b.bankIfsc).trim()))
+      return res.status(400).json({ error: "IFSC must look like ABCD0123456" });
+    const data = { ...b, clientId: req.user!.userId };
+    // An unchanged masked form must never overwrite the actual number.
+    if (typeof data.bankAcNo === "string" && /^\*{6}([0-9]{4})?$/.test(data.bankAcNo)) delete data.bankAcNo;
+    if (data.bankDetails === "[stored]") delete data.bankDetails;
+    if (data.bankAcNo != null && data.bankAcNo !== "") {
+      if (typeof data.bankAcNo !== "string" || !/^\d{5,34}$/.test(data.bankAcNo.replace(/[ -]/g, ""))) {
+        return res.status(400).json({ error: "Enter a complete numeric bank account number" });
+      }
+      data.bankAcNo = data.bankAcNo.replace(/[ -]/g, "");
+    }
+    if (data.bankDetails != null && typeof data.bankDetails !== "string") {
+      return res.status(400).json({ error: "Invalid bank details" });
+    }
+    const result = await Combined.upsertTemplate(data, req.user!);
+    if (!result) return res.status(409).json({ error: "Template changed. Reload and try again." });
+    res.set("Cache-Control", "no-store").json(Combined.maskedTemplate(result));
+  } catch {
+    res.status(500).json({ error: "Could not save invoice template" });
   }
 });
 
@@ -11127,6 +11200,17 @@ router.get("/reminder-logs", authMiddleware, async (req, res) => {
     // Sort newest first
     logs.sort((a, b) => b.sentAt.localeCompare(a.sentAt));
     res.json(logs);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.post("/reminder-logs/:id/retry", authMiddleware, requireAdmin, auditAdminAction, async (req, res) => {
+  try {
+    const { retryFailedReminder } = await import("../invoice-reminder.js");
+    const result = await retryFailedReminder(req.params.id);
+    if (!result.success) return res.status(400).json({ error: result.message });
+    res.json(result);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -11320,7 +11404,14 @@ router.get("/dashboard", authMiddleware, async (req, res) => {
     // Calculate summary
     const pendingInvoices = invoices.filter((i) => i.status === "pending");
     const approvedInvoices = invoices.filter((i) => i.status === "approved");
-    const overdueInvoices = invoices.filter((i) => i.status === "overdue");
+    // Overdue = still open and past its due date (the stored "overdue" status is rarely set).
+    const today = db.todayDate();
+    const overdueInvoices = invoices.filter(
+      (i: any) =>
+        i.status === "overdue" ||
+        (!!i.dueDate && i.dueDate < today &&
+          !["draft", "paid", "cancelled", "rejected"].includes(i.status)),
+    );
     const totalSalesAdvance = advances
       .filter((a) => a.side === "sales" && a.status !== "refunded")
       .reduce((s, a) => s + a.amount, 0);
