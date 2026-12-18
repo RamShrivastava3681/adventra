@@ -593,6 +593,7 @@ describe("Voucher Serializers", () => {
   it("exports Sales Invoice with CGST + UTGST for Union Territory", () => {
     const utConfig: TallyConfig = {
       ...mockConfig,
+      gstin: "04AABCU9603R1ZM",
       homeState: "Chandigarh", // Union Territory
     };
     const ctxUT = {
@@ -933,7 +934,7 @@ describe("Validation and Edge Cases", () => {
     expect(res.errors).toContain("Customer ledger name is missing (debtor not found).");
   });
 
-  it("flags unbalanced vouchers when totals do not reconcile", () => {
+  it("recalculates Tally totals from current lines instead of retaining stale totals", () => {
     const inv = {
       id: "inv-unbalanced",
       invoiceNumber: "ADV-UNBAL-001",
@@ -946,7 +947,10 @@ describe("Validation and Edge Cases", () => {
       lines: [{ productId: "p1", name: "Item", quantity: 1, unitPrice: 1050, gstRate: 5 }],
     };
     const res = serializeSalesVoucher(inv, sharedCtx);
-    expect(res.errors.some((e) => e.includes("totals do not reconcile"))).toBe(true);
+    expect(res.grandTotal).toBe(1050);
+    expect(res.taxableTotal).toBe(1000);
+    expect(res.gstTotal).toBe(50);
+    expect(res.errors.some((e) => e.includes("totals do not reconcile"))).toBe(false);
   });
 });
 

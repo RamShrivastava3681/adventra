@@ -13,7 +13,7 @@ import * as GoodsSO from "../../models/goods-sales-order.js";
 import * as GoodsPO from "../../models/goods-purchase-order.js";
 import * as Proforma from "../../models/purchase-order.js";
 import { computeReturnTotals, normalizeReturnLines } from "../../lib/purchase-returns.js";
-import { invoiceToTallyData } from "../../lib/document-pdf.js";
+import { buildInvoiceTallyPdf, invoiceToTallyData } from "../../lib/document-pdf.js";
 
 const invoiceLine = (over: Record<string, any> = {}) =>
   ({
@@ -169,18 +169,53 @@ describe("sales invoice totals", () => {
     expect(data.grandTotal).toBe(78970);
   });
 
-  it("preserves exclusive-price legacy invoices when rendering", () => {
+  it("recalculates every invoice total from current GST-inclusive lines", () => {
     const data = invoiceToTallyData({
       invoiceNumber: "LEGACY-001",
       subtotal: 100,
       taxAmount: 18,
       grandTotal: 118,
-      lineItems: [{ name: "Legacy item", quantity: 1, unitPrice: 100, gstRate: 18, lineTotal: 100 }],
-    });
+      buyerState: "Delhi",
+      buyerStateCode: "07",
+      lines: [{ name: "Changed item", quantity: 2, unitPrice: 118, gstRate: 18, lineTotal: 1 }],
+    }, { seller: { stateCode: "07" } });
 
-    expect(data.lines[0]).toMatchObject({ rate: 100, rateInclTax: 118, amount: 100 });
-    expect(data.taxRows.reduce((total, row) => total + row.amount, 0)).toBe(18);
+    expect(data.lines[0]).toMatchObject({ rate: 100, rateInclTax: 118, amount: 200 });
+    expect(data.subtotal).toBe(200);
+    expect(data.taxRows.reduce((total, row) => total + row.amount, 0)).toBe(36);
     expect(data.roundOff).toBe(0);
+    expect(data.grandTotal).toBe(236);
+    expect(data.amountWords).toContain("Two Hundred Thirty-Six");
+    expect(data.taxType).toBe("intra_state");
+    expect(data.hsnRows[0]).toMatchObject({ cgstAmount: 18, sgstAmount: 18, igstAmount: 0 });
+  });
+
+  it("runs the PDF consistency check for the rendered tax summary and grand total", async () => {
+    const data = invoiceToTallyData(
+      {
+        invoiceNumber: "CHECK-001",
+        buyerState: "Delhi",
+        buyerStateCode: "07",
+        consigneeState: "Delhi",
+        consigneeStateCode: "07",
+        placeOfSupply: "Delhi",
+        lines: [invoiceLine()],
+      },
+      {
+        seller: {
+          name: "Adventra Legal Name",
+          address: "12 Industrial Area",
+          gstin: "07AAACW0000A1Z5",
+          stateName: "Delhi",
+          stateCode: "07",
+        },
+      },
+    );
+
+    const pdf = await buildInvoiceTallyPdf(data);
+    expect(pdf.subarray(0, 4).toString()).toBe("%PDF");
+    expect(data.taxType).toBe("intra_state");
+    expect(data.taxRows.every((row) => !row.label.startsWith("IGST"))).toBe(true);
   });
 
   it("chooses CGST/SGST or IGST from the customer ship-to state", () => {
