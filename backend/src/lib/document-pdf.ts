@@ -1,6 +1,6 @@
 import PDFDocument from "pdfkit";
 import QRCode from "qrcode";
-import { invoiceLineAmount, splitGstInclusive } from "./gst.js";
+import { computeInvoiceCalculation, type InvoiceCalcContext, type InvoiceCalcResult } from "./invoice-calc.js";
 import { isValidIfsc } from "./invoice-compliance.js";
 import { formatPaymentTerms } from "./payment-terms.js";
 import { isValidGstin, stateCodeFromName, stateNameFromGstin, STATE_CODES } from "../services/tally/states.js";
@@ -2250,7 +2250,7 @@ export function invoiceToTallyData(
     qrImage?: Buffer | null;
     ewb?: TallyInvoiceEwb | null;
   },
-): TallyInvoiceData {
+): TallyInvoiceData & { __calc: InvoiceCalcResult } {
   const g = (camel: string, snake: string) => inv[camel] ?? inv[snake] ?? null;
   const dg = (camel: string, snake: string) =>
     (opts?.debtor?.[camel] ?? opts?.debtor?.[snake] ?? null) as any;
@@ -2258,80 +2258,25 @@ export function invoiceToTallyData(
     (opts?.so?.[camel] ?? opts?.so?.[snake] ?? null) as any;
 
   const proforma = String(g("docTitle", "doc_title") ?? "").toUpperCase() === "PROFORMA INVOICE";
-  const rawLines: any[] = inv.lines ?? inv.lineItems ?? [];
-  const lineAmounts = rawLines.map((l: any) => {
-    if (proforma) {
-      const quantity = Number(l.quantity ?? l.qty ?? 0) || 0;
-      const unitPrice = Number(l.unitPrice ?? l.unit_price ?? 0) || 0;
-      return r2(Number(l.lineTotal ?? l.line_total ?? quantity * unitPrice) || 0);
-    }
-    return invoiceLineAmount({
-      quantity: l.quantity ?? l.qty,
-      unitPrice: l.unitPrice ?? l.unit_price,
-      discountPct: l.discountPct ?? l.discount_pct,
-    });
-  });
-  const lineTotal = r2(lineAmounts.reduce((sum, amount) => sum + amount, 0));
-  const storedSubtotal = Number(inv.subtotalGoods ?? inv.subtotal_goods ?? inv.subtotal ?? NaN);
-  const storedGst = Number(inv.gstTotal ?? inv.gst_total ?? inv.taxAmount ?? 0) || 0;
-  const storedGrandTotal = Number(inv.grandTotal ?? inv.grand_total ?? NaN);
-  const inclusivePricing =
-    !proforma ||
-    (storedGst > 0 &&
-      Number.isFinite(storedGrandTotal) &&
-      (Math.abs(lineTotal - storedGrandTotal) <= 0.05 ||
-        (Number.isFinite(storedSubtotal) &&
-          Math.abs(lineTotal - (storedSubtotal + storedGst)) <= 0.05)));
-  const lines: TallyInvoiceLine[] = rawLines.map((l: any, i: number) => {
-    const quantity = Number(l.quantity ?? l.qty ?? 0) || 0;
-    const unitPrice = Number(l.unitPrice ?? l.unit_price ?? 0) || 0;
-    const gstRate = Number(l.gstRate ?? l.gst_rate ?? 0) || 0;
-    const split = inclusivePricing
-      ? splitGstInclusive(lineAmounts[i], gstRate)
-      : { taxableValue: lineAmounts[i] };
-    const effectiveInclusiveRate = proforma
-      ? r2(Number(l.rateInclTax ?? l.rate_incl_tax ?? (unitPrice * (inclusivePricing ? 1 : 1 + gstRate / 100))) || 0)
-      : quantity
-        ? r2(lineAmounts[i] / quantity)
-        : r2(unitPrice);
-    return {
-      sno: i + 1,
-      description: l.name ?? l.description ?? "Item",
-      hsn: l.hsnCode ?? l.hsn_code ?? "",
-      quantity,
-      unit: l.unit ?? "unit",
-      rateInclTax: effectiveInclusiveRate,
-      rate: inclusivePricing
-        ? splitGstInclusive(effectiveInclusiveRate, gstRate).taxableValue
-        : r2(unitPrice),
-      gstRate,
-      amount: split.taxableValue,
-    };
-  });
 
-  const subtotal = r2(
-    proforma && Number.isFinite(storedSubtotal)
-      ? storedSubtotal
-      : lines.reduce((sum, line) => sum + line.amount, 0),
-  );
-  const freight = r2(Number(inv.freight ?? 0) || 0);
-  const grandTotal = r2(
-    proforma && Number.isFinite(storedGrandTotal)
-      ? storedGrandTotal
-      : lineTotal + freight,
-  );
-
-  // ── Tax rows: group taxable value by GST rate, then IGST or CGST+SGST. ──
+  // ── Build the unified calculation context ──
   const asStateCode = (value: unknown): string => {
     const text = String(value ?? "").trim();
     return /^\d{2}$/.test(text) ? text : stateCodeFromName(text);
   };
-  const sellerGstin = opts?.seller?.gstin ?? "";
+  const sellerGstinRaw = String(
+    opts?.seller?.gstin ?? g("sellerGstin", "seller_gstin") ?? "",
+  ).trim().toUpperCase();
   const sellerStateCode =
-    asStateCode(stateNameFromGstin(sellerGstin)) ||
+    asStateCode(stateNameFromGstin(sellerGstinRaw)) ||
     asStateCode(opts?.sellerTaxState) ||
     asStateCode(opts?.seller?.stateCode) ||
     stateCodeFromName(opts?.seller?.stateName);
+  const sellerStateName =
+    stateNameFromGstin(sellerGstinRaw) ||
+    opts?.seller?.stateName ||
+    STATE_CODES[sellerStateCode] ||
+    "";
   const buyerGstin = String(g("buyerGstin", "buyer_gstin") ?? dg("gstin", "gstin") ?? "");
   const debtorShippingState = dg("shippingAddresses", "shipping_addresses")?.[0]?.state;
   const debtorBillingState = dg("billingAddresses", "billing_addresses")?.[0]?.state;
@@ -2352,39 +2297,62 @@ export function invoiceToTallyData(
     asStateCode(g("buyerStateCode", "buyer_state_code")) ||
     asStateCode(dg("state", "state")) ||
     asStateCode(dg("stateCode", "state_code"));
-  const intraState = Boolean(supplyStateCode && sellerStateCode === supplyStateCode);
-  const taxType = intraState ? "intra_state" : "inter_state";
-  const utgst = intraState && isUnionTerritory(STATE_CODES[sellerStateCode] || "");
-  const byRate = new Map<number, { cgst: number; sgst: number; igst: number }>();
-  const hsnGroups = new Map<
-    string,
-    { hsn: string; rate: number; taxable: number; cgst: number; sgst: number; igst: number }
-  >();
-  rawLines.forEach((raw: any, i: number) => {
-    const rate = Number(raw.gstRate ?? raw.gst_rate ?? 0) || 0;
-    const taxable = lines[i]?.amount ?? 0;
-    const gst = inclusivePricing
-      ? splitGstInclusive(lineAmounts[i], rate).gstAmount
-      : r2(lineAmounts[i] * rate / 100);
-    const cgst = intraState ? r2(gst / 2) : 0;
-    const sgst = intraState ? r2(gst - cgst) : 0;
-    const igst = intraState ? 0 : gst;
-    const taxBucket = byRate.get(rate) ?? { cgst: 0, sgst: 0, igst: 0 };
-    taxBucket.cgst = r2(taxBucket.cgst + cgst);
-    taxBucket.sgst = r2(taxBucket.sgst + sgst);
-    taxBucket.igst = r2(taxBucket.igst + igst);
-    byRate.set(rate, taxBucket);
-    const key = `${lines[i]?.hsn ?? ""}|${rate}`;
-    const prev = hsnGroups.get(key) ?? { hsn: lines[i]?.hsn ?? "", rate, taxable: 0, cgst: 0, sgst: 0, igst: 0 };
-    hsnGroups.set(key, {
-      ...prev,
-      taxable: r2(prev.taxable + taxable),
-      cgst: r2(prev.cgst + cgst),
-      sgst: r2(prev.sgst + sgst),
-      igst: r2(prev.igst + igst),
-    });
-  });
+  const placeOfSupplyName =
+    g("consigneeState", "consignee_state") ||
+    g("deliveryState", "delivery_state") ||
+    debtorShippingState ||
+    STATE_CODES[supplyStateCode] ||
+    g("buyerState", "buyer_state") ||
+    "";
+  const sellerAddress = String(opts?.seller?.address ?? "").trim();
+  const sellerPincode = String((opts?.seller as any)?.pincode ?? "").trim() || null;
+  const sellerCity = String((opts?.seller as any)?.city ?? "").trim() || null;
+
+  const calcContext: InvoiceCalcContext = {
+    supplierGstin: sellerGstinRaw,
+    placeOfSupplyCode: supplyStateCode,
+    placeOfSupplyName,
+    sellerStateName,
+    sellerStateCode,
+    sellerAddress,
+    sellerPincode,
+    sellerCity,
+    freight: Number(inv.freight ?? 0),
+  };
+
+  // Single source of truth for all invoice GST calculations.
+  const calc = computeInvoiceCalculation(inv, calcContext);
+
+  // Map calc lines to TallyInvoiceLine shape.
+  const lines: TallyInvoiceLine[] = calc.lines.map((l) => ({
+    sno: l.sno,
+    description: l.description,
+    hsn: l.hsnCode,
+    quantity: l.quantity,
+    unit: l.unit,
+    rateInclTax: l.rateInclTax,
+    rate: l.quantity ? r2(l.taxableValue / l.quantity) : r2(l.unitPrice),
+    gstRate: l.gstRate,
+    amount: l.taxableValue,
+  }));
+
+  const subtotal = calc.totals.taxableValue;
+  const freight = calc.totals.freight;
+  const grandTotal = calc.totals.grandTotal;
+
+  // ── Tax rows from calc result ──
+  const intraState = calc.tax === "CGST_SGST";
+  const utgst = intraState && isUnionTerritory(STATE_CODES[calc.supplierStateCode] || "");
   const taxRows: TallyInvoiceTaxRow[] = [];
+  // Build tax rows grouped by rate from the calc lines
+  const byRate = new Map<number, { cgst: number; sgst: number; igst: number }>();
+  for (const l of calc.lines) {
+    const bucket = byRate.get(l.gstRate) ?? { cgst: 0, sgst: 0, igst: 0 };
+    bucket.cgst = r2(bucket.cgst + l.cgstAmount);
+    bucket.sgst = r2(bucket.sgst + l.sgstAmount);
+    bucket.igst = r2(bucket.igst + l.igstAmount);
+    byRate.set(l.gstRate, bucket);
+  }
   for (const [rate, amounts] of [...byRate.entries()].sort((a, b) => a[0] - b[0])) {
     if (intraState) {
       taxRows.push({ label: `CGST OUTPUT TAX @${rate / 2}%`, rate: rate / 2, amount: amounts.cgst });
@@ -2398,25 +2366,22 @@ export function invoiceToTallyData(
     }
   }
   const taxTotal = r2(taxRows.reduce((s, t) => s + t.amount, 0));
-  const hsnRows: TallyInvoiceHsnRow[] = [...hsnGroups.values()].map((h) => {
-    const amount = r2(h.cgst + h.sgst + h.igst);
-    return {
-      hsn: h.hsn,
-      taxable: h.taxable,
-      rate: h.rate,
-      cgstRate: intraState ? h.rate / 2 : 0,
-      cgstAmount: h.cgst,
-      sgstRate: intraState ? h.rate / 2 : 0,
-      sgstAmount: h.sgst,
-      igstRate: intraState ? 0 : h.rate,
-      igstAmount: h.igst,
-      amount,
-      total: amount,
-    };
-  });
-  const roundOff = r2(grandTotal - subtotal - freight - taxTotal);
-  const hsnTotalTaxable = r2(hsnRows.reduce((s, h) => s + h.taxable, 0));
-  const hsnTotalTax = r2(hsnRows.reduce((s, h) => s + h.amount, 0));
+  const hsnRows: TallyInvoiceHsnRow[] = calc.hsnSummary.map((h) => ({
+    hsn: h.hsn,
+    taxable: h.taxable,
+    rate: h.rate,
+    cgstRate: h.cgstRate,
+    cgstAmount: h.cgstAmount,
+    sgstRate: h.sgstRate,
+    sgstAmount: h.sgstAmount,
+    igstRate: h.igstRate,
+    igstAmount: h.igstAmount,
+    amount: h.amount,
+    total: h.total,
+  }));
+  const roundOff = calc.totals.roundOffAdjustment;
+  const hsnTotalTaxable = calc.totals.taxableValue;
+  const hsnTotalTax = calc.totals.gstTotal;
 
   const totalQty = lines.reduce((s, l) => s + l.quantity, 0);
   const unit = lines[0]?.unit ?? "";
@@ -2465,9 +2430,11 @@ export function invoiceToTallyData(
   const absTax = Math.abs(taxTotal);
   const taxPaise = Math.round((absTax - Math.floor(absTax)) * 100);
 
+  const taxType = calc.tax === "CGST_SGST" ? "intra_state" : "inter_state";
+
   return {
     docTitle: g("docTitle", "doc_title"),
-    number: inv.invoiceNumber || inv.invoice_number || "—",
+    number: calc.invoiceNumber,
     date: fmtTallyShortDate(inv.issueDate || inv.issue_date || ""),
     dueDate: fmtTallyShortDate(inv.dueDate || inv.due_date || "") || null,
     irn: g("irn", "irn"),
@@ -2484,25 +2451,20 @@ export function invoiceToTallyData(
     seller: {
       name: s.name || "",
       address: s.address || "",
-      gstin: s.gstin || "",
-      stateName: s.stateName || "",
-      stateCode: s.stateCode || "",
+      gstin: calc.supplierGstin,
+      stateName: calc.supplierStateName,
+      stateCode: calc.supplierStateCode,
       email: s.email || "",
       // Marketplace invoices carry the seller's PAN next to the GSTIN (plan v1.3 §7).
-      ...(inv.marketplace ? { pan: s.pan || panFromGstin(s.gstin) } : {}),
+      ...(inv.marketplace ? { pan: s.pan || panFromGstin(calc.supplierGstin) } : {}),
     },
     consignee: tallyParty({
       name: consigneeName,
       address: consigneeAddress,
       gstin: g("consigneeGstin", "consignee_gstin") ?? dg("gstin", "gstin") ?? "",
       pan: g("consigneePan", "consignee_pan") ?? dg("panCardNo", "pan_card_no") ?? "",
-      state:
-        g("consigneeState", "consignee_state") ??
-        g("deliveryState", "delivery_state") ??
-        debtorShippingState ??
-        STATE_CODES[supplyStateCode] ??
-        "",
-      stateCode: supplyStateCode,
+      state: calc.placeOfSupplyName,
+      stateCode: calc.placeOfSupplyCode,
     }),
     buyer: tallyParty({
       name: debtorName,
@@ -2512,14 +2474,7 @@ export function invoiceToTallyData(
       state: g("buyerState", "buyer_state") ?? STATE_CODES[buyerStateCode] ?? "",
       stateCode: buyerStateCode,
     }),
-    placeOfSupply:
-      g("placeOfSupply", "place_of_supply") ??
-      g("consigneeState", "consignee_state") ??
-      g("deliveryState", "delivery_state") ??
-      debtorShippingState ??
-      STATE_CODES[supplyStateCode] ??
-      g("buyerState", "buyer_state") ??
-      "",
+    placeOfSupply: calc.placeOfSupplyName,
     ewbNumber: g("ewbNumber", "ewb_number"),
     deliveryNoteRef:
       g("deliveryNoteRef", "delivery_note_ref") ?? sg("deliveryNote", "delivery_note") ?? null,
@@ -2539,23 +2494,24 @@ export function invoiceToTallyData(
     lines,
     totalQty,
     totalQtyUnit: unit,
-    subtotal,
-    freight,
+    subtotal: calc.totals.taxableValue,
+    freight: calc.totals.freight,
     taxType,
     taxRows,
-    roundOff: Math.abs(roundOff) < 0.005 ? 0 : roundOff,
-    grandTotal,
-    amountWords: `INR ${intWordsIN(Math.floor(absTotal))}${totalPaise > 0 ? ` and Paise ${wordsTwoDigits(totalPaise)}` : ""} Only`,
+    roundOff: Math.abs(calc.totals.roundOffAdjustment) < 0.005 ? 0 : calc.totals.roundOffAdjustment,
+    grandTotal: calc.totals.grandTotal,
+    amountWords: calc.amountWords,
     hsnRows,
-    hsnTotalTaxable,
-    hsnTotalTax,
-    taxWords: `INR ${intWordsIN(Math.floor(absTax))}${taxPaise > 0 ? ` and ${wordsTwoDigits(taxPaise)} paise` : ""} Only`,
+    hsnTotalTaxable: calc.totals.taxableValue,
+    hsnTotalTax: calc.totals.gstTotal,
+    taxWords: calc.taxWords,
     declaration,
     bank,
     bankRaw: null,
-    jurisdiction: String(sellerGstinState || s.stateName || "").toUpperCase(),
+    jurisdiction: String(calc.supplierStateName || s.stateName || "").toUpperCase(),
     ewb: opts?.ewb ?? null,
-  };
+    __calc: calc,
+  } as TallyInvoiceData & { __calc: InvoiceCalcResult };
 }
 
 function amountWords(value: number, tax = false): string {
