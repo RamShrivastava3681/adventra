@@ -165,7 +165,7 @@ describe("sales invoice totals", () => {
       [20762.71, 3737.29],
       [33042.37, 5947.63],
     ]);
-    expect(data.roundOff).toBe(0);
+    expect(data.roundOff).toBe(0.02);
     expect(data.grandTotal).toBe(78970);
   });
 

@@ -2391,7 +2391,7 @@ export function invoiceToTallyData(
     amount: h.amount,
     total: h.total,
   }));
-  const roundOff = calc.totals.roundOffAdjustment;
+  const roundOff = calc.totals.groupedRoundOffAdjustment;
   const hsnTotalTaxable = calc.totals.taxableValue;
   const hsnTotalTax = calc.totals.gstTotal;
 
@@ -2511,7 +2511,7 @@ export function invoiceToTallyData(
     gstTotal: calc.totals.gstTotal,
     taxType,
     taxRows,
-    roundOff: Math.abs(calc.totals.roundOffAdjustment) < 0.005 ? 0 : calc.totals.roundOffAdjustment,
+    roundOff: Math.abs(calc.totals.groupedRoundOffAdjustment) < 0.005 ? 0 : calc.totals.groupedRoundOffAdjustment,
     grandTotal: calc.totals.grandTotal,
     amountWords: amountWords(calc.totals.grandTotal),
     hsnRows,
