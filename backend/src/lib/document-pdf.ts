@@ -2585,7 +2585,7 @@ function assertInvoiceTallyData(data: TallyInvoiceData): void {
   if (data.amountWords !== amountWords(data.grandTotal)) {
     errors.push("Amount in words does not match the grand total.");
   }
-  if (data.taxWords !== amountWords(taxRows, true)) {
+  if (data.taxWords !== amountWords(r2(taxRows + data.roundOff), true)) {
     errors.push("Tax amount in words does not match the invoice tax total.");
   }
   if (data.taxType === "intra_state") {
