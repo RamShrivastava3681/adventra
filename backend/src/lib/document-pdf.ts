@@ -1,5 +1,6 @@
 import PDFDocument from "pdfkit";
 import QRCode from "qrcode";
+import { splitGstInclusive } from "./gst.js";
 import { formatPaymentTerms } from "./payment-terms.js";
 
 /**
@@ -2236,26 +2237,37 @@ export function invoiceToTallyData(
   // value and the GST contained in each line, so the rows add up to the invoice total.
   const marketplace = Boolean(inv.marketplace);
   const rawLines: any[] = inv.lines ?? inv.lineItems ?? [];
+  const lineAmounts = rawLines.map((l: any) => {
+    const quantity = Number(l.quantity ?? l.qty ?? 0) || 0;
+    const unitPrice = Number(l.unitPrice ?? l.unit_price ?? 0) || 0;
+    return r2(Number(l.lineTotal ?? l.line_total ?? quantity * unitPrice) || 0);
+  });
+  const lineTotal = r2(lineAmounts.reduce((sum, amount) => sum + amount, 0));
+  const storedSubtotal = Number(
+    inv.subtotalGoods ?? inv.subtotal_goods ?? inv.subtotal ?? NaN,
+  );
+  const storedGst = Number(inv.gstTotal ?? inv.gst_total ?? inv.taxAmount ?? 0) || 0;
+  const storedGrandTotal = Number(inv.grandTotal ?? inv.grand_total ?? NaN);
+  const inclusivePricing =
+    marketplace ||
+    (storedGst > 0 &&
+      Number.isFinite(storedGrandTotal) &&
+      (Math.abs(lineTotal - storedGrandTotal) <= 0.05 ||
+        (Number.isFinite(storedSubtotal) &&
+          Math.abs(lineTotal - (storedSubtotal + storedGst)) <= 0.05)));
   const lines: TallyInvoiceLine[] = rawLines.map((l: any, i: number) => {
     const quantity = Number(l.quantity ?? l.qty ?? 0) || 0;
     const unitPrice = Number(l.unitPrice ?? l.unit_price ?? 0) || 0;
     const gstRate = Number(l.gstRate ?? l.gst_rate ?? 0) || 0;
-    if (marketplace) {
-      const inclusive = r2(Number(l.lineTotal ?? l.line_total ?? quantity * unitPrice) || 0);
-      const taxable = r2(inclusive / (1 + gstRate / 100));
-      return {
-        sno: i + 1,
-        description: l.name ?? l.description ?? "Item",
-        hsn: l.hsnCode ?? l.hsn_code ?? "",
-        quantity,
-        unit: l.unit ?? "unit",
-        rateInclTax: quantity ? r2(inclusive / quantity) : 0,
-        rate: quantity ? r2(taxable / quantity) : 0,
-        amount: taxable,
-      };
-    }
-    const rateInclTax =
-      l.rateInclTax ?? l.rate_incl_tax ?? r2(unitPrice * (1 + gstRate / 100));
+    const amount = lineAmounts[i];
+    const split = inclusivePricing
+      ? splitGstInclusive(amount, gstRate)
+      : { taxableValue: amount };
+    const rateInclTax = marketplace && quantity
+      ? r2(amount / quantity)
+      : l.rateInclTax ??
+        l.rate_incl_tax ??
+        r2(unitPrice * (inclusivePricing ? 1 : 1 + gstRate / 100));
     return {
       sno: i + 1,
       description: l.name ?? l.description ?? "Item",
@@ -2263,14 +2275,22 @@ export function invoiceToTallyData(
       quantity,
       unit: l.unit ?? "unit",
       rateInclTax: r2(Number(rateInclTax) || 0),
-      rate: r2(unitPrice),
-      amount: r2(Number(l.lineTotal ?? l.line_total ?? quantity * unitPrice) || 0),
+      rate: inclusivePricing
+        ? splitGstInclusive(Number(rateInclTax) || 0, gstRate).taxableValue
+        : r2(unitPrice),
+      amount: split.taxableValue,
     };
   });
 
-  const subtotal = r2(Number(inv.subtotalGoods ?? inv.subtotal_goods ?? inv.subtotal ?? lines.reduce((s, l) => s + l.amount, 0)) || 0);
+  const subtotal = r2(
+    Number.isFinite(storedSubtotal)
+      ? storedSubtotal
+      : lines.reduce((sum, line) => sum + line.amount, 0),
+  );
   const freight = r2(Number(inv.freight ?? 0) || 0);
-  const grandTotal = r2(Number(inv.grandTotal ?? inv.grand_total ?? subtotal + freight) || 0);
+  const grandTotal = r2(
+    Number.isFinite(storedGrandTotal) ? storedGrandTotal : lineTotal + freight,
+  );
 
   // ── Tax rows: group taxable value by GST rate, then IGST or CGST+SGST. ──
   const sellerStateCode = String(opts?.seller?.stateCode ?? "").trim();
@@ -2284,18 +2304,25 @@ export function invoiceToTallyData(
   const intraState =
     !!sellerStateCode && !!supplyStateCode && sellerStateCode === supplyStateCode;
   const byRate = new Map<number, number>();
-  const hsnGroups = new Map<string, { hsn: string; rate: number; taxable: number }>();
+  const hsnGroups = new Map<string, { hsn: string; rate: number; taxable: number; gst: number }>();
   rawLines.forEach((raw: any, i: number) => {
     const rate = Number(raw.gstRate ?? raw.gst_rate ?? 0) || 0;
     const taxable = lines[i]?.amount ?? 0;
-    byRate.set(rate, r2((byRate.get(rate) ?? 0) + taxable));
+    const gst = inclusivePricing
+      ? splitGstInclusive(lineAmounts[i], rate).gstAmount
+      : r2((taxable * rate) / 100);
+    byRate.set(rate, r2((byRate.get(rate) ?? 0) + gst));
     const key = `${lines[i]?.hsn ?? ""} ${rate}`;
     const prev = hsnGroups.get(key);
-    hsnGroups.set(key, { hsn: lines[i]?.hsn ?? "", rate, taxable: r2((prev?.taxable ?? 0) + taxable) });
+    hsnGroups.set(key, {
+      hsn: lines[i]?.hsn ?? "",
+      rate,
+      taxable: r2((prev?.taxable ?? 0) + taxable),
+      gst: r2((prev?.gst ?? 0) + gst),
+    });
   });
   const taxRows: TallyInvoiceTaxRow[] = [];
-  for (const [rate, taxable] of [...byRate.entries()].sort((a, b) => a[0] - b[0])) {
-    const amt = r2((taxable * rate) / 100);
+  for (const [rate, amt] of [...byRate.entries()].sort((a, b) => a[0] - b[0])) {
     if (intraState) {
       const half = r2(amt / 2);
       taxRows.push({ label: `CGST OUTPUT TAX @${rate / 2}%`, rate: rate / 2, amount: half });
@@ -2309,7 +2336,7 @@ export function invoiceToTallyData(
   // Shipping charged on the Amazon order, shown so the rows add up to the total.
   if (marketplace && freight > 0) taxRows.push({ label: "Shipping Charges", rate: 0, amount: freight });
   const hsnRows: TallyInvoiceHsnRow[] = [...hsnGroups.values()].map((h) => {
-    const amount = r2((h.taxable * h.rate) / 100);
+    const amount = h.gst;
     return { hsn: h.hsn, taxable: h.taxable, rate: h.rate, amount, total: amount };
   });
   const hsnTotalTaxable = r2(hsnRows.reduce((s, h) => s + h.taxable, 0));

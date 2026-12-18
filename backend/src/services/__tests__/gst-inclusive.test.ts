@@ -13,6 +13,7 @@ import * as GoodsSO from "../../models/goods-sales-order.js";
 import * as GoodsPO from "../../models/goods-purchase-order.js";
 import * as Proforma from "../../models/purchase-order.js";
 import { computeReturnTotals, normalizeReturnLines } from "../../lib/purchase-returns.js";
+import { invoiceToTallyData } from "../../lib/document-pdf.js";
 
 const invoiceLine = (over: Record<string, any> = {}) =>
   ({
@@ -126,6 +127,60 @@ describe("sales invoice totals", () => {
   it("treats the unit price as the tax-inclusive rate", () => {
     const totals = Invoice.computeTotals([invoiceLine({ quantity: 1 })], 0);
     expect(totals.grandTotal).toBe(118);
+  });
+
+  it("prints inclusive invoice rates with the matching taxable and GST split", () => {
+    const data = invoiceToTallyData(
+      {
+        invoiceNumber: "ADV-26/27-SI-013",
+        buyerStateCode: "07",
+        subtotalGoods: 68547.93,
+        gstTotal: 10422.07,
+        freight: 0,
+        grandTotal: 78970,
+        lines: [
+          { ...invoiceLine({ quantity: 10, unitPrice: 649, gstRate: 5, hsnCode: "73239390", lineTotal: 6490 }) },
+          { ...invoiceLine({ quantity: 10, unitPrice: 899, gstRate: 5, hsnCode: "61099090", lineTotal: 8990 }) },
+          { ...invoiceLine({ quantity: 10, unitPrice: 2450, gstRate: 18, hsnCode: "42029200", lineTotal: 24500 }) },
+          { ...invoiceLine({ quantity: 10, unitPrice: 3899, gstRate: 18, hsnCode: "62014090", lineTotal: 38990 }) },
+        ],
+      },
+      { seller: { stateCode: "09" } },
+    );
+
+    expect(data.lines.map(({ rateInclTax, rate, amount }) => [rateInclTax, rate, amount])).toEqual([
+      [649, 618.1, 6180.95],
+      [899, 856.19, 8561.9],
+      [2450, 2076.27, 20762.71],
+      [3899, 3304.24, 33042.37],
+    ]);
+    expect(data.subtotal).toBe(68547.93);
+    expect(data.taxRows.map(({ label, amount }) => [label, amount])).toEqual([
+      ["IGST OUTPUT TAX @5%", 737.15],
+      ["IGST OUTPUT TAX @18%", 9684.92],
+    ]);
+    expect(data.hsnRows.map(({ taxable, amount }) => [taxable, amount])).toEqual([
+      [6180.95, 309.05],
+      [8561.9, 428.1],
+      [20762.71, 3737.29],
+      [33042.37, 5947.63],
+    ]);
+    expect(data.roundOff).toBe(0);
+    expect(data.grandTotal).toBe(78970);
+  });
+
+  it("preserves exclusive-price legacy invoices when rendering", () => {
+    const data = invoiceToTallyData({
+      invoiceNumber: "LEGACY-001",
+      subtotal: 100,
+      taxAmount: 18,
+      grandTotal: 118,
+      lineItems: [{ name: "Legacy item", quantity: 1, unitPrice: 100, gstRate: 18, lineTotal: 100 }],
+    });
+
+    expect(data.lines[0]).toMatchObject({ rate: 100, rateInclTax: 118, amount: 100 });
+    expect(data.taxRows.map(({ amount }) => amount)).toEqual([18]);
+    expect(data.roundOff).toBe(0);
   });
 });
 

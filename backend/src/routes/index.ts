@@ -39,7 +39,7 @@ import {
 const requireStockWriter = requireRole("operations", "client", "factor_admin", "super_admin");
 // GRNs: same writers; a checker may also act (over-receipt approval).
 const requireGrnWriter = requireRole("operations", "client", "checker", "factor_admin", "super_admin");
-import { exGstPrice, inclusiveTotals } from "../lib/gst.js";
+import { exGstPrice, inclusiveTotals, round2, splitGstInclusive } from "../lib/gst.js";
 import * as User from "../models/user.js";
 import * as Submission from "../models/submission.js";
 import * as ReminderLog from "../models/reminder-log.js";
@@ -7907,18 +7907,34 @@ async function buildTallyXml(inv: any): Promise<{ xml: string; number: string }>
     buyerPostalCode;
 
   const lines: any[] = Array.isArray(inv.lines) ? inv.lines : [];
+  const tallyConfig = inv.clientId
+    ? (await Tally.getConfig("shared")) || (await Tally.getConfig(inv.clientId))
+    : null;
+  const supplyState =
+    inv.placeOfSupply || inv.consigneeState || inv.buyerState || debtorShippingAddress?.state || buyerState;
+  const normalizeState = (value: string) => value.trim().toLowerCase().replace(/[^a-z]/g, "");
+  const intraState =
+    !tallyConfig?.homeState ||
+    !supplyState ||
+    normalizeState(tallyConfig.homeState) === normalizeState(supplyState);
+  const ut = Tally.isUnionTerritory(tallyConfig?.homeState);
   let inventoryEntries = "";
   let taxableTotal = 0;
   let gstTotal = 0;
+  const gstByRate = new Map<number, number>();
 
   for (const l of lines) {
     const qty = Number(l.quantity || 0);
-    const rate = Number((l.rateInclTax ?? l.unitPrice) || 0);
-    const amount = Number((l.lineTotal ?? qty * rate) || 0);
-    taxableTotal += amount;
     const gstRate = Number(l.gstRate || 0);
-    const gstAmt = Math.round(amount * gstRate / 100 * 100) / 100;
-    gstTotal += gstAmt;
+    const inclusiveRate = Number((l.rateInclTax ?? l.rate_incl_tax ?? l.unitPrice ?? l.unit_price) || 0);
+    const inclusiveAmount = Number(
+      (l.lineTotal ?? l.line_total ?? qty * Number(l.unitPrice ?? l.unit_price ?? 0)) || 0,
+    );
+    const split = splitGstInclusive(inclusiveAmount, gstRate);
+    const exRate = splitGstInclusive(inclusiveRate, gstRate).taxableValue;
+    taxableTotal = round2(taxableTotal + split.taxableValue);
+    gstTotal = round2(gstTotal + split.gstAmount);
+    gstByRate.set(gstRate, round2((gstByRate.get(gstRate) ?? 0) + split.gstAmount));
 
     const itemName = esc(l.name || "Item");
     const hsn = esc(l.hsnCode || l.hsn_code || "");
@@ -7927,17 +7943,66 @@ async function buildTallyXml(inv: any): Promise<{ xml: string; number: string }>
     inventoryEntries += `
             <ALLINVENTORYENTRIES.LIST>
               <STOCKITEMNAME>${itemName}</STOCKITEMNAME>
-              <RATE>${rate.toFixed(2)}</RATE>
-              <AMOUNT>${amount.toFixed(2)}</AMOUNT>
+              <RATE>${exRate.toFixed(2)}</RATE>
+              <INCLVATRATE>${inclusiveRate.toFixed(2)}/${unit}</INCLVATRATE>
+              <AMOUNT>${split.taxableValue.toFixed(2)}</AMOUNT>
               <ACTUALQTY>${qty}</ACTUALQTY>
               <BILLEDQTY>${qty}</BILLEDQTY>
               <HSNCODE>${hsn}</HSNCODE>
               <UNIT>${unit}</UNIT>
-              <GSTRATE>${gstRate}</GSTRATE>
+              <RATEDETAILS.LIST>
+                <GSTRATEDUTYHEAD>${intraState ? "CGST" : "IGST"}</GSTRATEDUTYHEAD>
+                <GSTRATE>${intraState ? gstRate / 2 : gstRate}</GSTRATE>
+              </RATEDETAILS.LIST>
+              ${intraState ? `
+              <RATEDETAILS.LIST>
+                <GSTRATEDUTYHEAD>${ut ? "SGST/UTGST" : "SGST/UTGST"}</GSTRATEDUTYHEAD>
+                <GSTRATE>${gstRate / 2}</GSTRATE>
+              </RATEDETAILS.LIST>` : ""}
             </ALLINVENTORYENTRIES.LIST>`;
   }
 
-  const grandTotal = Number(inv.grandTotal || inv.grand_total || taxableTotal + gstTotal || inv.amount || 0);
+  const freight = round2(Number(inv.freight) || 0);
+  const grandTotal = Number(
+    inv.grandTotal || inv.grand_total || round2(taxableTotal + gstTotal + freight) || inv.amount || 0,
+  );
+  const taxEntries: string[] = [];
+  for (const [rate, amount] of [...gstByRate.entries()].sort((a, b) => a[0] - b[0])) {
+    const heads = intraState
+      ? [
+          {
+            ledger: tallyConfig?.mappings.cgstOutputLedger || `CGST @ ${rate / 2}%`,
+            rate: rate / 2,
+            amount: round2(amount / 2),
+          },
+          {
+            ledger: (ut ? tallyConfig?.mappings.utgstOutputLedger : tallyConfig?.mappings.sgstOutputLedger) ||
+              `${ut ? "UTGST" : "SGST"} @ ${rate / 2}%`,
+            rate: rate / 2,
+            amount: round2(amount - round2(amount / 2)),
+          },
+        ]
+      : [
+          {
+            ledger: tallyConfig?.mappings.igstOutputLedger || `IGST @ ${rate}%`,
+            rate,
+            amount,
+          },
+        ];
+    for (const head of heads) {
+      if (head.amount <= 0) continue;
+      const rateText = String(head.rate);
+      taxEntries.push(`
+            <ACCOUNTINGENTRIES.LIST>
+              <RATEOFINVOICETAX><RATEOFINVOICETAX>${rateText}</RATEOFINVOICETAX></RATEOFINVOICETAX>
+              <ROUNDTYPE>Normal Rounding</ROUNDTYPE>
+              <ROUNDLIMIT>1</ROUNDLIMIT>
+              <VATEXPAMOUNT>${head.amount.toFixed(2)}</VATEXPAMOUNT>
+              <LEDGERNAME>${esc(head.ledger)}</LEDGERNAME>
+              <AMOUNT>${head.amount.toFixed(2)}</AMOUNT>
+            </ACCOUNTINGENTRIES.LIST>`);
+    }
+  }
   const irn = esc(inv.irn || "");
   const ewbNo = esc(inv.ewbNumber || inv.ewb_number || "");
   const vehicle = esc(inv.vehicleNumber || inv.vehicle_number || "");
@@ -7998,14 +8063,11 @@ ${inventoryEntries}
               <LEDGERNAME>Sales</LEDGERNAME>
               <AMOUNT>${taxableTotal.toFixed(2)}</AMOUNT>
             </ACCOUNTINGENTRIES.LIST>
-${gstTotal > 0 ? `
+${taxEntries.join("")}
+${freight > 0 ? `
             <ACCOUNTINGENTRIES.LIST>
-              <LEDGERNAME>CGST @ 9%</LEDGERNAME>
-              <AMOUNT>${(gstTotal / 2).toFixed(2)}</AMOUNT>
-            </ACCOUNTINGENTRIES.LIST>
-            <ACCOUNTINGENTRIES.LIST>
-              <LEDGERNAME>SGST @ 9%</LEDGERNAME>
-              <AMOUNT>${(gstTotal / 2).toFixed(2)}</AMOUNT>
+              <LEDGERNAME>${esc(tallyConfig?.mappings.freightLedger || "Shipping Charges")}</LEDGERNAME>
+              <AMOUNT>${freight.toFixed(2)}</AMOUNT>
             </ACCOUNTINGENTRIES.LIST>` : ""}
             <ACCOUNTINGENTRIES.LIST>
               <LEDGERNAME>${partyName}</LEDGERNAME>
