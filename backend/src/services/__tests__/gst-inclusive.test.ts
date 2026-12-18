@@ -156,8 +156,8 @@ describe("sales invoice totals", () => {
     ]);
     expect(data.subtotal).toBe(68547.93);
     expect(data.taxRows.map(({ label, amount }) => [label, amount])).toEqual([
-      ["IGST OUTPUT TAX @5%", 737.15],
-      ["IGST OUTPUT TAX @18%", 9684.92],
+      ["IGST OUTPUT TAX @5%", 737.14],
+      ["IGST OUTPUT TAX @18%", 9684.91],
     ]);
     expect(data.hsnRows.map(({ taxable, amount }) => [taxable, amount])).toEqual([
       [6180.95, 309.05],
@@ -292,10 +292,10 @@ describe("sales invoice totals", () => {
     expect(data.gstTotal).toBe(10422.07);
     expect(data.grandTotal).toBe(78970);
     expect(data.taxRows.map(({ label, amount }) => [label, amount])).toEqual([
-      ["CGST OUTPUT TAX @2.5%", 368.58],
+      ["CGST OUTPUT TAX @2.5%", 368.57],
       ["SGST OUTPUT TAX @2.5%", 368.57],
-      ["CGST OUTPUT TAX @9%", 4842.47],
-      ["SGST OUTPUT TAX @9%", 4842.45],
+      ["CGST OUTPUT TAX @9%", 4842.46],
+      ["SGST OUTPUT TAX @9%", 4842.46],
     ]);
     expect(data.hsnTotalTaxable).toBe(68547.93);
     expect(data.hsnTotalTax).toBe(10422.07);

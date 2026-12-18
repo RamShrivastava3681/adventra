@@ -8381,25 +8381,30 @@ async function buildTallyXml(inv: any): Promise<{ xml: string; number: string; c
   for (const [rate, amounts] of [...calc.hsnSummary.entries()].sort((a, b) => a[1].rate - b[1].rate)) {
     const h = calc.hsnSummary.find((hsnRow) => hsnRow.rate === rate);
     if (!h) continue;
+    // Grouped GST per rate: Tally recalculates as taxable × rate per rate group.
+    // For intra-state: CGST = SGST = groupedTaxable × (gstRate / 2) / 100 = taxable × gstRate / 200
+    // For inter-state: IGST = groupedTaxable × gstRate / 100
+    const groupedRateCgst = round2(h.taxable * rate / 200);
+    const groupedRateSgst = round2(h.taxable * rate / 200);
     const heads = intraState
       ? [
           {
             ledger: tallyConfig?.mappings.cgstOutputLedger || `CGST @ ${rate / 2}%`,
             rate: rate / 2,
-            amount: h.cgstAmount,
+            amount: groupedRateCgst,
           },
           {
             ledger: (ut ? tallyConfig?.mappings.utgstOutputLedger : tallyConfig?.mappings.sgstOutputLedger) ||
               `${ut ? "UTGST" : "SGST"} @ ${rate / 2}%`,
             rate: rate / 2,
-            amount: h.sgstAmount,
+            amount: groupedRateSgst,
           },
         ]
       : [
           {
             ledger: tallyConfig?.mappings.igstOutputLedger || `IGST @ ${rate}%`,
             rate,
-            amount: h.igstAmount,
+            amount: round2(h.taxable * rate / 100),
           },
         ];
     for (const head of heads) {
@@ -8482,10 +8487,10 @@ ${freight > 0 ? `
               <LEDGERNAME>${esc(tallyConfig?.mappings.freightLedger || "Shipping Charges")}</LEDGERNAME>
               <AMOUNT>${freight.toFixed(2)}</AMOUNT>
             </ACCOUNTINGENTRIES.LIST>` : ""}
-${calc.totals.roundOffAdjustment !== 0 ? `
+${calc.totals.groupedRoundOffAdjustment !== 0 ? `
             <ACCOUNTINGENTRIES.LIST>
               <LEDGERNAME>Rounding Adjustment</LEDGERNAME>
-              <AMOUNT>${calc.totals.roundOffAdjustment.toFixed(2)}</AMOUNT>
+              <AMOUNT>${calc.totals.groupedRoundOffAdjustment.toFixed(2)}</AMOUNT>
             </ACCOUNTINGENTRIES.LIST>` : ""}
             <ACCOUNTINGENTRIES.LIST>
               <LEDGERNAME>${partyName}</LEDGERNAME>

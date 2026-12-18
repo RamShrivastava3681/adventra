@@ -71,6 +71,11 @@ export interface InvoiceCalcTotals {
   freight: number;
   roundOffAdjustment: number;
   grandTotal: number;
+  groupedCgstTotal: number;
+  groupedSgstTotal: number;
+  groupedIgstTotal: number;
+  groupedGstTotal: number;
+  groupedRoundOffAdjustment: number;
 }
 
 export interface InvoiceCalcContext {
@@ -256,6 +261,48 @@ export function computeInvoiceCalculation(
   // folded into gstTotal, so it is included in the grand total automatically.
   const grandTotal = r2(taxableValue + gstTotal + freight);
 
+  // ── Grouped taxable values per GST rate (for Tally XML ledger entries) ──
+  // Tally recalculates GST as grouped_taxable × rate per rate group, rather
+  // than summing per-line rounded CGST/SGST amounts. We compute these grouped
+  // values here so that the XML ledger entries match Tally's rate-based
+  // calculation, and the one-paisa difference is exposed as a separate
+  // "Rounding Adjustment" ledger entry.
+  const groupedByRate = new Map<number, number>();
+  for (const line of lines) {
+    const prev = groupedByRate.get(line.gstRate) ?? 0;
+    groupedByRate.set(line.gstRate, r2(prev + line.taxableValue));
+  }
+
+  // Grouped CGST/SGST per rate group (Tally-compatible).
+  // For intra-state: CGST = SGST = groupedTaxable × (gstRate / 2) / 100
+  //                 = groupedTaxable × gstRate / 200
+  // For inter-state: IGST = groupedTaxable × gstRate / 100
+  const groupedCgstSgstByRate = new Map<number, number>();
+  const groupedIgstByRate = new Map<number, number>();
+  for (const [rate, taxable] of groupedByRate.entries()) {
+    if (intraState) {
+      const rate2 = r2(taxable * rate / 200); // (gstRate/2)% of taxable
+      groupedCgstSgstByRate.set(rate, rate2);
+      groupedIgstByRate.set(rate, 0);
+    } else {
+      const rate100 = r2(taxable * rate / 100); // gstRate% of taxable
+      groupedIgstByRate.set(rate, rate100);
+      groupedCgstSgstByRate.set(rate, 0);
+    }
+  }
+
+  // Sum of grouped CGST and SGST across all rate groups.
+  const groupedCgstTotal = r2([...groupedCgstSgstByRate.values()].reduce((s, v) => s + v, 0));
+  const groupedSgstTotal = r2([...groupedCgstSgstByRate.values()].reduce((s, v) => s + v, 0));
+  const groupedIgstTotal = r2([...groupedIgstByRate.values()].reduce((s, v) => s + v, 0));
+  // Grouped GST total (before rounding adjustment).
+  const groupedGstTotal = r2(groupedCgstTotal + groupedSgstTotal + groupedIgstTotal);
+  // Rounding adjustment: difference between line-level GST total and grouped GST total.
+  // This is the one-paisa amount that Tally needs as a separate ledger entry.
+  const groupedRoundOffAdjustment = r2(lineGstTotal - groupedGstTotal);
+  // gstTotal already includes the rounding adjustment (see line 252), so we keep it as-is.
+  // The groupedGstTotal + groupedRoundOffAdjustment = lineGstTotal = gstTotal.
+
   // ── HSN summary ──
   const hsnSummary: HsnSummaryRow[] = [...hsnGroups.values()]
     .map((h) => ({
@@ -309,6 +356,12 @@ export function computeInvoiceCalculation(
       freight,
       roundOffAdjustment,
       grandTotal,
+      // Grouped per-rate totals for Tally XML ledger compatibility.
+      groupedCgstTotal,
+      groupedSgstTotal,
+      groupedIgstTotal,
+      groupedGstTotal,
+      groupedRoundOffAdjustment,
     },
     hsnSummary,
     amountWords,

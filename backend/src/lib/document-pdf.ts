@@ -2341,29 +2341,40 @@ export function invoiceToTallyData(
   const freight = calc.totals.freight;
   const grandTotal = calc.totals.grandTotal;
 
-  // ── Tax rows from calc result ──
+// ── Tax rows from calc result ──
   const intraState = calc.tax === "CGST_SGST";
   const utgst = intraState && isUnionTerritory(STATE_CODES[calc.supplierStateCode] || "");
   const taxRows: TallyInvoiceTaxRow[] = [];
-  // Build tax rows grouped by rate from the calc lines
-  const byRate = new Map<number, { cgst: number; sgst: number; igst: number }>();
+  // Build tax rows grouped by rate using the same grouped GST calculation
+  // that Tally XML uses (taxable × rate per rate group), not per-line rounded
+  // sums. This ensures the PDF displays match the Tally XML ledger entries.
+  // Accumulate taxable per rate group from the invoice lines.
+  const byRate = new Map<number, { taxable: number; cgst: number; sgst: number; igst: number }>();
   for (const l of calc.lines) {
-    const bucket = byRate.get(l.gstRate) ?? { cgst: 0, sgst: 0, igst: 0 };
+    const bucket = byRate.get(l.gstRate) ?? { taxable: 0, cgst: 0, sgst: 0, igst: 0 };
+    bucket.taxable = r2(bucket.taxable + l.taxableValue);
     bucket.cgst = r2(bucket.cgst + l.cgstAmount);
     bucket.sgst = r2(bucket.sgst + l.sgstAmount);
     bucket.igst = r2(bucket.igst + l.igstAmount);
     byRate.set(l.gstRate, bucket);
   }
-  for (const [rate, amounts] of [...byRate.entries()].sort((a, b) => a[0] - b[0])) {
+  // Replace per-line sums with grouped per-rate amounts.
+  // Grouped CGST/SGST for a rate group = r2(taxable × gstRate / 200)
+  // for intra-state, where taxable is the sum of taxable values for that rate.
+  // For inter-state: IGST = r2(taxable × gstRate / 100)
+  for (const [rate, bucket] of [...byRate.entries()].sort((a, b) => a[0] - b[0])) {
+    const taxableForRate = bucket.taxable;
     if (intraState) {
-      taxRows.push({ label: `CGST OUTPUT TAX @${rate / 2}%`, rate: rate / 2, amount: amounts.cgst });
+      const groupedCgst = rate > 0 ? r2(taxableForRate * rate / 200) : 0;
+      const groupedSgst = rate > 0 ? r2(taxableForRate * rate / 200) : 0;
+      taxRows.push({ label: `CGST OUTPUT TAX @${rate / 2}%`, rate: rate / 2, amount: groupedCgst });
       taxRows.push({
         label: `${utgst ? "UTGST" : "SGST"} OUTPUT TAX @${rate / 2}%`,
         rate: rate / 2,
-        amount: amounts.sgst,
+        amount: groupedSgst,
       });
     } else {
-      taxRows.push({ label: `IGST OUTPUT TAX @${rate}%`, rate, amount: amounts.igst });
+      taxRows.push({ label: `IGST OUTPUT TAX @${rate}%`, rate, amount: r2(taxableForRate * rate / 100) });
     }
   }
   const taxTotal = r2(taxRows.reduce((s, t) => s + t.amount, 0));
