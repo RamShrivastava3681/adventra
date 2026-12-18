@@ -187,19 +187,30 @@ export function serializeSalesVoucher(inv: any, ctx: SalesBuildContext) {
     bill: { name: inv.invoiceNumber, amount: -grandTotal, type: "New Ref" },
   });
 
-  // GST output entries
+  // GST output entries — use grouped per-rate values (taxable × rate), matching
+  // the unified calculation (computeInvoiceCalculation) and the Tally XML
+  // from buildTallyXml.
+  let groupedGstTotal = 0;
   for (const [rateValue, bucket] of byRate) {
     if (bucket.gst <= 0) continue;
+    // Compute grouped CGST/SGST/IGST from the bucket's total taxable value.
+    // For intra-state: CGST = SGST = taxable × (rate/2) / 100
+    // For inter-state: IGST = taxable × rate / 100
+    const groupedCgst = intra ? round2(bucket.taxable * rateValue / 200) : 0;
+    const groupedSgst = intra ? round2(bucket.taxable * rateValue / 200) : 0;
+    const groupedIgst = intra ? 0 : round2(bucket.taxable * rateValue / 100);
     const heads = ctx.gstHeadNames(config, intra, ut, "output", rateValue);
-    const componentAmounts = intra ? [bucket.cgst, bucket.sgst] : [bucket.igst];
+    const componentAmounts = intra ? [groupedCgst, groupedSgst] : [groupedIgst];
     for (const [index, head] of heads.entries()) {
+      const headAmount = componentAmounts[index] ?? 0;
+      groupedGstTotal = round2(groupedGstTotal + headAmount);
       if (!head.ledger) {
         errors.push(`No ${head.head} output ledger is configured.`);
         continue;
       }
       b.add({
         ledger: head.ledger,
-        amount: componentAmounts[index] ?? 0,
+        amount: headAmount,
         positive: false,
         vatExpAmount: true,
         extra:
@@ -208,6 +219,17 @@ export function serializeSalesVoucher(inv: any, ctx: SalesBuildContext) {
           tag("ROUNDLIMIT", "1"),
       });
     }
+  }
+
+  // Separate Rounding Adjustment ledger entry for the difference between
+  // per-line GST sum and grouped per-rate GST sum (e.g. ₹0.01 / ₹0.02).
+  const roundingAdjustment = round2(gstTotal - groupedGstTotal);
+  if (Math.abs(roundingAdjustment) >= 0.005) {
+    b.add({
+      ledger: "Rounding Adjustment",
+      amount: roundingAdjustment,
+      positive: roundingAdjustment < 0,
+    });
   }
 
   // Freight entry if applicable

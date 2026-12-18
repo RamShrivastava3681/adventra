@@ -218,7 +218,7 @@ describe("sales invoice totals", () => {
     expect(data.taxRows.every((row) => !row.label.startsWith("IGST"))).toBe(true);
   });
 
-  it("ADV-26/27-SI-013: Delhi supplier to Delhi buyer — CGST + SGST intra-state", () => {
+  it("ADV-26/27-SI-013: Delhi supplier to Delhi buyer — CGST + SGST intra-state", async () => {
     const data = invoiceToTallyData(
       {
         invoiceNumber: "ADV-26/27-SI-013",
@@ -297,8 +297,11 @@ describe("sales invoice totals", () => {
       ["CGST OUTPUT TAX @9%", 4842.46],
       ["SGST OUTPUT TAX @9%", 4842.46],
     ]);
+    expect(data.roundOff).toBe(0.01);
     expect(data.hsnTotalTaxable).toBe(68547.93);
     expect(data.hsnTotalTax).toBe(10422.07);
+    const pdf = await buildInvoiceTallyPdf(data);
+    expect(pdf.subarray(0, 4).toString()).toBe("%PDF");
   });
   it("chooses CGST/SGST or IGST from the customer ship-to state", () => {
     const invoice = {

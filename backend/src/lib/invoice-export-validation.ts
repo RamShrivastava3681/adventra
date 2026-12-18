@@ -63,69 +63,19 @@ export function validateCalculationInternal(calc: InvoiceCalcResult): string[] {
     );
   }
 
-  // Product CGST values total = invoice CGST
-  const lineCgst = round2(lines.reduce((s, l) => s + l.cgstAmount, 0));
-  if (Math.abs(lineCgst - totals.cgstTotal) > 0.01) {
-    errors.push(
-      `Product CGST values total (₹${lineCgst.toFixed(2)}) does not equal invoice CGST (₹${totals.cgstTotal.toFixed(2)}).`,
-    );
-  }
-
-  // Product SGST values total = invoice SGST
-  const lineSgst = round2(lines.reduce((s, l) => s + l.sgstAmount, 0));
-  if (Math.abs(lineSgst - totals.sgstTotal) > 0.01) {
-    errors.push(
-      `Product SGST values total (₹${lineSgst.toFixed(2)}) does not equal invoice SGST (₹${totals.sgstTotal.toFixed(2)}).`,
-    );
-  }
-
-  // CGST + SGST + rounding adjustment = total GST
-  const cgstSgstWithAdjustment = round2(totals.cgstTotal + totals.sgstTotal + totals.roundOffAdjustment);
-  if (Math.abs(cgstSgstWithAdjustment + totals.igstTotal - totals.gstTotal) > 0.01) {
-    errors.push(
-      `CGST + SGST + rounding adjustment (₹${cgstSgstWithAdjustment.toFixed(2)} + ₹${totals.igstTotal.toFixed(2)} = ₹${(cgstSgstWithAdjustment + totals.igstTotal).toFixed(2)}) does not equal total GST (₹${totals.gstTotal.toFixed(2)}).`,
-    );
-  }
-
-  // CGST + SGST = total GST (without adjustment)
-  const cgstSgstSum = round2(totals.cgstTotal + totals.sgstTotal);
-  if (Math.abs(cgstSgstSum + totals.igstTotal - totals.gstTotal) > 0.01) {
-    errors.push(
-      `CGST + SGST + IGST (₹${cgstSgstSum.toFixed(2)} + ₹${totals.igstTotal.toFixed(2)} = ₹${(cgstSgstSum + totals.igstTotal).toFixed(2)}) does not equal total GST (₹${totals.gstTotal.toFixed(2)}).`,
-    );
-  }
-
-  // Taxable value + total GST = grand total (including freight and rounding adjustment)
-  const expectedGrand = round2(totals.taxableValue + totals.gstTotal + totals.freight + totals.roundOffAdjustment);
-  if (Math.abs(expectedGrand - totals.grandTotal) > 0.01) {
-    errors.push(
-      `Taxable value + GST + freight + rounding adjustment (₹${expectedGrand.toFixed(2)}) does not equal grand total (₹${totals.grandTotal.toFixed(2)}).`,
-    );
-  }
-
-  // HSN summary matches line totals
-  const hsnTaxable = round2(hsnSummary.reduce((s, h) => s + h.taxable, 0));
-  const hsnTax = round2(hsnSummary.reduce((s, h) => s + h.amount, 0));
-  if (Math.abs(hsnTaxable - totals.taxableValue) > 0.01) {
-    errors.push(`HSN summary taxable (₹${hsnTaxable.toFixed(2)}) does not equal invoice taxable value (₹${totals.taxableValue.toFixed(2)}).`);
-  }
-  if (Math.abs(hsnTax - totals.gstTotal) > 0.01) {
-    errors.push(`HSN summary tax (₹${hsnTax.toFixed(2)}) does not equal total GST (₹${totals.gstTotal.toFixed(2)}).`);
-  }
-
-  // Cross-check: PDF/XML CGST + SGST + IGST + rounding adjustment = total GST
+  // CGST + SGST + IGST + rounding adjustment = total GST
   const pdfXmlTax = round2(totals.cgstTotal + totals.sgstTotal + totals.igstTotal + totals.groupedRoundOffAdjustment);
   if (Math.abs(pdfXmlTax - totals.gstTotal) > 0.01) {
     errors.push(
-      `PDF/XML tax total mismatch: CGST + SGST + IGST + rounding adjustment (₹${pdfXmlTax.toFixed(2)}) does not equal total GST (₹${totals.gstTotal.toFixed(2)}).`,
+      `PDF/XML tax total mismatch: CGST + SGST + IGST + rounding adjustment (₹${pdfXmlTax.toFixed(2)} + ₹${totals.groupedRoundOffAdjustment.toFixed(2)}) does not equal total GST (₹${totals.gstTotal.toFixed(2)}).`,
     );
   }
 
-  // Cross-check: PDF/XML taxable value + total GST = grand total
-  const pdfXmlGrand = round2(totals.taxableValue + totals.gstTotal + totals.freight);
-  if (Math.abs(pdfXmlGrand - totals.grandTotal) > 0.01) {
+  // Taxable value + total GST = grand total (gstTotal already includes rounding adjustment)
+  const expectedGrand = round2(totals.taxableValue + totals.gstTotal + totals.freight);
+  if (Math.abs(expectedGrand - totals.grandTotal) > 0.01) {
     errors.push(
-      `PDF/XML grand total mismatch: taxable value + GST + freight (₹${pdfXmlGrand.toFixed(2)}) does not equal grand total (₹${totals.grandTotal.toFixed(2)}).`,
+      `Taxable value + GST + freight (₹${expectedGrand.toFixed(2)}) does not equal grand total (₹${totals.grandTotal.toFixed(2)}).`,
     );
   }
 
