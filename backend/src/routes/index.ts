@@ -8377,40 +8377,36 @@ async function buildTallyXml(inv: any): Promise<{ xml: string; number: string; c
 
   const freight = calc.totals.freight;
   const grandTotal = calc.totals.grandTotal;
+  const taxHeads: Array<{ ledger: string; rate: number; amount: number }> = [];
+  // Use grouped per-rate tax rows (single source of truth shared with PDF).
+  // Tally recalculates GST as grouped_taxable × rate per rate group, so ledger
+  // amounts must match the grouped values exactly.
+  for (const row of calc.groupedTaxRows) {
+    if (calc.tax === "CGST_SGST") {
+      taxHeads.push({
+        ledger: tallyConfig?.mappings.cgstOutputLedger || `CGST @ ${row.cgstRate}%`,
+        rate: row.cgstRate,
+        amount: row.cgstAmount,
+      });
+      taxHeads.push({
+        ledger: (ut ? tallyConfig?.mappings.utgstOutputLedger : tallyConfig?.mappings.sgstOutputLedger) ||
+          `${ut ? "UTGST" : "SGST"} @ ${row.sgstRate}%`,
+        rate: row.sgstRate,
+        amount: row.sgstAmount,
+      });
+    } else {
+      taxHeads.push({
+        ledger: tallyConfig?.mappings.igstOutputLedger || `IGST @ ${row.igstRate}%`,
+        rate: row.igstRate,
+        amount: row.igstAmount,
+      });
+    }
+  }
   const taxEntries: string[] = [];
-  for (const [rate, amounts] of [...calc.hsnSummary.entries()].sort((a, b) => a[1].rate - b[1].rate)) {
-    const h = calc.hsnSummary.find((hsnRow) => hsnRow.rate === rate);
-    if (!h) continue;
-    // Grouped GST per rate: Tally recalculates as taxable × rate per rate group.
-    // For intra-state: CGST = SGST = groupedTaxable × (gstRate / 2) / 100 = taxable × gstRate / 200
-    // For inter-state: IGST = groupedTaxable × gstRate / 100
-    const groupedRateCgst = round2(h.taxable * rate / 200);
-    const groupedRateSgst = round2(h.taxable * rate / 200);
-    const heads = intraState
-      ? [
-          {
-            ledger: tallyConfig?.mappings.cgstOutputLedger || `CGST @ ${rate / 2}%`,
-            rate: rate / 2,
-            amount: groupedRateCgst,
-          },
-          {
-            ledger: (ut ? tallyConfig?.mappings.utgstOutputLedger : tallyConfig?.mappings.sgstOutputLedger) ||
-              `${ut ? "UTGST" : "SGST"} @ ${rate / 2}%`,
-            rate: rate / 2,
-            amount: groupedRateSgst,
-          },
-        ]
-      : [
-          {
-            ledger: tallyConfig?.mappings.igstOutputLedger || `IGST @ ${rate}%`,
-            rate,
-            amount: round2(h.taxable * rate / 100),
-          },
-        ];
-    for (const head of heads) {
-      if (head.amount <= 0) continue;
-      const rateText = String(head.rate);
-      taxEntries.push(`
+  for (const head of taxHeads) {
+    if (head.amount <= 0) continue;
+    const rateText = String(head.rate);
+    taxEntries.push(`
             <ACCOUNTINGENTRIES.LIST>
               <RATEOFINVOICETAX><RATEOFINVOICETAX>${rateText}</RATEOFINVOICETAX></RATEOFINVOICETAX>
               <ROUNDTYPE>Normal Rounding</ROUNDTYPE>
@@ -8419,7 +8415,6 @@ async function buildTallyXml(inv: any): Promise<{ xml: string; number: string; c
               <LEDGERNAME>${esc(head.ledger)}</LEDGERNAME>
               <AMOUNT>${head.amount.toFixed(2)}</AMOUNT>
             </ACCOUNTINGENTRIES.LIST>`);
-    }
   }
   const irn = esc(inv.irn || "");
   const ewbNo = esc(inv.ewbNumber || inv.ewb_number || "");

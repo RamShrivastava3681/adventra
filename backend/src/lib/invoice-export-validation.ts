@@ -113,6 +113,22 @@ export function validateCalculationInternal(calc: InvoiceCalcResult): string[] {
     errors.push(`HSN summary tax (₹${hsnTax.toFixed(2)}) does not equal total GST (₹${totals.gstTotal.toFixed(2)}).`);
   }
 
+  // Cross-check: PDF/XML CGST + SGST + IGST + rounding adjustment = total GST
+  const pdfXmlTax = round2(totals.cgstTotal + totals.sgstTotal + totals.igstTotal + totals.groupedRoundOffAdjustment);
+  if (Math.abs(pdfXmlTax - totals.gstTotal) > 0.01) {
+    errors.push(
+      `PDF/XML tax total mismatch: CGST + SGST + IGST + rounding adjustment (₹${pdfXmlTax.toFixed(2)}) does not equal total GST (₹${totals.gstTotal.toFixed(2)}).`,
+    );
+  }
+
+  // Cross-check: PDF/XML taxable value + total GST = grand total
+  const pdfXmlGrand = round2(totals.taxableValue + totals.gstTotal + totals.freight);
+  if (Math.abs(pdfXmlGrand - totals.grandTotal) > 0.01) {
+    errors.push(
+      `PDF/XML grand total mismatch: taxable value + GST + freight (₹${pdfXmlGrand.toFixed(2)}) does not equal grand total (₹${totals.grandTotal.toFixed(2)}).`,
+    );
+  }
+
   return errors;
 }
 
