@@ -2566,15 +2566,13 @@ router.get("/invoices/:id/pdf", authMiddleware, async (req, res) => {
       gstTotal: data.gstTotal,
       freight: data.freight,
       roundOff: data.roundOff,
+      roundOffAdjustment: calc.totals.roundOffAdjustment,
       grandTotal: data.grandTotal,
       amountWords: data.amountWords,
       taxWords: data.taxWords,
       taxType: data.taxType,
       lines: data.lines?.map((l: any) => ({
         taxableValue: l.amount,
-        cgstAmount: l.cgstAmount,
-        sgstAmount: l.sgstAmount,
-        igstAmount: l.igstAmount,
         gstRate: l.gstRate,
         amount: l.amount,
       })) || [],
@@ -2664,6 +2662,7 @@ router.get("/invoices/:id/tally-xml", authMiddleware, async (req, res) => {
       cgstTotal: calc.totals.cgstTotal,
       sgstTotal: calc.totals.sgstTotal,
       igstTotal: calc.totals.igstTotal,
+      roundOffAdjustment: calc.totals.roundOffAdjustment,
     };
     const validation = validateInvoiceExport(inv, ctx, null, xmlData);
     if (validation.blocked) {
@@ -8482,6 +8481,11 @@ ${freight > 0 ? `
             <ACCOUNTINGENTRIES.LIST>
               <LEDGERNAME>${esc(tallyConfig?.mappings.freightLedger || "Shipping Charges")}</LEDGERNAME>
               <AMOUNT>${freight.toFixed(2)}</AMOUNT>
+            </ACCOUNTINGENTRIES.LIST>` : ""}
+${calc.totals.roundOffAdjustment !== 0 ? `
+            <ACCOUNTINGENTRIES.LIST>
+              <LEDGERNAME>Rounding Adjustment</LEDGERNAME>
+              <AMOUNT>${calc.totals.roundOffAdjustment.toFixed(2)}</AMOUNT>
             </ACCOUNTINGENTRIES.LIST>` : ""}
             <ACCOUNTINGENTRIES.LIST>
               <LEDGERNAME>${partyName}</LEDGERNAME>

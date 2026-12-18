@@ -24,6 +24,7 @@ export interface PdfDataForValidation {
   gstTotal: number;
   freight: number;
   roundOff?: number;
+  roundOffAdjustment?: number;
   grandTotal: number;
   amountWords: string;
   taxWords: string;
@@ -44,6 +45,7 @@ export interface XmlDataForValidation {
   cgstTotal?: number;
   sgstTotal?: number;
   igstTotal?: number;
+  roundOffAdjustment?: number;
 }
 
 /**
@@ -77,7 +79,15 @@ export function validateCalculationInternal(calc: InvoiceCalcResult): string[] {
     );
   }
 
-  // CGST + SGST = total GST
+  // CGST + SGST + rounding adjustment = total GST
+  const cgstSgstWithAdjustment = round2(totals.cgstTotal + totals.sgstTotal + totals.roundOffAdjustment);
+  if (Math.abs(cgstSgstWithAdjustment + totals.igstTotal - totals.gstTotal) > 0.01) {
+    errors.push(
+      `CGST + SGST + rounding adjustment (₹${cgstSgstWithAdjustment.toFixed(2)} + ₹${totals.igstTotal.toFixed(2)} = ₹${(cgstSgstWithAdjustment + totals.igstTotal).toFixed(2)}) does not equal total GST (₹${totals.gstTotal.toFixed(2)}).`,
+    );
+  }
+
+  // CGST + SGST = total GST (without adjustment)
   const cgstSgstSum = round2(totals.cgstTotal + totals.sgstTotal);
   if (Math.abs(cgstSgstSum + totals.igstTotal - totals.gstTotal) > 0.01) {
     errors.push(
@@ -189,6 +199,13 @@ export function validateXmlMatchesCalc(xml: XmlDataForValidation, calc: InvoiceC
   if (Math.abs(xml.gstTotal - totals.gstTotal) > 0.05) {
     errors.push(
       `XML GST total (₹${xml.gstTotal.toFixed(2)}) does not equal calculation GST total (₹${totals.gstTotal.toFixed(2)}).`,
+    );
+  }
+
+  // XML rounding adjustment = calculation rounding adjustment
+  if (xml.roundOffAdjustment !== undefined && Math.abs(xml.roundOffAdjustment - totals.roundOffAdjustment) > 0.01) {
+    errors.push(
+      `XML rounding adjustment (₹${xml.roundOffAdjustment.toFixed(2)}) does not equal calculation rounding adjustment (₹${totals.roundOffAdjustment.toFixed(2)}).`,
     );
   }
 

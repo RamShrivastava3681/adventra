@@ -243,14 +243,18 @@ export function computeInvoiceCalculation(
   const cgstTotal = r2(lines.reduce((s, l) => s + l.cgstAmount, 0));
   const sgstTotal = r2(lines.reduce((s, l) => s + l.sgstAmount, 0));
   const igstTotal = r2(lines.reduce((s, l) => s + l.igstAmount, 0));
-  const gstTotal = r2(cgstTotal + sgstTotal + igstTotal);
+
+  // Sum of per-line GST amounts (from splitGstInclusive) — the authoritative
+  // GST total. Any difference between this and CGST + SGST is the rounding
+  // adjustment caused by per-line CGST/SGST rounding.
+  const lineGstTotal = r2(lines.reduce((s, l) => s + l.gstAmount, 0));
+  const roundOffAdjustment = r2(lineGstTotal - (cgstTotal + sgstTotal + igstTotal));
+  const gstTotal = r2(cgstTotal + sgstTotal + igstTotal + roundOffAdjustment);
   const freight = r2(Number(ctx.freight) || 0);
 
-  // Grand total from line values. Rounding adjustment (if any) is added to
-  // reconcile product-level rounding to the document grand total.
-  const preAdjustmentGrand = r2(taxableValue + gstTotal + freight);
-  const roundOffAdjustment = 0;
-  const grandTotal = r2(preAdjustmentGrand + roundOffAdjustment);
+  // Grand total: taxable + GST + freight. The rounding adjustment is already
+  // folded into gstTotal, so it is included in the grand total automatically.
+  const grandTotal = r2(taxableValue + gstTotal + freight);
 
   // ── HSN summary ──
   const hsnSummary: HsnSummaryRow[] = [...hsnGroups.values()]
