@@ -2,6 +2,7 @@ import PDFDocument from "pdfkit";
 import QRCode from "qrcode";
 import { splitGstInclusive } from "./gst.js";
 import { formatPaymentTerms } from "./payment-terms.js";
+import { stateCodeFromName, stateNameFromGstin, STATE_CODES } from "../services/tally/states.js";
 
 /**
  * document-pdf.ts
@@ -2220,6 +2221,7 @@ export function invoiceToTallyData(
     debtor?: any | null;
     so?: any | null;
     seller?: Partial<TallySOSeller> | null;
+    sellerTaxState?: string | null;
     bank?: Partial<TallySOBank> | null;
     bankRaw?: string | null;
     declarationRaw?: string | null;
@@ -2293,16 +2295,37 @@ export function invoiceToTallyData(
   );
 
   // ── Tax rows: group taxable value by GST rate, then IGST or CGST+SGST. ──
-  const sellerStateCode = String(opts?.seller?.stateCode ?? "").trim();
-  const buyerStateCode = String(
-    g("buyerStateCode", "buyer_state_code") ?? dg("stateCode", "state_code") ?? "",
-  ).trim();
-  // For a marketplace invoice the place of supply is the delivery state, not the state of the billed party.
-  const supplyStateCode = marketplace
-    ? String(g("consigneeStateCode", "consignee_state_code") ?? "").trim() || buyerStateCode
-    : buyerStateCode;
-  const intraState =
-    !!sellerStateCode && !!supplyStateCode && sellerStateCode === supplyStateCode;
+  const asStateCode = (value: unknown): string => {
+    const text = String(value ?? "").trim();
+    return /^\d{2}$/.test(text) ? text : stateCodeFromName(text);
+  };
+  const sellerGstin = opts?.seller?.gstin ?? "";
+  const sellerStateCode =
+    asStateCode(opts?.sellerTaxState) ||
+    asStateCode(opts?.seller?.stateCode) ||
+    stateCodeFromName(opts?.seller?.stateName) ||
+    stateCodeFromName(stateNameFromGstin(sellerGstin));
+  const buyerGstin = String(g("buyerGstin", "buyer_gstin") ?? dg("gstin", "gstin") ?? "");
+  const debtorShippingState = dg("shippingAddresses", "shipping_addresses")?.[0]?.state;
+  const debtorBillingState = dg("billingAddresses", "billing_addresses")?.[0]?.state;
+  const buyerStateCode =
+    asStateCode(g("buyerState", "buyer_state")) ||
+    asStateCode(g("buyerStateCode", "buyer_state_code")) ||
+    asStateCode(dg("state", "state")) ||
+    asStateCode(dg("stateCode", "state_code")) ||
+    asStateCode(debtorBillingState) ||
+    stateCodeFromName(stateNameFromGstin(buyerGstin));
+  const supplyStateCode =
+    asStateCode(g("consigneeState", "consignee_state")) ||
+    asStateCode(g("consigneeStateCode", "consignee_state_code")) ||
+    asStateCode(g("deliveryState", "delivery_state")) ||
+    asStateCode(debtorShippingState) ||
+    asStateCode(g("placeOfSupply", "place_of_supply")) ||
+    asStateCode(g("buyerState", "buyer_state")) ||
+    asStateCode(g("buyerStateCode", "buyer_state_code")) ||
+    asStateCode(dg("state", "state")) ||
+    asStateCode(dg("stateCode", "state_code"));
+  const intraState = !supplyStateCode || sellerStateCode === supplyStateCode;
   const byRate = new Map<number, number>();
   const hsnGroups = new Map<string, { hsn: string; rate: number; taxable: number; gst: number }>();
   rawLines.forEach((raw: any, i: number) => {
@@ -2408,8 +2431,13 @@ export function invoiceToTallyData(
       address: consigneeAddress,
       gstin: g("consigneeGstin", "consignee_gstin") ?? dg("gstin", "gstin") ?? "",
       pan: g("consigneePan", "consignee_pan") ?? dg("panCardNo", "pan_card_no") ?? "",
-      state: g("consigneeState", "consignee_state") ?? "",
-      stateCode: buyerStateCode,
+      state:
+        g("consigneeState", "consignee_state") ??
+        g("deliveryState", "delivery_state") ??
+        debtorShippingState ??
+        STATE_CODES[supplyStateCode] ??
+        "",
+      stateCode: supplyStateCode,
     }),
     buyer: tallyParty({
       name: debtorName,
@@ -2421,6 +2449,10 @@ export function invoiceToTallyData(
     }),
     placeOfSupply:
       g("placeOfSupply", "place_of_supply") ??
+      g("consigneeState", "consignee_state") ??
+      g("deliveryState", "delivery_state") ??
+      debtorShippingState ??
+      STATE_CODES[supplyStateCode] ??
       g("buyerState", "buyer_state") ??
       "",
     ewbNumber: g("ewbNumber", "ewb_number"),

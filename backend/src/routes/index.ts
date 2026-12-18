@@ -8092,7 +8092,11 @@ async function buildInvoiceTallyBuffer(
   inv: any,
   clientId: string,
 ): Promise<{ pdf: Buffer; number: string; grandTotal: number }> {
-  const { seller, bank, bankRaw, declarationRaw } = await resolveTallySellerParts(clientId);
+  const [sellerParts, tallyConfig] = await Promise.all([
+    resolveTallySellerParts(clientId),
+    (async () => (await Tally.getConfig("shared")) || (await Tally.getConfig(clientId)))(),
+  ]);
+  const { seller, bank, bankRaw, declarationRaw } = sellerParts;
   const {
     invoiceToTallyData,
     buildInvoiceTallyPdf,
@@ -8117,6 +8121,7 @@ async function buildInvoiceTallyBuffer(
     debtor,
     so,
     seller,
+    sellerTaxState: tallyConfig?.homeState,
     bank,
     bankRaw,
     declarationRaw,

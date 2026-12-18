@@ -179,8 +179,41 @@ describe("sales invoice totals", () => {
     });
 
     expect(data.lines[0]).toMatchObject({ rate: 100, rateInclTax: 118, amount: 100 });
-    expect(data.taxRows.map(({ amount }) => amount)).toEqual([18]);
+    expect(data.taxRows.reduce((total, row) => total + row.amount, 0)).toBe(18);
     expect(data.roundOff).toBe(0);
+  });
+
+  it("chooses CGST/SGST or IGST from the customer ship-to state", () => {
+    const invoice = {
+      invoiceNumber: "STATE-001",
+      buyerState: "Delhi",
+      buyerStateCode: "07",
+      subtotalGoods: 100,
+      gstTotal: 18,
+      grandTotal: 118,
+      lines: [invoiceLine({ quantity: 1, lineTotal: 118 })],
+    };
+    const seller = { stateName: "Delhi", stateCode: "07" };
+
+    const local = invoiceToTallyData(invoice, {
+      seller,
+      sellerTaxState: "Delhi",
+      debtor: { shippingAddresses: [{ state: "Delhi" }] },
+    });
+    expect(local.taxRows.map(({ label, amount }) => [label, amount])).toEqual([
+      ["CGST OUTPUT TAX @9%", 9],
+      ["SGST OUTPUT TAX @9%", 9],
+    ]);
+
+    const interstate = invoiceToTallyData(invoice, {
+      seller,
+      sellerTaxState: "Delhi",
+      debtor: { shippingAddresses: [{ state: "Uttar Pradesh" }] },
+    });
+    expect(interstate.taxRows.map(({ label, amount }) => [label, amount])).toEqual([
+      ["IGST OUTPUT TAX @18%", 18],
+    ]);
+    expect(interstate.consignee).toMatchObject({ state: "Uttar Pradesh", stateCode: "09" });
   });
 });
 
