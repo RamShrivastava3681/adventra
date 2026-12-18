@@ -2575,7 +2575,7 @@ function assertInvoiceTallyData(data: TallyInvoiceData): void {
   if (
     Math.abs(hsnTaxable - data.hsnTotalTaxable) > 0.01 ||
     Math.abs(hsnTax - data.hsnTotalTax) > 0.01 ||
-    Math.abs(taxRows - data.hsnTotalTax) > 0.01
+    Math.abs(taxRows + data.roundOff - data.hsnTotalTax) > 0.01
   ) {
     errors.push("HSN summary and invoice tax rows do not reconcile.");
   }
