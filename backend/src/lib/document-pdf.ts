@@ -2141,6 +2141,7 @@ export interface TallyInvoiceData {
   totalQtyUnit: string;
   subtotal: number;
   freight: number;
+  gstTotal: number;
   taxType: "intra_state" | "inter_state";
   taxRows: TallyInvoiceTaxRow[];
   roundOff: number;
@@ -2496,6 +2497,7 @@ export function invoiceToTallyData(
     totalQtyUnit: unit,
     subtotal: calc.totals.taxableValue,
     freight: calc.totals.freight,
+    gstTotal: calc.totals.gstTotal,
     taxType,
     taxRows,
     roundOff: Math.abs(calc.totals.roundOffAdjustment) < 0.005 ? 0 : calc.totals.roundOffAdjustment,

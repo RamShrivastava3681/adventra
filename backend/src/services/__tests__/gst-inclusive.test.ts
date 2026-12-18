@@ -218,6 +218,88 @@ describe("sales invoice totals", () => {
     expect(data.taxRows.every((row) => !row.label.startsWith("IGST"))).toBe(true);
   });
 
+  it("ADV-26/27-SI-013: Delhi supplier to Delhi buyer — CGST + SGST intra-state", () => {
+    const data = invoiceToTallyData(
+      {
+        invoiceNumber: "ADV-26/27-SI-013",
+        buyerStateCode: "07",
+        sellerGstin: "07AABCB2115P1ZR",
+        subtotalGoods: 68547.93,
+        gstTotal: 10422.07,
+        freight: 0,
+        grandTotal: 78970,
+        lines: [
+          {
+            name: "Product 1",
+            hsnCode: "73239390",
+            quantity: 10,
+            unit: "pc",
+            unitPrice: 649,
+            gstRate: 5,
+            lineTotal: 6490,
+          },
+          {
+            name: "Product 2",
+            hsnCode: "61099090",
+            quantity: 10,
+            unit: "pc",
+            unitPrice: 899,
+            gstRate: 5,
+            lineTotal: 8990,
+          },
+          {
+            name: "Product 3",
+            hsnCode: "42029200",
+            quantity: 10,
+            unit: "pc",
+            unitPrice: 2450,
+            gstRate: 18,
+            lineTotal: 24500,
+          },
+          {
+            name: "Product 4",
+            hsnCode: "62014090",
+            quantity: 10,
+            unit: "pc",
+            unitPrice: 3899,
+            gstRate: 18,
+            lineTotal: 38990,
+          },
+        ],
+        consigneeState: "Delhi",
+        consigneeStateCode: "07",
+        placeOfSupply: "Delhi",
+      },
+      {
+        seller: {
+          name: "Adventra Legal Name",
+          address: "12 Industrial Area, Delhi",
+          gstin: "07AABCB2115P1ZR",
+          stateName: "Delhi",
+          stateCode: "07",
+        },
+        sellerTaxState: "07",
+        debtor: {
+          shippingAddresses: [{ state: "Delhi" }],
+        },
+      },
+    );
+
+    expect(data.taxType).toBe("intra_state");
+    expect(data.seller.gstin).toBe("07AABCB2115P1ZR");
+    expect(data.number).toBe("ADV-26/27-SI-013");
+    expect(data.subtotal).toBe(68547.93);
+    expect(data.gstTotal).toBe(10422.07);
+    expect(data.grandTotal).toBe(78970);
+    expect(data.taxRows.map(({ label, amount }) => [label, amount])).toEqual([
+      ["CGST OUTPUT TAX @2.5%", 368.58],
+      ["SGST OUTPUT TAX @2.5%", 368.57],
+      ["CGST OUTPUT TAX @9%", 4842.47],
+      ["SGST OUTPUT TAX @9%", 4842.45],
+    ]);
+    expect(data.hsnTotalTaxable).toBe(68547.93);
+    expect(data.hsnTotalTax).toBe(10422.07);
+  });
   it("chooses CGST/SGST or IGST from the customer ship-to state", () => {
     const invoice = {
       invoiceNumber: "STATE-001",
