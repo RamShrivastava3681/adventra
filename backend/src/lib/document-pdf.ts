@@ -2589,7 +2589,7 @@ function assertInvoiceTallyData(data: TallyInvoiceData): void {
 }
 
 /** Render the Tally-style tax-invoice PDF (plus e-Way Bill section when present). */
-export function buildInvoiceTallyPdf(data: TallyInvoiceData): Promise<Buffer> {
+export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceCalcResult }): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     try {
       assertInvoiceTallyData(data);
@@ -2886,15 +2886,13 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData): Promise<Buffer> {
         }
         need(h);
         const taxTotals = {
-        cgst: data.__calc.totals.cgstTotal,
-        sgst: data.__calc.totals.sgstTotal,
-        igst: data.__calc.totals.igstTotal,
-      };
-const groupedTaxTotal = r2(
-  taxTotals.cgst +
-  taxTotals.sgst +
-  taxTotals.igst,
-);
+          cgst: data.__calc.totals.cgstTotal,
+          sgst: data.__calc.totals.sgstTotal,
+          igst: data.__calc.totals.igstTotal,
+        };
+        const groupedTaxTotal = r2(
+          taxTotals.cgst + taxTotals.sgst + taxTotals.igst,
+        );
         const totalValues = data.taxType === "intra_state"
           ? ["Total", tallyNum(data.hsnTotalTaxable), "", "", tallyNum(taxTotals.cgst), "", tallyNum(taxTotals.sgst),tallyNum(groupedTaxTotal)]
           : ["Total", tallyNum(data.hsnTotalTaxable), "", "", tallyNum(taxTotals.igst)];
@@ -2904,36 +2902,19 @@ const groupedTaxTotal = r2(
           hx += widths[i];
         }
         y += h;
-      }
-       if (Math.abs(data.roundOff) >= 0.005) {
+        if (Math.abs(data.roundOff) >= 0.005) {
           need(h);
           hx = M;
-
-          const roundOffValues = [
-        "Round Off",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-         tallyNum(data.roundOff),
-  ];
-
-  for (let i = 0; i < columns.length; i++) {
-    cell(
-      hx,
-      y,
-      widths[i],
-      h,
-      roundOffValues[i],
-      { font: FB, size: 7, align: "right" },
-    );
-    hx += widths[i];
-  }
-
-  y += h;
- }
+          const roundOffValues: string[] = columns.map((_, i) =>
+            i === 0 ? "Round Off" : i === columns.length - 1 ? tallyNum(data.roundOff) : "",
+          );
+          for (let i = 0; i < columns.length; i++) {
+            cell(hx, y, widths[i], h, roundOffValues[i], { font: FB, size: 7, align: "right" });
+            hx += widths[i];
+          }
+          y += h;
+        }
+      }
       // ── Tax amount in words ──────────────────────────────────────────────
       {
         const h = Math.max(14, Math.ceil(wrapH(`Tax Amount (in words) : ${data.taxWords}`, CW, 7.5) + 6));
