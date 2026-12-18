@@ -2554,13 +2554,10 @@ function assertInvoiceTallyData(data: TallyInvoiceData): void {
     errors.push("Product table taxable total does not match the invoice subtotal.");
   }
   if (
-  Math.abs(hsnTaxable - data.hsnTotalTaxable) > 0.01 ||
-  Math.abs(hsnTax + data.roundOff - data.hsnTotalTax) > 0.01 ||
-  Math.abs(taxRows + data.roundOff - data.hsnTotalTax) > 0.01
-)
- {
-  errors.push("HSN summary and invoice tax rows do not reconcile.");
-}
+    Math.abs(hsnTaxable - data.hsnTotalTaxable) > 0.01 ||
+    Math.abs(hsnTax + data.roundOff - data.hsnTotalTax) > 0.01 ||
+    Math.abs(taxRows + data.roundOff - data.hsnTotalTax) > 0.01
+  ) {
     errors.push("HSN summary and invoice tax rows do not reconcile.");
   }
   if (Math.abs(data.subtotal + data.freight + taxRows + data.roundOff - data.grandTotal) > 0.01) {
