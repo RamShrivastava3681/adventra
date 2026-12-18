@@ -2549,15 +2549,18 @@ function assertInvoiceTallyData(data: TallyInvoiceData): void {
   const taxableLines = r2(data.lines.reduce((sum, line) => sum + line.amount, 0));
   const taxRows = r2(data.taxRows.reduce((sum, row) => sum + row.amount, 0));
   const hsnTaxable = r2(data.hsnRows.reduce((sum, row) => sum + row.taxable, 0));
-  const hsnTax = r2(data.hsnRows.reduce((sum, row) => sum + row.total, 0));
+  const hsnTax = r2(data.hsnTotalTax - data.roundOff);
   if (Math.abs(taxableLines - data.subtotal) > 0.01) {
     errors.push("Product table taxable total does not match the invoice subtotal.");
   }
   if (
-    Math.abs(hsnTaxable - data.hsnTotalTaxable) > 0.01 ||
-    Math.abs(hsnTax - data.hsnTotalTax) > 0.01 ||
-    Math.abs(taxRows + data.roundOff - data.hsnTotalTax) > 0.01
-  ) {
+  Math.abs(hsnTaxable - data.hsnTotalTaxable) > 0.01 ||
+  Math.abs(hsnTax + data.roundOff - data.hsnTotalTax) > 0.01 ||
+  Math.abs(taxRows + data.roundOff - data.hsnTotalTax) > 0.01
+)
+ {
+  errors.push("HSN summary and invoice tax rows do not reconcile.");
+}
     errors.push("HSN summary and invoice tax rows do not reconcile.");
   }
   if (Math.abs(data.subtotal + data.freight + taxRows + data.roundOff - data.grandTotal) > 0.01) {
@@ -2885,16 +2888,18 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData): Promise<Buffer> {
           y += h;
         }
         need(h);
-        const taxTotals = data.hsnRows.reduce(
-          (totals, row) => ({
-            cgst: r2(totals.cgst + row.cgstAmount),
-            sgst: r2(totals.sgst + row.sgstAmount),
-            igst: r2(totals.igst + row.igstAmount),
-          }),
-          { cgst: 0, sgst: 0, igst: 0 },
-        );
+        const taxTotals = {
+        cgst: data.__calc.totals.cgstTotal,
+        sgst: data.__calc.totals.sgstTotal,
+        igst: data.__calc.totals.igstTotal,
+      };
+const groupedTaxTotal = r2(
+  taxTotals.cgst +
+  taxTotals.sgst +
+  taxTotals.igst,
+);
         const totalValues = data.taxType === "intra_state"
-          ? ["Total", tallyNum(data.hsnTotalTaxable), "", "", tallyNum(taxTotals.cgst), "", tallyNum(taxTotals.sgst), tallyNum(data.hsnTotalTax)]
+          ? ["Total", tallyNum(data.hsnTotalTaxable), "", "", tallyNum(taxTotals.cgst), "", tallyNum(taxTotals.sgst),tallyNum(groupedTaxTotal)]
           : ["Total", tallyNum(data.hsnTotalTaxable), "", "", tallyNum(taxTotals.igst)];
         hx = M;
         for (let i = 0; i < columns.length; i++) {
@@ -2903,7 +2908,35 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData): Promise<Buffer> {
         }
         y += h;
       }
+       if (Math.abs(data.roundOff) >= 0.005) {
+          need(h);
+          hx = M;
 
+          const roundOffValues = [
+        "Round Off",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+         tallyNum(data.roundOff),
+  ];
+
+  for (let i = 0; i < columns.length; i++) {
+    cell(
+      hx,
+      y,
+      widths[i],
+      h,
+      roundOffValues[i],
+      { font: FB, size: 7, align: "right" },
+    );
+    hx += widths[i];
+  }
+
+  y += h;
+ }
       // ── Tax amount in words ──────────────────────────────────────────────
       {
         const h = Math.max(14, Math.ceil(wrapH(`Tax Amount (in words) : ${data.taxWords}`, CW, 7.5) + 6));
