@@ -1,3 +1,5 @@
+import { STATE_CODES } from "../services/tally/states.js";
+
 /**
  * GST-inclusive pricing.
  *
@@ -69,6 +71,20 @@ export interface InclusiveTotalLine {
   gstRate: number | string | null | undefined;
 }
 
+export interface InvoiceLineAmountInput {
+  quantity: number | string | null | undefined;
+  unitPrice: number | string | null | undefined;
+  discountPct?: number | string | null;
+}
+
+/** Recalculate a discounted GST-inclusive line amount from its current inputs. */
+export function invoiceLineAmount(line: InvoiceLineAmountInput): number {
+  const quantity = Number(line.quantity) || 0;
+  const unitPrice = Number(line.unitPrice) || 0;
+  const discountPct = Math.min(100, Math.max(0, Number(line.discountPct) || 0));
+  return round2(quantity * unitPrice * (1 - discountPct / 100));
+}
+
 /** Document totals for GST-inclusive lines. */
 export function inclusiveTotals(
   lines: InclusiveTotalLine[],
@@ -90,4 +106,73 @@ export function inclusiveTotals(
     freight: f,
     grandTotal: round2(total + f),
   };
+}
+
+/** Result of automatic GST type determination between supplier and place of supply. */
+export interface GstTypeResult {
+  type: "INTRA_STATE" | "INTER_STATE";
+  supplierStateCode: string;
+  supplierStateName: string;
+  tax: "CGST_SGST" | "IGST";
+}
+
+/**
+ * Automatically determine whether a supply is intra-State or inter-State by
+ * comparing the supplier's GSTIN-derived state code with the place-of-supply
+ * state code.
+ *
+ * Throws when the GSTIN or place-of-supply code is missing or invalid.
+ */
+export function determineGstType(
+  supplierGstin: string,
+  placeOfSupplyCode: string,
+): GstTypeResult {
+  if (!supplierGstin || String(supplierGstin).length !== 15) {
+    throw new Error("Valid 15-character supplier GSTIN is required");
+  }
+  const gstin = String(supplierGstin).toUpperCase();
+  const supplierStateCode = gstin.substring(0, 2);
+  if (!STATE_CODES[supplierStateCode]) {
+    throw new Error("Invalid GSTIN state code");
+  }
+  if (!placeOfSupplyCode || String(placeOfSupplyCode).length !== 2) {
+    throw new Error("Valid place-of-supply state code is required");
+  }
+  const supplyCode = String(placeOfSupplyCode);
+  if (!STATE_CODES[supplyCode]) {
+    throw new Error("Invalid place-of-supply state code");
+  }
+  if (supplierStateCode === supplyCode) {
+    return {
+      type: "INTRA_STATE",
+      supplierStateCode,
+      supplierStateName: STATE_CODES[supplierStateCode],
+      tax: "CGST_SGST",
+    };
+  }
+  return {
+    type: "INTER_STATE",
+    supplierStateCode,
+    supplierStateName: STATE_CODES[supplierStateCode],
+    tax: "IGST",
+  };
+}
+
+/** Split a GST rate into its CGST / SGST / IGST components for a given tax type. */
+export interface GstRateComponents {
+  cgstRate: number;
+  sgstRate: number;
+  igstRate: number;
+}
+
+export function gstRateComponents(
+  gstRate: number | string | null | undefined,
+  tax: "CGST_SGST" | "IGST",
+): GstRateComponents {
+  const rate = normalizeGstRate(gstRate);
+  if (tax === "CGST_SGST") {
+    const half = round2(rate / 2);
+    return { cgstRate: half, sgstRate: half, igstRate: 0 };
+  }
+  return { cgstRate: 0, sgstRate: 0, igstRate: rate };
 }

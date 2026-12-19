@@ -2,7 +2,7 @@ import { v4 as uuid } from "uuid";
 import * as db from "../dynamodb.js";
 import { auditWrite, type WorkflowActor } from "./audit-log.js";
 import { fyTag, nextInSeries } from "../lib/doc-series.js";
-import { inclusiveTotals } from "../lib/gst.js";
+import { inclusiveTotals, invoiceLineAmount } from "../lib/gst.js";
 import { PaymentTermsType, normalizePaymentTermsType, normalizeAdvancePct } from "../lib/payment-terms.js";
 
 /** A catalogue-backed line on a sales invoice (mirrors the SO line shape). */
@@ -22,11 +22,7 @@ export interface InvoiceLine {
   gstRate: number | null;
   /** HSN/SAC code snapshot from the catalogue (printed on Tally-format invoices). */
   hsnCode: string | null;
-  /**
-   * Tax-inclusive unit rate printed as "Rate (Incl. of Tax)" on Tally-format
-   * invoices. Defaults to unitPrice × (1 + gstRate/100); editable per line so
-   * the print always matches the Tally books.
-   */
+  /** Current GST-inclusive unit selling rate, recalculated from unitPrice. */
   rateInclTax: number | null;
   /** System-calculated: quantity × unitPrice × (1 − discountPct/100). */
   lineTotal: number;
@@ -216,10 +212,7 @@ function computeLineTotals(lines: InvoiceLine[]): InvoiceLine[] {
     // The line price is GST-inclusive, so it doubles as the tax-inclusive
     // rate for the Tally print. Legacy lines that stored a derived value keep
     // the stored figure.
-    const rateInclTax =
-      l.rateInclTax === undefined || l.rateInclTax === null
-        ? round2(unitPrice)
-        : round2(Number(l.rateInclTax) || 0);
+    const rateInclTax = round2(unitPrice);
     return {
       ...l,
       quantity,
@@ -229,7 +222,7 @@ function computeLineTotals(lines: InvoiceLine[]): InvoiceLine[] {
       hsnCode:
         typeof l.hsnCode === "string" && l.hsnCode.trim() ? l.hsnCode.trim() : null,
       rateInclTax,
-      lineTotal: round2(quantity * unitPrice * (1 - (discountPct ?? 0) / 100)),
+      lineTotal: invoiceLineAmount({ quantity, unitPrice, discountPct }),
     };
   });
 }

@@ -1,6 +1,6 @@
 import { ledgerEntry, inventoryEntry, list, tag, num, tallyDate, esc, extractPincode } from "../xml.js";
 import { type TallyConfig } from "../../../models/tally.js";
-import { round2 } from "../../../lib/gst.js";
+import { invoiceLineAmount, round2 } from "../../../lib/gst.js";
 import { isValidGstin, stateNameFromGstin } from "../states.js";
 
 export interface SalesBuildContext {
@@ -46,8 +46,9 @@ export function serializeSalesVoucher(inv: any, ctx: SalesBuildContext) {
     stateNameFromGstin(buyerGstin);
   const lines: any[] = inv.lines || inv.lineItems || [];
   const partyState = ctx.partyStateForInvoice(inv);
-  const intra = ctx.normState(partyState) === ctx.normState(config.homeState) || !partyState;
-  const ut = ctx.isUnionTerritory(config.homeState);
+  const supplierState = stateNameFromGstin(config.gstin) || config.homeState;
+  const intra = Boolean(partyState && ctx.normState(partyState) === ctx.normState(supplierState));
+  const ut = ctx.isUnionTerritory(supplierState);
 
   if (!party) errors.push("Customer ledger name is missing (debtor not found).");
   if (!debtor && inv.debtorId) errors.push("Referenced master missing — customer ledger.");
@@ -89,14 +90,9 @@ export function serializeSalesVoucher(inv: any, ctx: SalesBuildContext) {
   const b = new ctx.VoucherBuilder();
   let taxableTotal = 0;
   let gstTotal = 0;
-  let grandTotal = Number(inv.grandTotal) || 0;
+  let grandTotal = 0;
   const freight = round2(Number(inv.freight) || 0);
-  const byRate = new Map<number, { taxable: number; gst: number }>();
-  const lineMode = ctx.detectLineMode(lines, {
-    taxable: inv.subtotalGoods ?? inv.subtotal,
-    gst: inv.gstTotal ?? inv.taxAmount,
-    grandTotal: inv.grandTotal ?? inv.amount,
-  });
+  const byRate = new Map<number, { taxable: number; gst: number; cgst: number; sgst: number; igst: number }>();
 
   for (const line of lines) {
     const qtyValue = Number(line.quantity) || 0;
@@ -104,18 +100,28 @@ export function serializeSalesVoucher(inv: any, ctx: SalesBuildContext) {
       errors.push(`Line "${line.name || line.sku || "item"}" has no quantity.`);
       continue;
     }
-    const lineAmount = ctx.invoiceLineAmount(line);
+    const lineAmount = invoiceLineAmount({
+      quantity: line.quantity,
+      unitPrice: line.unitPrice,
+      discountPct: line.discountPct,
+    });
     if (!(lineAmount > 0)) {
       errors.push(`Line "${line.name || line.sku || "item"}" has no amount.`);
       continue;
     }
     const rateValue = Number(line.gstRate) || 0;
-    const split = ctx.splitLine(lineAmount, rateValue, lineMode);
+    const split = ctx.splitLine(lineAmount, rateValue, "inclusive");
     taxableTotal = round2(taxableTotal + split.taxableValue);
     gstTotal = round2(gstTotal + split.gstAmount);
-    const bucket = byRate.get(rateValue) || { taxable: 0, gst: 0 };
+    const cgst = intra ? round2(split.gstAmount / 2) : 0;
+    const sgst = intra ? round2(split.gstAmount - cgst) : 0;
+    const igst = intra ? 0 : split.gstAmount;
+    const bucket = byRate.get(rateValue) || { taxable: 0, gst: 0, cgst: 0, sgst: 0, igst: 0 };
     bucket.taxable = round2(bucket.taxable + split.taxableValue);
     bucket.gst = round2(bucket.gst + split.gstAmount);
+    bucket.cgst = round2(bucket.cgst + cgst);
+    bucket.sgst = round2(bucket.sgst + sgst);
+    bucket.igst = round2(bucket.igst + igst);
     byRate.set(rateValue, bucket);
 
     const product = ctx.productsById.get(line.productId);
@@ -162,7 +168,7 @@ export function serializeSalesVoucher(inv: any, ctx: SalesBuildContext) {
     });
   }
 
-  if (!grandTotal) grandTotal = round2(taxableTotal + gstTotal + freight);
+  grandTotal = round2(taxableTotal + gstTotal + freight);
   if (Math.abs(round2(taxableTotal + gstTotal + freight) - grandTotal) > 0.05) {
     errors.push(
       `Invoice totals do not reconcile: lines net+GST+freight ${round2(taxableTotal + gstTotal + freight).toFixed(
@@ -181,18 +187,30 @@ export function serializeSalesVoucher(inv: any, ctx: SalesBuildContext) {
     bill: { name: inv.invoiceNumber, amount: -grandTotal, type: "New Ref" },
   });
 
-  // GST output entries
+  // GST output entries — use grouped per-rate values (taxable × rate), matching
+  // the unified calculation (computeInvoiceCalculation) and the Tally XML
+  // from buildTallyXml.
+  let groupedGstTotal = 0;
   for (const [rateValue, bucket] of byRate) {
     if (bucket.gst <= 0) continue;
+    // Compute grouped CGST/SGST/IGST from the bucket's total taxable value.
+    // For intra-state: CGST = SGST = taxable × (rate/2) / 100
+    // For inter-state: IGST = taxable × rate / 100
+    const groupedCgst = intra ? round2(bucket.taxable * rateValue / 200) : 0;
+    const groupedSgst = intra ? round2(bucket.taxable * rateValue / 200) : 0;
+    const groupedIgst = intra ? 0 : round2(bucket.taxable * rateValue / 100);
     const heads = ctx.gstHeadNames(config, intra, ut, "output", rateValue);
-    for (const head of ctx.splitAcrossHeads(bucket.gst, heads)) {
+    const componentAmounts = intra ? [groupedCgst, groupedSgst] : [groupedIgst];
+    for (const [index, head] of heads.entries()) {
+      const headAmount = componentAmounts[index] ?? 0;
+      groupedGstTotal = round2(groupedGstTotal + headAmount);
       if (!head.ledger) {
         errors.push(`No ${head.head} output ledger is configured.`);
         continue;
       }
       b.add({
         ledger: head.ledger,
-        amount: head.amount,
+        amount: headAmount,
         positive: false,
         vatExpAmount: true,
         extra:
@@ -201,6 +219,17 @@ export function serializeSalesVoucher(inv: any, ctx: SalesBuildContext) {
           tag("ROUNDLIMIT", "1"),
       });
     }
+  }
+
+  // Separate Rounding Adjustment ledger entry for the difference between
+  // per-line GST sum and grouped per-rate GST sum (e.g. ₹0.01 / ₹0.02).
+  const roundingAdjustment = round2(gstTotal - groupedGstTotal);
+  if (Math.abs(roundingAdjustment) >= 0.005) {
+    b.add({
+      ledger: "Rounding Adjustment",
+      amount: roundingAdjustment,
+      positive: roundingAdjustment < 0,
+    });
   }
 
   // Freight entry if applicable

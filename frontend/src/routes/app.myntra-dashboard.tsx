@@ -186,7 +186,7 @@ function stageOf(o: MyntraOrder): Stage {
   if (["DELIVERED", "DL", "D"].includes(s)) return "Delivered";
   if (["SHIPPED", "SH"].includes(s)) return "Shipped";
   if (["READY_TO_DISPATCH", "RTD", "PK", "PACKED"].includes(s)) return "Ready to dispatch";
-  if (["ACCEPTED", "A", "WP"].includes(s)) return "Accepted";
+  if (["ACCEPTED", "A", "WP", "WORK_IN_PROGRESS"].includes(s)) return "Accepted";
   return "New";
 }
 

@@ -295,6 +295,92 @@ describe("Voucher Serializers", () => {
     expect(res.xml).toContain("<GSTRATEDUTYHEAD>IGST</GSTRATEDUTYHEAD>");
   });
 
+  it("exports mixed GST-inclusive invoice lines with the same taxable and GST totals", () => {
+    const invoice = {
+      id: "inv-inclusive-mixed",
+      invoiceNumber: "ADV-26/27-SI-013",
+      issueDate: "2026-12-18",
+      debtorId: "d1",
+      customerName: "Ram Shrivastava3",
+      buyerState: "Delhi",
+      placeOfSupply: "Delhi",
+      grandTotal: 78970,
+      subtotalGoods: 68547.93,
+      gstTotal: 10422.07,
+      lines: [
+        { productId: "p1", name: "Bottle", quantity: 10, unitPrice: 649, lineTotal: 6490, gstRate: 5, hsnCode: "73239390", unit: "pics" },
+        { productId: "p1", name: "Shirt", quantity: 10, unitPrice: 899, lineTotal: 8990, gstRate: 5, hsnCode: "61099090", unit: "pics" },
+        { productId: "p2", name: "Backpack", quantity: 10, unitPrice: 2450, lineTotal: 24500, gstRate: 18, hsnCode: "42029200", unit: "pics" },
+        { productId: "p2", name: "Jacket", quantity: 10, unitPrice: 3899, lineTotal: 38990, gstRate: 18, hsnCode: "62014090", unit: "pics" },
+      ],
+    };
+
+    const res = serializeSalesVoucher(invoice, {
+      ...sharedCtx,
+      partyStateForInvoice: () => "Delhi",
+    });
+
+    expect(res.errors).toHaveLength(0);
+    expect(res).toMatchObject({
+      grandTotal: 78970,
+      taxableTotal: 68547.93,
+      gstTotal: 10422.07,
+    });
+    expect(res.xml).toContain("<AMOUNT>6180.95</AMOUNT>");
+    expect(res.xml).toContain("<AMOUNT>8561.90</AMOUNT>");
+    expect(res.xml).toContain("<AMOUNT>20762.71</AMOUNT>");
+    expect(res.xml).toContain("<AMOUNT>33042.37</AMOUNT>");
+    expect(res.xml).toContain("<AMOUNT>737.14</AMOUNT>");
+    expect(res.xml).toContain("<AMOUNT>9684.91</AMOUNT>");
+    expect(res.xml).toContain("<LEDGERNAME>Rounding Adjustment</LEDGERNAME>");
+    expect(res.xml).toContain("<AMOUNT>0.02</AMOUNT>");
+    expect(res.xml).toContain("<AMOUNT>-78970.00</AMOUNT>");
+  });
+
+  it("exports ADV-26/27-SI-013 intra-state CGST + SGST with grouped per-rate amounts and ₹0.01 Rounding Adjustment", () => {
+    const delhiConfig = {
+      ...mockConfig,
+      homeState: "Delhi",
+      gstin: "07AABCU9603R1ZM",
+    };
+    const invoice = {
+      id: "inv-si-013-intra",
+      invoiceNumber: "ADV-26/27-SI-013",
+      issueDate: "2026-12-18",
+      debtorId: "d1",
+      customerName: "Ram Shrivastava3",
+      buyerState: "Delhi",
+      placeOfSupply: "Delhi",
+      grandTotal: 78970,
+      subtotalGoods: 68547.93,
+      gstTotal: 10422.07,
+      lines: [
+        { productId: "p1", name: "Bottle", quantity: 10, unitPrice: 649, lineTotal: 6490, gstRate: 5, hsnCode: "73239390", unit: "pics" },
+        { productId: "p1", name: "Shirt", quantity: 10, unitPrice: 899, lineTotal: 8990, gstRate: 5, hsnCode: "61099090", unit: "pics" },
+        { productId: "p2", name: "Backpack", quantity: 10, unitPrice: 2450, lineTotal: 24500, gstRate: 18, hsnCode: "42029200", unit: "pics" },
+        { productId: "p2", name: "Jacket", quantity: 10, unitPrice: 3899, lineTotal: 38990, gstRate: 18, hsnCode: "62014090", unit: "pics" },
+      ],
+    };
+
+    const res = serializeSalesVoucher(invoice, {
+      ...sharedCtx,
+      config: delhiConfig,
+      partyStateForInvoice: () => "Delhi",
+    });
+
+    expect(res.errors).toHaveLength(0);
+    expect(res).toMatchObject({
+      grandTotal: 78970,
+      taxableTotal: 68547.93,
+      gstTotal: 10422.07,
+    });
+    expect(res.xml).toContain("<AMOUNT>368.57</AMOUNT>");
+    expect(res.xml).toContain("<AMOUNT>4842.46</AMOUNT>");
+    expect(res.xml).toContain("<LEDGERNAME>Rounding Adjustment</LEDGERNAME>");
+    expect(res.xml).toContain("<AMOUNT>0.01</AMOUNT>");
+    expect(res.xml).toContain("<AMOUNT>-78970.00</AMOUNT>");
+  });
+
   it("writes consistent Uttarakhand buyer and Delhi dispatch details for an interstate sale", () => {
     const delhiConfig = {
       ...mockConfig,
@@ -404,7 +490,6 @@ describe("Voucher Serializers", () => {
       ...sharedCtx,
       debtorsById: new Map([[debtor.id, debtor]]),
     });
-
     expect(res.errors).toHaveLength(0);
     expect(res.xml).toContain("<BASICBUYERPINCODE>110011</BASICBUYERPINCODE>");
     expect(res.xml).toContain("<CONSIGNEEPINCODE>110011</CONSIGNEEPINCODE>");
@@ -545,7 +630,7 @@ describe("Voucher Serializers", () => {
     expect(res.xml).toContain("<LEDGERNAME>CGST Output</LEDGERNAME>");
     expect(res.xml).toContain("<AMOUNT>56.76</AMOUNT>");
     expect(res.xml).toContain("<LEDGERNAME>SGST Output</LEDGERNAME>");
-    expect(res.xml).toContain("<AMOUNT>56.75</AMOUNT>");
+    expect(res.xml).toContain("<AMOUNT>56.76</AMOUNT>");
     expect(res.xml).toContain("<GSTRATEDUTYHEAD>CGST</GSTRATEDUTYHEAD>");
     expect(res.xml).toContain("<GSTRATEDUTYHEAD>SGST/UTGST</GSTRATEDUTYHEAD>");
   });
@@ -553,6 +638,7 @@ describe("Voucher Serializers", () => {
   it("exports Sales Invoice with CGST + UTGST for Union Territory", () => {
     const utConfig: TallyConfig = {
       ...mockConfig,
+      gstin: "04AABCU9603R1ZM",
       homeState: "Chandigarh", // Union Territory
     };
     const ctxUT = {
@@ -893,7 +979,7 @@ describe("Validation and Edge Cases", () => {
     expect(res.errors).toContain("Customer ledger name is missing (debtor not found).");
   });
 
-  it("flags unbalanced vouchers when totals do not reconcile", () => {
+  it("recalculates Tally totals from current lines instead of retaining stale totals", () => {
     const inv = {
       id: "inv-unbalanced",
       invoiceNumber: "ADV-UNBAL-001",
@@ -906,7 +992,10 @@ describe("Validation and Edge Cases", () => {
       lines: [{ productId: "p1", name: "Item", quantity: 1, unitPrice: 1050, gstRate: 5 }],
     };
     const res = serializeSalesVoucher(inv, sharedCtx);
-    expect(res.errors.some((e) => e.includes("totals do not reconcile"))).toBe(true);
+    expect(res.grandTotal).toBe(1050);
+    expect(res.taxableTotal).toBe(1000);
+    expect(res.gstTotal).toBe(50);
+    expect(res.errors.some((e) => e.includes("totals do not reconcile"))).toBe(false);
   });
 });
 

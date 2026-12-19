@@ -40,7 +40,20 @@ import {
 const requireStockWriter = requireRole("operations", "client", "factor_admin", "super_admin");
 // GRNs: same writers; a checker may also act (over-receipt approval).
 const requireGrnWriter = requireRole("operations", "client", "checker", "factor_admin", "super_admin");
-import { exGstPrice, inclusiveTotals } from "../lib/gst.js";
+import {
+  determineGstType,
+  exGstPrice,
+  gstRateComponents,
+  inclusiveTotals,
+  round2,
+  splitGstInclusive,
+} from "../lib/gst.js";
+import {
+  computeInvoiceCalculation,
+  type InvoiceCalcContext,
+} from "../lib/invoice-calc.js";
+import { isValidIfsc, validateInvoiceCompliance } from "../lib/invoice-compliance.js";
+import { stateCodeFromName, stateNameFromGstin, STATE_CODES } from "../services/tally/states.js";
 import * as User from "../models/user.js";
 import * as Submission from "../models/submission.js";
 import * as ReminderLog from "../models/reminder-log.js";
@@ -2537,13 +2550,71 @@ router.get("/invoices/:id/pdf", authMiddleware, async (req, res) => {
     if (!inv || (inv.clientId !== req.user!.userId && !isStaffAccount(req.user?.roles))) {
       return res.status(404).json({ error: "Invoice not found" });
     }
-    const { pdf, number } = await buildInvoiceTallyBuffer(inv, inv.clientId);
+    const { pdf, number, grandTotal, calc, data } = await buildInvoiceTallyBuffer(inv, inv.clientId);
+
+    // Pre-export validation: PDF vs unified calculation
+    const validationModule = await import("../lib/invoice-export-validation.js");
+    const { validateInvoiceExport } = validationModule;
+    const sellerParts = await resolveTallySellerParts(inv.clientId).catch(() => ({ seller: {} }));
+    const seller = (sellerParts as any).seller || {};
+    const ctx: any = {
+      supplierGstin: String(inv.sellerGstin || seller.gstin || "").trim().toUpperCase(),
+      placeOfSupplyCode: String(data?.consignee?.stateCode || inv.consigneeStateCode || inv.buyerStateCode || "").trim(),
+      placeOfSupplyName: String(data?.consignee?.state || inv.consigneeState || inv.placeOfSupply || "").trim(),
+      sellerStateName: String(seller.stateName || "").trim(),
+      sellerStateCode: String(seller.stateCode || "").trim(),
+      sellerAddress: String(seller.address || "").trim(),
+      sellerPincode: String((seller as any)?.pincode ?? "").trim() || null,
+      sellerCity: String((seller as any)?.city ?? "").trim() || null,
+      freight: Number(inv.freight ?? 0),
+    };
+    const pdfData = {
+      number: data.number,
+      seller: { gstin: data.seller.gstin },
+      subtotal: data.subtotal,
+      cgstTotal: data.totals?.cgstTotal,
+      sgstTotal: data.totals?.sgstTotal,
+      igstTotal: data.totals?.igstTotal,
+      gstTotal: data.gstTotal,
+      freight: data.freight,
+      roundOff: data.roundOff,
+      roundOffAdjustment: calc.totals.roundOffAdjustment,
+      grandTotal: data.grandTotal,
+      amountWords: data.amountWords,
+      taxWords: data.taxWords,
+      taxType: data.taxType,
+      lines: data.lines?.map((l: any) => ({
+        taxableValue: l.amount,
+        gstRate: l.gstRate,
+        amount: l.amount,
+      })) || [],
+      hsnRows: data.hsnRows?.map((h: any) => ({
+        taxable: h.taxable,
+        cgstAmount: h.cgstAmount,
+        sgstAmount: h.sgstAmount,
+        igstAmount: h.igstAmount,
+        amount: h.amount,
+      })) || [],
+      hsnTotalTaxable: data.hsnTotalTaxable,
+      hsnTotalTax: data.hsnTotalTax,
+    };
+    const validation = validateInvoiceExport(inv, ctx, pdfData, null);
+    if (validation.blocked) {
+      return res.status(422).json({
+        error: "Invoice export validation failed",
+        details: validation.errors,
+      });
+    }
+
     const filename = `${(number || "invoice").replace(/[^A-Za-z0-9-_]/g, "_")}.pdf`;
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
     res.send(pdf);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(err?.status || 500).json({
+      error: err.message,
+      ...(err?.details ? { details: err.details } : {}),
+    });
   }
 });
 
@@ -2571,7 +2642,48 @@ router.get("/invoices/:id/tally-xml", authMiddleware, async (req, res) => {
     if (!inv || (inv.clientId !== req.user!.userId && !isStaffAccount(req.user?.roles))) {
       return res.status(404).json({ error: "Invoice not found" });
     }
-    const { xml, number } = await buildTallyXml(inv);
+    const { xml, number, calc } = await buildTallyXml(inv);
+
+    // Pre-export validation: XML vs unified calculation
+    const { validateInvoiceExport } = await import("../lib/invoice-export-validation.js");
+    const sellerParts = await resolveTallySellerParts(inv.clientId).catch(() => ({ seller: {} }));
+    const seller = (sellerParts as any).seller || {};
+    const ctx: any = {
+      supplierGstin: String(inv.sellerGstin || seller.gstin || "").trim().toUpperCase(),
+      placeOfSupplyCode: String(
+        inv.consigneeStateCode ||
+        inv.buyerStateCode ||
+        stateCodeFromName(inv.consigneeState || inv.placeOfSupply || "") ||
+        "",
+      ).trim(),
+      placeOfSupplyName: String(inv.consigneeState || inv.placeOfSupply || "").trim(),
+      sellerStateName: String(seller.stateName || "").trim(),
+      sellerStateCode: String(seller.stateCode || "").trim(),
+      sellerAddress: String(seller.address || "").trim(),
+      sellerPincode: String((seller as any)?.pincode ?? "").trim() || null,
+      sellerCity: String((seller as any)?.city ?? "").trim() || null,
+      freight: Number(inv.freight ?? 0),
+    };
+    const xmlData = {
+      number,
+      gstin: calc.supplierGstin,
+      taxableTotal: calc.totals.taxableValue,
+      gstTotal: calc.totals.gstTotal,
+      grandTotal: calc.totals.grandTotal,
+      freight: calc.totals.freight,
+      cgstTotal: calc.totals.cgstTotal,
+      sgstTotal: calc.totals.sgstTotal,
+      igstTotal: calc.totals.igstTotal,
+      roundOffAdjustment: calc.totals.roundOffAdjustment,
+    };
+    const validation = validateInvoiceExport(inv, ctx, null, xmlData);
+    if (validation.blocked) {
+      return res.status(422).json({
+        error: "Invoice export validation failed",
+        details: validation.errors,
+      });
+    }
+
     const filename = `${(number || "invoice").replace(/[^A-Za-z0-9-_]/g, "_")}.xml`;
     res.setHeader("Content-Type", "application/xml; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
@@ -2982,6 +3094,51 @@ router.post("/invoices", authMiddleware, async (req, res) => {
       if (e?.message?.startsWith("Credit limit exceeded")) throw e;
       console.error("  ⚠ Credit-limit check failed:", e?.message ?? e);
     }
+    if (body.status === "approved") {
+      const compliance = await resolveInvoiceCompliance(body, clientId);
+      if (compliance.report.errors.length) {
+        return res.status(400).json({
+          error: "Invoice compliance check failed",
+          details: compliance.report.errors,
+        });
+      }
+      Object.assign(body, compliance.invoice);
+    }
+
+    // ── Automatic GST type determination (supplier GSTIN state vs place of supply) ──
+    const sellerGstin = String(body.sellerGstin || "").trim().toUpperCase();
+    const placeOfSupplyCode =
+      String(body.consigneeStateCode || body.placeOfSupplyCode || body.buyerStateCode || "").trim();
+    let resolvedGstType: "INTRA_STATE" | "INTER_STATE" | null = null;
+    let resolvedSupplierState: { code: string; name: string } | null = null;
+    if (sellerGstin && placeOfSupplyCode) {
+      try {
+        const gst = determineGstType(sellerGstin, placeOfSupplyCode);
+        resolvedGstType = gst.type;
+        resolvedSupplierState = { code: gst.supplierStateCode, name: gst.supplierStateName };
+        // Do not allow a manually declared tax type that conflicts with the
+        // GSTIN-derived determination.
+        const manual = String(body.taxType || body.gstType || "").trim();
+        if (manual) {
+          const normalized = manual.toLowerCase().replace(/[^a-z]/g, "");
+          const expected =
+            gst.tax === "CGST_SGST"
+              ? ["cgstsgst", "cgstutgst", "intrastate", "intra"]
+              : ["igst", "interstate"];
+          if (!expected.includes(normalized)) {
+            return res.status(400).json({
+              error: `Declared tax type "${manual}" conflicts with the GSTIN-derived ${gst.type} supply (${gst.tax}).`,
+            });
+          }
+        }
+        body.gstType = gst.type;
+        body.taxType = gst.type === "INTRA_STATE" ? "CGST_SGST" : "IGST";
+        body.supplierStateCode = gst.supplierStateCode;
+        body.supplierStateName = gst.supplierStateName;
+      } catch (err: any) {
+        return res.status(400).json({ error: err.message });
+      }
+    }
     const item = await Invoice.create({
       ...body,
       clientId,
@@ -3137,6 +3294,32 @@ async function autoCreateSalesInvoiceFromSO(
 
   const issueDate = db.todayDate();
   const debtor: any = so.customerId ? await Debtor.get(so.customerId).catch(() => null) : null;
+  const shipTo = debtor?.shippingAddresses?.[0] ?? {};
+  const invoiceSupplyState =
+    shipTo.state || so.state || debtor?.state || "";
+  const invoiceSupplyStateCode =
+    shipTo.stateCode || so.stateCode || debtor?.stateCode || stateCodeFromName(invoiceSupplyState);
+  const invoiceCompliance = await resolveInvoiceCompliance(
+    {
+      debtorId: so.customerId,
+      goodsSalesOrderId: so.id,
+      buyerGstin: so.billGstin ?? debtor?.gstin ?? null,
+      buyerState: debtor?.state ?? debtor?.billingAddresses?.[0]?.state ?? null,
+      buyerStateCode: debtor?.stateCode ?? debtor?.billingAddresses?.[0]?.stateCode ?? null,
+      consigneeState: invoiceSupplyState,
+      consigneeStateCode: invoiceSupplyStateCode,
+      placeOfSupply: invoiceSupplyState,
+      lines,
+      freight,
+    },
+    clientId,
+  );
+  if (invoiceCompliance.report.errors.length) {
+    console.warn(
+      `  ⚠ Auto-create invoice blocked for SO ${so.soNumber}: ${invoiceCompliance.report.errors.join(" ")}`,
+    );
+    return null;
+  }
 
   // Credit-limit gate (same rule as POST /invoices).
   const limit = Number(debtor?.creditLimit);
@@ -3175,9 +3358,12 @@ async function autoCreateSalesInvoiceFromSO(
     consigneeGstin: so.shipGstin ?? null,
     buyerGstin: so.billGstin ?? debtor?.gstin ?? null,
     buyerPan: so.billPan ?? debtor?.panCardNo ?? null,
-    buyerState: debtor?.state ?? null,
-    buyerStateCode: debtor?.stateCode ?? null,
-    placeOfSupply: debtor?.state ?? null,
+    buyerState: invoiceCompliance.invoice.buyerState,
+    buyerStateCode: invoiceCompliance.invoice.buyerStateCode,
+    consigneeState: invoiceCompliance.invoice.consigneeState,
+    consigneeStateCode: invoiceCompliance.invoice.consigneeStateCode,
+    sellerGstin: invoiceCompliance.invoice.sellerGstin,
+    placeOfSupply: invoiceCompliance.invoice.placeOfSupply,
     paymentTerms: so.paymentTerms ?? null,
     paymentTermsType: so.paymentTermsType ?? null,
     goodsSalesOrderId: so.id,
@@ -3410,6 +3596,24 @@ router.post("/invoices/:id/issue", authMiddleware, async (req, res) => {
     }
     const updated = await Invoice.transitionDraft(current, "approved", req.user!);
     if (!updated) return res.status(409).json({ error: "Draft has changed. Refresh before issuing it." });
+    const compliance = await resolveInvoiceCompliance(current, current.clientId);
+    if (compliance.report.errors.length) {
+      return res.status(400).json({
+        error: "Invoice compliance check failed",
+        details: compliance.report.errors,
+      });
+    }
+    const updated = await Invoice.update(current.id, {
+      ...compliance.invoice,
+      lines: current.lines,
+      freight: current.freight,
+      status: "approved",
+    });
+    trackAction(req, "invoice.issued", current.id, {
+      entityType: "invoice",
+      entityRef: current.invoiceNumber,
+      status: "approved",
+    });
     // Fire-and-forget domain event (log-only, deduped).
     void writeEvent({
       clientId: (current as any).clientId,
@@ -3418,7 +3622,7 @@ router.post("/invoices/:id/issue", authMiddleware, async (req, res) => {
       docId: current.id,
       docNumber: current.invoiceNumber ?? null,
       actorId: req.user!.userId,
-      payload: { amount: Number((current as any).grandTotal ?? current.amount) || 0 },
+      payload: { amount: Number((updated as any)?.grandTotal ?? current.amount) || 0 },
     }).catch(() => {});
     timelineStatus(req, { clientId: (current as any).clientId, docType: "sales_invoice", docId: current.id, docNumber: current.invoiceNumber },
       "draft", "approved", `Finance issued ${current.invoiceNumber} straight to the funding queue — no checker approval`);
@@ -5175,6 +5379,7 @@ router.get("/proformas/:id/pdf", authMiddleware, async (req, res) => {
         state_code: seller.stateCode || null,
       };
       const invLike = {
+        docTitle: "PROFORMA INVOICE",
         invoiceNumber:
           (pf as any).proformaNumber ?? (pf as any).proforma_number ?? (pf as any).poNumber ?? "—",
         issueDate:
@@ -5221,7 +5426,6 @@ router.get("/proformas/:id/pdf", authMiddleware, async (req, res) => {
         qrImage: null,
         ewb: null,
       });
-      data.docTitle = "PROFORMA INVOICE";
       const pdf = await buildInvoiceTallyPdf(data);
       void logoImage;
       const filename = `Proforma_${String(data.number).replace(/[^A-Za-z0-9_-]/g, "_")}.pdf`;
@@ -7749,7 +7953,10 @@ async function resolveTallySellerParts(clientId: string, printFullAccount = fals
   // profile) wins everywhere; the invoice template is the fallback. Name and
   // email keep the template-first print-branding override. Nothing is
   // defaulted here — blanks render blank on the PDF.
-  const rawName = t.companyName || company.name || "";
+  const rawName =
+    t.companyName ||
+    (company.name && company.name !== company.contact ? company.name : "") ||
+    "";
   const seller = {
     name: rawName === "Our Company" ? "" : rawName,
     address: company.address || t.companyAddress || "",
@@ -7783,6 +7990,120 @@ async function resolveTallySellerParts(clientId: string, printFullAccount = fals
   // Default to the Adventra logo shipped in <repo-root>/img/logo.png.
   if (!logoImage) logoImage = loadRootLogo();
   return { seller, bank, bankRaw: t.bankDetails || null, declarationRaw: t.declaration || null, logoImage };
+}
+
+function invoiceStateName(name: unknown, code: unknown): string {
+  const rawName = String(name ?? "").trim();
+  const rawCode = String(code ?? "").trim();
+  if (/^\d{2}$/.test(rawName)) return STATE_CODES[rawName] || rawName;
+  return rawName || STATE_CODES[rawCode] || "";
+}
+
+function invoiceStateCode(name: unknown, code: unknown): string {
+  const rawCode = String(code ?? "").trim();
+  if (/^\d{2}$/.test(rawCode)) return rawCode;
+  const rawName = String(name ?? "").trim();
+  return /^\d{2}$/.test(rawName) ? rawName : stateCodeFromName(rawName);
+}
+
+async function resolveInvoiceCompliance(inv: any, clientId: string) {
+  const [sellerParts, tallyConfig, debtor, so] = await Promise.all([
+    resolveTallySellerParts(clientId),
+    (async () => (await Tally.getConfig("shared")) || (await Tally.getConfig(clientId)))(),
+    inv.debtorId ? Debtor.get(inv.debtorId).catch(() => null) : Promise.resolve(null),
+    inv.goodsSalesOrderId ? GoodsSO.get(inv.goodsSalesOrderId).catch(() => null) : Promise.resolve(null),
+  ]);
+  const templateSeller = sellerParts.seller;
+  const sellerGstin = String(
+    inv.sellerGstin || templateSeller.gstin || tallyConfig?.gstin || "",
+  ).trim().toUpperCase();
+  const supplierStateName =
+    templateSeller.stateName || tallyConfig?.homeState || stateNameFromGstin(sellerGstin) || "";
+  const supplierStateCode =
+    templateSeller.stateCode || stateCodeFromName(supplierStateName) || "";
+
+  const billingAddress: any = debtor?.billingAddresses?.[0] ?? {};
+  const shippingAddress: any = debtor?.shippingAddresses?.[0] ?? {};
+  const buyerGstin = String(inv.buyerGstin || debtor?.gstin || "").trim();
+  const buyerAddressStateName = invoiceStateName(
+    inv.buyerState || debtor?.state || billingAddress.state,
+    inv.buyerStateCode || debtor?.stateCode || billingAddress.stateCode,
+  );
+  const buyerAddressStateCode = invoiceStateCode(
+    inv.buyerState || debtor?.state || billingAddress.state,
+    inv.buyerStateCode || debtor?.stateCode || billingAddress.stateCode,
+  );
+  const buyerStateName =
+    buyerAddressStateName || stateNameFromGstin(buyerGstin) || "";
+  const buyerStateCode =
+    buyerAddressStateCode ||
+    stateCodeFromName(stateNameFromGstin(buyerGstin) || "");
+  const placeNameCandidate =
+    inv.consigneeState ||
+    invoiceStateName(null, inv.consigneeStateCode) ||
+    inv.deliveryState ||
+    shippingAddress.state ||
+    inv.placeOfSupply ||
+    so?.state ||
+    buyerAddressStateName;
+  const placeCodeCandidate =
+    inv.consigneeStateCode ||
+    invoiceStateCode(inv.consigneeState, inv.consigneeStateCode) ||
+    inv.deliveryStateCode ||
+    shippingAddress.stateCode ||
+    invoiceStateCode(inv.placeOfSupply, inv.placeOfSupplyCode) ||
+    (so as any)?.stateCode ||
+    buyerAddressStateCode;
+  const placeOfSupplyName = invoiceStateName(placeNameCandidate, placeCodeCandidate);
+  const placeOfSupplyCode = invoiceStateCode(placeNameCandidate, placeCodeCandidate);
+
+  const report = validateInvoiceCompliance({
+    supplier: {
+      name: templateSeller.name || tallyConfig?.companyName,
+      address: templateSeller.address,
+      gstin: sellerGstin,
+      stateName: supplierStateName,
+      stateCode: supplierStateCode,
+    },
+    buyer: {
+      name: buyerStateName,
+      code: buyerStateCode,
+      gstin: buyerGstin,
+    },
+    placeOfSupply: { name: placeOfSupplyName, code: placeOfSupplyCode },
+    lines: inv.lines ?? inv.lineItems ?? [],
+    freight: inv.freight,
+    taxType: inv.taxType ?? inv.gstType,
+    bank: sellerParts.bank,
+  });
+  const normalizedInvoice = {
+    ...inv,
+    sellerGstin,
+    buyerState: report.buyerStateName,
+    buyerStateCode: report.buyerStateCode,
+    consigneeState: report.placeOfSupplyName,
+    consigneeStateCode: report.placeOfSupplyCode,
+    placeOfSupply: report.placeOfSupplyName,
+  };
+  const seller = {
+    ...templateSeller,
+    name: templateSeller.name || tallyConfig?.companyName || "",
+    gstin: sellerGstin,
+    stateName: report.supplierStateName,
+    stateCode: report.supplierStateCode,
+  };
+  return {
+    report,
+    invoice: normalizedInvoice,
+    seller,
+    bank: sellerParts.bank,
+    bankRaw: sellerParts.bankRaw,
+    declarationRaw: sellerParts.declarationRaw,
+    logoImage: sellerParts.logoImage,
+    debtor,
+    so,
+    tallyConfig,
+  };
 }
 
 /** Build the Tally-style sales-order PDF for a SO record. Shared by download + email. */
@@ -7874,7 +8195,7 @@ async function buildGoodsPOTallyBuffer(
  * Follows Tally's standard ENVELOPE → BODY → IMPORTDATA → REQUESTDATA →
  * TALLYMESSAGE → VOUCHER schema so the file can be imported into Tally.
  */
-async function buildTallyXml(inv: any): Promise<{ xml: string; number: string }> {
+async function buildTallyXml(inv: any): Promise<{ xml: string; number: string; calc: any }> {
   const esc = (s: any) => {
     if (s === null || s === undefined) return "";
     return String(s)
@@ -7889,8 +8210,62 @@ async function buildTallyXml(inv: any): Promise<{ xml: string; number: string }>
   const ref = esc(inv.goodsSalesOrderNumber || inv.soNumber || inv.poNumber || "");
   const placeOfSupply = esc(inv.placeOfSupply || inv.buyerState || "");
 
+  const lines: any[] = Array.isArray(inv.lines) ? inv.lines : [];
+  const tallyConfig = inv.clientId
+    ? (await Tally.getConfig("shared")) || (await Tally.getConfig(inv.clientId))
+    : null;
+
+  // Supplier GSTIN: one confirmed GSTIN used everywhere (PDF, XML, calculation).
+  const sellerGstin = String(
+    inv.sellerGstin || tallyConfig?.gstin || "",
+  ).trim().toUpperCase();
+
+  // Place of supply: 2-digit state code.
+  const asStateCode = (value: unknown): string => {
+    const text = String(value ?? "").trim();
+    return /^\d{2}$/.test(text) ? text : stateCodeFromName(text);
+  };
   const debtor = inv.debtorId ? await Debtor.get(inv.debtorId).catch(() => null) : null;
   const debtorShippingAddress = debtor?.shippingAddresses?.[0];
+  const placeOfSupplyCode = asStateCode(
+    inv.consigneeStateCode ||
+    inv.placeOfSupplyCode ||
+    inv.buyerStateCode ||
+    inv.consigneeState ||
+    inv.placeOfSupply ||
+    inv.deliveryState ||
+    debtorShippingAddress?.state ||
+    inv.buyerState ||
+    debtor?.billingAddresses?.[0]?.state ||
+    "",
+  );
+  const placeOfSupplyName =
+    inv.consigneeState ||
+    inv.placeOfSupply ||
+    inv.deliveryState ||
+    debtorShippingAddress?.state ||
+    STATE_CODES[placeOfSupplyCode] ||
+    inv.buyerState ||
+    "";
+
+  const sellerAddress = String(tallyConfig?.dispatchFromAddress || "").trim();
+  const sellerPincode = String(tallyConfig?.dispatchFromPincode || "").trim() || null;
+  const sellerCity = String(tallyConfig?.dispatchFromPlace || "").trim() || null;
+
+  const calcContext: InvoiceCalcContext = {
+    supplierGstin: sellerGstin,
+    placeOfSupplyCode,
+    placeOfSupplyName,
+    sellerStateName: STATE_CODES[placeOfSupplyCode] || "",
+    sellerStateCode: placeOfSupplyCode,
+    sellerAddress,
+    sellerPincode,
+    sellerCity,
+    freight: Number(inv.freight ?? 0),
+  };
+
+  // Single source of truth for all invoice GST calculations.
+  const calc = computeInvoiceCalculation(inv, calcContext);
 
   const buyerGstin = String(inv.buyerGstin || debtor?.gstin || "").trim().toUpperCase();
   const buyerState = inv.buyerState || debtor?.state || debtor?.billingAddresses?.[0]?.state || "";
@@ -7904,7 +8279,7 @@ async function buildTallyXml(inv: any): Promise<{ xml: string; number: string }>
   const country = debtor?.country || "India";
 
   const consigneeGstin = String(inv.consigneeGstin || buyerGstin).trim().toUpperCase();
-  const consigneeState = inv.consigneeState || debtorShippingAddress?.state || buyerState || "";
+  const consigneeState = inv.consigneeState || debtorShippingAddress?.state || calc.placeOfSupplyName || "";
   const consigneePlace = inv.consigneePlace || inv.consigneeCity || debtorShippingAddress?.city || inv.deliveryCity || debtor?.city || "";
   const consigneeAddress = inv.consigneeAddress || inv.deliveryAddress || debtorShippingAddress?.address || debtor?.shippingAddress || buyerAddress;
   const consigneePostalCode =
@@ -7913,38 +8288,83 @@ async function buildTallyXml(inv: any): Promise<{ xml: string; number: string }>
     extractPincode(consigneeAddress) ||
     buyerPostalCode;
 
-  const lines: any[] = Array.isArray(inv.lines) ? inv.lines : [];
+  const intraState = calc.tax === "CGST_SGST";
+  const ut = Tally.isUnionTerritory(calc.supplierStateCode && STATE_CODES[calc.supplierStateCode] || "");
   let inventoryEntries = "";
-  let taxableTotal = 0;
-  let gstTotal = 0;
 
-  for (const l of lines) {
-    const qty = Number(l.quantity || 0);
-    const rate = Number((l.rateInclTax ?? l.unitPrice) || 0);
-    const amount = Number((l.lineTotal ?? qty * rate) || 0);
-    taxableTotal += amount;
-    const gstRate = Number(l.gstRate || 0);
-    const gstAmt = Math.round(amount * gstRate / 100 * 100) / 100;
-    gstTotal += gstAmt;
+  for (const l of calc.lines) {
+    const qty = l.quantity;
+    const gstRate = l.gstRate;
+    const exRate = l.quantity ? round2(l.taxableValue / l.quantity) : round2(l.unitPrice);
+    const inclusiveRate = l.rateInclTax;
 
-    const itemName = esc(l.name || "Item");
-    const hsn = esc(l.hsnCode || l.hsn_code || "");
-    const unit = esc(l.unit || "unit");
+    const itemName = esc(l.description);
+    const hsn = esc(l.hsnCode);
+    const unit = esc(l.unit);
 
     inventoryEntries += `
             <ALLINVENTORYENTRIES.LIST>
               <STOCKITEMNAME>${itemName}</STOCKITEMNAME>
-              <RATE>${rate.toFixed(2)}</RATE>
-              <AMOUNT>${amount.toFixed(2)}</AMOUNT>
+              <RATE>${exRate.toFixed(2)}</RATE>
+              <INCLVATRATE>${inclusiveRate.toFixed(2)}/${unit}</INCLVATRATE>
+              <AMOUNT>${l.taxableValue.toFixed(2)}</AMOUNT>
               <ACTUALQTY>${qty}</ACTUALQTY>
               <BILLEDQTY>${qty}</BILLEDQTY>
               <HSNCODE>${hsn}</HSNCODE>
               <UNIT>${unit}</UNIT>
-              <GSTRATE>${gstRate}</GSTRATE>
+              <RATEDETAILS.LIST>
+                <GSTRATEDUTYHEAD>${intraState ? "CGST" : "IGST"}</GSTRATEDUTYHEAD>
+                <GSTRATE>${intraState ? gstRate / 2 : gstRate}</GSTRATE>
+              </RATEDETAILS.LIST>
+              ${intraState ? `
+              <RATEDETAILS.LIST>
+                <GSTRATEDUTYHEAD>${ut ? "SGST/UTGST" : "SGST/UTGST"}</GSTRATEDUTYHEAD>
+                <GSTRATE>${gstRate / 2}</GSTRATE>
+              </RATEDETAILS.LIST>` : ""}
             </ALLINVENTORYENTRIES.LIST>`;
   }
 
-  const grandTotal = Number(inv.grandTotal || inv.grand_total || taxableTotal + gstTotal || inv.amount || 0);
+  const freight = calc.totals.freight;
+  const grandTotal = calc.totals.grandTotal;
+  const taxHeads: Array<{ ledger: string; rate: number; amount: number }> = [];
+  // Use grouped per-rate tax rows (single source of truth shared with PDF).
+  // Tally recalculates GST as grouped_taxable × rate per rate group, so ledger
+  // amounts must match the grouped values exactly.
+  for (const row of calc.groupedTaxRows) {
+    if (calc.tax === "CGST_SGST") {
+      taxHeads.push({
+        ledger: tallyConfig?.mappings.cgstOutputLedger || `CGST @ ${row.cgstRate}%`,
+        rate: row.cgstRate,
+        amount: row.cgstAmount,
+      });
+      taxHeads.push({
+        ledger: (ut ? tallyConfig?.mappings.utgstOutputLedger : tallyConfig?.mappings.sgstOutputLedger) ||
+          `${ut ? "UTGST" : "SGST"} @ ${row.sgstRate}%`,
+        rate: row.sgstRate,
+        amount: row.sgstAmount,
+      });
+    } else {
+      taxHeads.push({
+        ledger: tallyConfig?.mappings.igstOutputLedger || `IGST @ ${row.igstRate}%`,
+        rate: row.igstRate,
+        amount: row.igstAmount,
+      });
+    }
+  }
+  const taxEntries: string[] = [];
+  for (const head of taxHeads) {
+    if (head.amount <= 0) continue;
+    const rateText = String(head.rate);
+    taxEntries.push(`
+            <ACCOUNTINGENTRIES.LIST>
+              <RATEOFINVOICETAX><RATEOFINVOICETAX>${rateText}</RATEOFINVOICETAX></RATEOFINVOICETAX>
+              <ROUNDTYPE>Normal Rounding</ROUNDTYPE>
+              <ROUNDLIMIT>1</ROUNDLIMIT>
+              <VATEXPAMOUNT>${head.amount.toFixed(2)}</VATEXPAMOUNT>
+              <LEDGERNAME>${esc(head.ledger)}</LEDGERNAME>
+              <AMOUNT>${head.amount.toFixed(2)}</AMOUNT>
+            </ACCOUNTINGENTRIES.LIST>`);
+  }
   const irn = esc(inv.irn || "");
   const ewbNo = esc(inv.ewbNumber || inv.ewb_number || "");
   const vehicle = esc(inv.vehicleNumber || inv.vehicle_number || "");
@@ -8003,16 +8423,18 @@ async function buildTallyXml(inv: any): Promise<{ xml: string; number: string }>
 ${inventoryEntries}
             <ACCOUNTINGENTRIES.LIST>
               <LEDGERNAME>Sales</LEDGERNAME>
-              <AMOUNT>${taxableTotal.toFixed(2)}</AMOUNT>
+              <AMOUNT>${calc.totals.taxableValue.toFixed(2)}</AMOUNT>
             </ACCOUNTINGENTRIES.LIST>
-${gstTotal > 0 ? `
+${taxEntries.join("")}
+${freight > 0 ? `
             <ACCOUNTINGENTRIES.LIST>
-              <LEDGERNAME>CGST @ 9%</LEDGERNAME>
-              <AMOUNT>${(gstTotal / 2).toFixed(2)}</AMOUNT>
-            </ACCOUNTINGENTRIES.LIST>
+              <LEDGERNAME>${esc(tallyConfig?.mappings.freightLedger || "Shipping Charges")}</LEDGERNAME>
+              <AMOUNT>${freight.toFixed(2)}</AMOUNT>
+            </ACCOUNTINGENTRIES.LIST>` : ""}
+${calc.totals.groupedRoundOffAdjustment !== 0 ? `
             <ACCOUNTINGENTRIES.LIST>
-              <LEDGERNAME>SGST @ 9%</LEDGERNAME>
-              <AMOUNT>${(gstTotal / 2).toFixed(2)}</AMOUNT>
+              <LEDGERNAME>Rounding Adjustment</LEDGERNAME>
+              <AMOUNT>${calc.totals.groupedRoundOffAdjustment.toFixed(2)}</AMOUNT>
             </ACCOUNTINGENTRIES.LIST>` : ""}
             <ACCOUNTINGENTRIES.LIST>
               <LEDGERNAME>${partyName}</LEDGERNAME>
@@ -8025,7 +8447,7 @@ ${gstTotal > 0 ? `
   </BODY>
 </ENVELOPE>`;
 
-  return { xml, number };
+  return { xml, number, calc };
 }
 
 /**
@@ -8039,38 +8461,56 @@ async function buildInvoiceTallyBuffer(
 ): Promise<{ pdf: Buffer; number: string; grandTotal: number }> {
   const approvedForPrint = ["issued", "approved", "paid", "partially_paid", "overdue", "funded", "settled"].includes(inv.status);
   const { seller, bank, bankRaw, declarationRaw } = await resolveTallySellerParts(clientId, approvedForPrint);
+): Promise<{ pdf: Buffer; number: string; grandTotal: number; calc: any; data: any }> {
+  const resolved = await resolveInvoiceCompliance(inv, clientId);
+  if (resolved.report.errors.length) {
+    throw Object.assign(
+      new Error(`Invoice compliance check failed: ${resolved.report.errors.join(" ")}`),
+      { status: 400, details: resolved.report.errors },
+    );
+  }
+  const { seller, bank, declarationRaw, invoice, debtor, so } = resolved;
   const {
     invoiceToTallyData,
     buildInvoiceTallyPdf,
     makeEinvoiceQrImage,
     makeDecodedEinvoiceQrPayload,
   } = await import("../lib/document-pdf.js");
-  const debtor = inv.debtorId ? await Debtor.get(inv.debtorId).catch(() => null) : null;
-  const so = inv.goodsSalesOrderId ? await GoodsSO.get(inv.goodsSalesOrderId).catch(() => null) : null;
   const qrPayload =
-    inv.signedQrPayload ||
-    inv.signedQr ||
+    invoice.signedQrPayload ||
+    invoice.signedQr ||
     null;
   const complianceInvoice = {
-    ...inv,
-    sellerGstin: inv.sellerGstin || seller.gstin || null,
+    ...invoice,
+    sellerGstin: invoice.sellerGstin || seller.gstin || null,
     buyerGstin: inv.buyerGstin || debtor?.gstin || null,
+    subtotalGoods: resolved.report.subtotal,
+    gstTotal: resolved.report.gstTotal,
+    grandTotal: resolved.report.grandTotal,
+    totalInvoiceValue: resolved.report.grandTotal,
   };
   const qrText = qrPayload ? String(qrPayload) : makeDecodedEinvoiceQrPayload(complianceInvoice);
   const qrImage = await makeEinvoiceQrImage(qrText).catch(() => null);
-  const ewb = await assembleInvoiceEwb(inv, debtor, seller).catch(() => null);
-  const data = invoiceToTallyData(inv, {
+  const ewb = await assembleInvoiceEwb(invoice, debtor, seller).catch(() => null);
+  const data = invoiceToTallyData(invoice, {
     debtor,
     so,
     seller,
+    sellerTaxState: resolved.report.supplierStateCode,
     bank,
-    bankRaw,
+    bankRaw: null,
     declarationRaw,
     qrImage,
     ewb,
   });
   const pdf = await buildInvoiceTallyPdf(data);
-  return { pdf, number: data.number, grandTotal: data.grandTotal };
+  return {
+    pdf,
+    number: data.number,
+    grandTotal: data.grandTotal,
+    calc: data.__calc || null,
+    data,
+  };
 }
 
 /**
@@ -11078,6 +11518,18 @@ router.put("/invoice-templates", authMiddleware, requireRole("client", "factor_a
     res.set("Cache-Control", "no-store").json(Combined.maskedTemplate(result));
   } catch {
     res.status(500).json({ error: "Could not save invoice template" });
+    const ifsc = String(req.body?.bankIfsc ?? req.body?.bank_ifsc ?? "").trim();
+    if (ifsc && !isValidIfsc(ifsc)) {
+      return res.status(400).json({ error: "Bank IFSC code is invalid" });
+    }
+    res.json(
+      await Combined.upsertTemplate({
+        ...req.body,
+        clientId: req.user!.userId,
+      }),
+    );
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
   }
 });
 

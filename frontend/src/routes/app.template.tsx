@@ -269,7 +269,7 @@ function TemplatePage() {
             <div className="grid gap-3">
               <div className="rounded-md border border-border/60 p-3">
                 <div className="mb-2 text-xs uppercase tracking-widest text-muted-foreground">
-                  Bank details — structured rows for the sales order PDF
+                  Bank details — separate validated fields for PDFs
                 </div>
                 <div className="grid gap-3 md:grid-cols-2">
                   <L label="A/c holder's name">
@@ -297,7 +297,10 @@ function TemplatePage() {
                     <input
                       className="inp"
                       value={form.bank_ifsc}
-                      onChange={(e) => setForm({ ...form, bank_ifsc: e.target.value })}
+                      onChange={(e) => setForm({ ...form, bank_ifsc: e.target.value.toUpperCase() })}
+                      maxLength={11}
+                      pattern="[A-Za-z]{4}0[A-Za-z0-9]{6}"
+                      title="Enter a valid 11-character IFSC code"
                       disabled={!canEdit}
                     />
                   </L>

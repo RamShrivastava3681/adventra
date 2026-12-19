@@ -16,6 +16,9 @@ const Product = await import("../../models/product.js");
 const Location = await import("../../models/stock-location.js");
 const Movement = await import("../../models/stock-movement.js");
 const { config } = await import("../../config.js");
+const Debtor = await import("../../models/debtor.js");
+const Combined = await import("../../models/models-combined.js");
+const Tally = await import("../../models/tally.js");
 const SO = await import("../marketplace-sales-orders.service.js");
 const Warehouse = await import("../marketplace-warehouse.service.js");
 const EasyShip = await import("../amazon-easy-ship.service.js");
@@ -111,11 +114,31 @@ async function pickedUp(orderId = "ORDER-1", items?: Item[]) {
 }
 
 const settings = { ...config.amazon };
-beforeEach(() => {
+beforeEach(async () => {
   fake.table.clear();
   stored.clear();
   Object.assign(config.amazon, { sharedClientId: CLIENT, marketplaceId: INDIA, easyShipSchedulingEnabled: false,
     returnSyncEnabled: false, settlementReadsEnabled: false });
+  await Debtor.create({
+    name: "Amazon India",
+    gstin: "27AAACW0000A1Z5",
+    state: "Maharashtra",
+    stateCode: "27",
+    billingAddress: "Amazon India, Maharashtra",
+  } as any);
+  await Combined.upsertTemplate({
+    clientId: CLIENT,
+    companyName: "WhizUnik Legal Name",
+    companyAddress: "12 Industrial Area, Maharashtra",
+    taxId: "27AAACW0000A1Z5",
+    companyState: "Maharashtra",
+    companyStateCode: "27",
+  });
+  await Tally.saveConfig(CLIENT, {
+    companyName: "WhizUnik Legal Name",
+    homeState: "Maharashtra",
+    gstin: "27AAACW0000A1Z5",
+  });
 });
 afterEach(() => { Object.assign(config.amazon, settings); vi.restoreAllMocks(); });
 
@@ -230,10 +253,12 @@ describe("§7 WhizUnik invoices (IN- series)", () => {
     expect(print).toMatchObject({ number: "IN-1", subtotal: 900, grandTotal: 1048, roundOff: 0 });
     // Net of the promotion: 2 x 504 including GST = 2 x 450 taxable.
     expect(print.lines).toMatchObject([{ hsn: "6403", quantity: 2, rateInclTax: 504, rate: 450, amount: 900 }]);
-    expect(print.taxRows.map((row) => [row.label, row.amount])).toEqual([["IGST OUTPUT TAX @12%", 108], ["Shipping Charges", 40]]);
+    expect(print.taxRows.map((row) => [row.label, row.amount])).toEqual([["IGST OUTPUT TAX @12%", 108]]);
+    expect(print.freight).toBe(40);
     // Delivered inside the seller's own state: CGST + SGST.
     const local = invoiceToTallyData(invoice, { debtor: all("Debtor")[0], seller: { ...seller, gstin: "27AAACW0000A1Z5", stateName: "Maharashtra", stateCode: "27" } });
-    expect(local.taxRows.map((row) => [row.label, row.amount])).toEqual([["CGST OUTPUT TAX @6%", 54], ["SGST OUTPUT TAX @6%", 54], ["Shipping Charges", 40]]);
+    expect(local.taxRows.map((row) => [row.label, row.amount])).toEqual([["CGST OUTPUT TAX @6%", 54], ["SGST OUTPUT TAX @6%", 54]]);
+    expect(local.freight).toBe(40);
     expect(panFromGstin("not-a-gstin")).toBe("");
   });
 

@@ -22,7 +22,10 @@ import * as CreditDebitNote from "../models/credit-debit-note.js";
 import { auditWrite } from "../models/audit-log.js";
 import * as CustomerCredit from "./customer-credit.service.js";
 import { round2, splitGstInclusive } from "../lib/gst.js";
-import { STATE_CODES, stateCodeFromName } from "./tally/states.js";
+import { validateInvoiceCompliance } from "../lib/invoice-compliance.js";
+import { STATE_CODES, stateCodeFromName, stateNameFromGstin } from "./tally/states.js";
+import * as Combined from "../models/models-combined.js";
+import * as Tally from "../models/tally.js";
 import { PACKED_WORKFLOW_STATES, type GoodsSalesOrder } from "../models/goods-sales-order.js";
 import {
   MarketplaceConflict, mutateOrder, nextTimestamp, orderTimeline, readAmazonOrder,
@@ -59,6 +62,50 @@ const creditGuardPk = (clientId: string) => `MARKETPLACE_CREDIT_NOTE#${clientId}
 const creditLedgerPk = (clientId: string) => `MARKETPLACE_INVOICE_CREDIT#${clientId}`;
 
 const readInvoice = (id: string) => db.getItem(`INVOICE#${id}`, undefined, true) as Promise<Invoice.Invoice | null>;
+
+async function validateMarketplaceInvoice(invoice: MarketplaceInvoice) {
+  const [template, tallyConfig, company] = await Promise.all([
+    Combined.getTemplate(invoice.clientId).catch(() => null),
+    (async () => (await Tally.getConfig("shared")) || (await Tally.getConfig(invoice.clientId)))(),
+    db.getItem(`USER#${invoice.clientId}`).catch(() => null),
+  ]);
+  const t = (template ?? {}) as any;
+  const profile = (company ?? {}) as any;
+  const gstin = String(t.taxId || invoice.sellerGstin || tallyConfig?.gstin || "").trim();
+  const stateFromGstin = stateNameFromGstin(gstin);
+  const report = validateInvoiceCompliance({
+    supplier: {
+      name: t.companyName || profile.companyName || tallyConfig?.companyName,
+      address: profile.address || t.companyAddress,
+      gstin,
+      stateName: t.companyState || tallyConfig?.homeState || stateFromGstin,
+      stateCode: t.companyStateCode || stateCodeFromName(tallyConfig?.homeState || ""),
+    },
+    buyer: {
+      name: invoice.buyerState || stateNameFromGstin(invoice.buyerGstin),
+      code: invoice.buyerStateCode || stateCodeFromName(stateNameFromGstin(invoice.buyerGstin) || ""),
+      gstin: invoice.buyerGstin,
+    },
+    placeOfSupply: {
+      name: invoice.placeOfSupply || invoice.consigneeState,
+      code: invoice.consigneeStateCode,
+    },
+    lines: invoice.lines ?? [],
+    freight: invoice.freight,
+    bank: {
+      ifsc: t.bankIfsc,
+    },
+  });
+  const storedTotalsErrors = [
+    ["taxable value", invoice.subtotalGoods, report.subtotal],
+    ["GST total", invoice.gstTotal, report.gstTotal],
+    ["grand total", invoice.grandTotal, report.grandTotal],
+  ]
+    .filter(([, stored, calculated]) => Math.abs(Number(stored ?? 0) - Number(calculated ?? 0)) > 0.01)
+    .map(([label]) => `Stored ${label} does not match the current product lines.`);
+  report.errors.push(...storedTotalsErrors);
+  return report;
+}
 
 function plusDays(date: string, days: number): string {
   return new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
@@ -357,6 +404,12 @@ export async function finalizeMarketplaceInvoice(invoiceId: string, actor: strin
   for (let attempt = 0; attempt < 4; attempt++) {
     const invoice = (await readInvoice(invoiceId)) as MarketplaceInvoice | null;
     if (!invoice?.marketplace) throw new MarketplaceConflict("This is not a marketplace invoice");
+    const compliance = await validateMarketplaceInvoice(invoice);
+    if (compliance.errors.length) {
+      throw new MarketplaceConflict(
+        `Invoice compliance check failed: ${compliance.errors.join(" ")}`,
+      );
+    }
     if (invoice.marketplace.verification === "finalized") return invoice;
     if (invoice.marketplace.verification !== "pending" || invoice.status === "cancelled") {
       throw new MarketplaceConflict("A cancelled invoice cannot be finalized");
