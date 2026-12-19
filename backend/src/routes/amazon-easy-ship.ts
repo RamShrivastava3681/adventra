@@ -43,7 +43,7 @@ function handle(work: (req: Request) => Promise<unknown>, status = 200) {
       res.status(status).json(await work(req));
     } catch (err: any) {
       const conflict = err instanceof MarketplaceConflict || err instanceof WarehouseConflict;
-      res.status(conflict ? 409 : 500).json({ error: err?.message ?? "Marketplace workflow error" });
+      res.status(conflict ? 409 : [400, 403, 409].includes(err.status) ? err.status : 500).json({ error: err?.message ?? "Marketplace workflow error" });
     }
   };
 }
@@ -112,8 +112,8 @@ export function createAmazonEasyShipRouter(routeDeps: EasyShipRouteDeps) {
   router.post("/marketplace-invoices/:id/finalize", authMiddleware, FINANCE,
     handle((req) => Invoices.finalizeMarketplaceInvoice(req.params.id, employee(req))));
   router.get("/marketplace-credit-notes", authMiddleware, handle((req) => Invoices.listMarketplaceCreditNotes(amazonClientId(req))));
-  router.post("/marketplace-credit-notes/:id/review", authMiddleware, FINANCE,
-    handle((req) => ReturnFlow.reviewCreditNote(req.params.id, employee(req))));
+  router.post("/marketplace-credit-notes/:id/review", authMiddleware, requireRole("checker", "factor_admin", "super_admin"),
+    handle((req) => ReturnFlow.reviewCreditNote(req.params.id, employee(req), req.user!)));
 
   // ── Flipkart label and Ready to Dispatch (change the order on Flipkart; FLIPKART_ENABLE_WRITES only) ──
   router.post("/goods-sales-orders/:id/flipkart/label", authMiddleware, WAREHOUSE, handle(async (req) => {

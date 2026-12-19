@@ -86,7 +86,7 @@ const PI_STATUSES = [
 const PI_STATUS_LABELS: Record<string, string> = {
   draft: "Draft",
   verified: "Verified",
-  approved_for_payment: "Approved for Payment",
+  approved_for_payment: "Ready for payment",
   partially_paid: "Partially Paid",
   paid: "Paid",
   cancelled: "Cancelled",
@@ -175,10 +175,10 @@ function PurchasesPageContent({
   openInvoice?: string;
   onOpenHandled?: () => void;
 }) {
-  const { user, isAdmin, isChecker, isClient, isTreasury, isOperations } = useAuth();
+  const { user, roles, isAdmin, isSuperAdmin, isChecker, isClient, isTreasury, isOperations } = useAuth();
   // Procurement (operations) records and owns supplier invoices; checker and
   // treasury keep read-only access. Embedded view-only tabs stay read-only.
-  const canCreate = !viewOnly && (isAdmin || isOperations || (isClient && !isChecker && !isTreasury));
+  const canCreate = !viewOnly && (isAdmin || isSuperAdmin || isOperations || roles.includes("procurement") || (isClient && !isChecker && !isTreasury));
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
@@ -303,10 +303,16 @@ function PurchasesPageContent({
 
   const setStatus = useMutation({
     mutationFn: async ({ id, status }: { id: string; status: string }) => {
-      await api.purchaseInvoices.update(id, { status });
+      if (status === "cancelled") {
+        const reason = window.prompt("Why are you cancelling this purchase invoice?")?.trim();
+        if (!reason) throw new Error("Cancellation reason required. No change made.");
+        return api.purchaseInvoices.update(id, { status, reason });
+      }
+      return api.purchaseInvoices.update(id, { status });
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["purchase_invoices"] });
+      qc.invalidateQueries({ queryKey: ["queue-purchases"] });
       toast.success("Updated");
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Failed"),
@@ -581,7 +587,7 @@ function PurchasesPageContent({
                                         Edit
                                       </button>
                                     )}
-                                    {canCreate && p.status === "draft" && (
+                                    {canCreate && ["draft", "verified", "pending"].includes(p.status) && (
                                       <button
                                         onClick={() =>
                                           setStatus.mutate({
@@ -591,7 +597,7 @@ function PurchasesPageContent({
                                         }
                                         disabled={setStatus.isPending}
                                         className="inline-flex items-center gap-1 rounded-md border border-primary/50 px-2 py-1 text-[10px] text-primary hover:bg-primary/10 disabled:opacity-60"
-                                        title="Approve the invoice for payment (no checker review)"
+                                        title="You can approve the invoice you recorded and send it directly to Treasury."
                                       >
                                         <CheckCircle2 className="h-3 w-3" /> Approve for payment
                                       </button>
@@ -1655,8 +1661,7 @@ function NewPurchaseModal({
               </div>
               {form.difference_notes.trim().length === 0 && (
                 <p className="mt-1 text-[10px] text-muted-foreground">
-                  Not required to save — but the checker will see these differences, so an
-                  explanation speeds up approval.
+                  Optional. Explain differences for the payment record and audit history.
                 </p>
               )}
             </div>

@@ -26,23 +26,36 @@ export interface StoredAuditLogEntry extends AuditLogEntry {
   createdAt: string;
 }
 
-/** Persist an audit event. Never throws — failures are logged and swallowed. */
+/** Use this write alongside a business change when the audit is mandatory. */
+export function auditWrite(
+  actor: WorkflowActor,
+  action: string,
+  target: string,
+  detail: Record<string, unknown>,
+  at = db.nowISO(),
+) {
+  const item = buildAuditItem({
+    actorId: actor.userId ?? null,
+    actorEmail: actor.email ?? null,
+    action, target, detail: { ...detail, actorRoles: actor.roles ?? [] },
+  }, at);
+  return { item, expected: null };
+}
+
+function buildAuditItem(entry: AuditLogEntry, now: string) {
+  const id = uuid();
+  return {
+    pk: `AUDIT#${id}`, sk: `AUDIT#${id}`,
+    gsi1pk: `AUDIT#${entry.action}`, gsi1sk: `Audit#${now}`,
+    gsi2pk: "AuditLog", gsi2sk: `Audit#${now}`,
+    entityType: "AuditLog", id, ...entry, createdAt: now,
+  };
+}
+
+/** Persist a best-effort event. Mandatory events use auditWrite instead. */
 export async function writeAuditLog(entry: AuditLogEntry): Promise<void> {
   try {
-    const id = uuid();
-    const now = db.nowISO();
-    await db.putItem({
-      pk: `AUDIT#${id}`,
-      sk: `AUDIT#${id}`,
-      gsi1pk: `AUDIT#${entry.action}`,
-      gsi1sk: `Audit#${now}`,
-      gsi2pk: "AuditLog",
-      gsi2sk: `Audit#${now}`,
-      entityType: "AuditLog",
-      id,
-      ...entry,
-      createdAt: now,
-    });
+    await db.putItem(buildAuditItem(entry, db.nowISO()));
   } catch (err) {
     console.error("[audit] Failed to persist audit log entry:", err);
   }

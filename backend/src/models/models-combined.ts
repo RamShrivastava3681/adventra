@@ -1,5 +1,7 @@
 import { v4 as uuid } from "uuid";
 import * as db from "../dynamodb.js";
+import { auditWrite, type WorkflowActor } from "./audit-log.js";
+import { isDemoMode } from "../lib/demo-context.js";
 
 // ==================== Manual Balance Entry ====================
 export interface ManualBalanceEntry {
@@ -69,39 +71,70 @@ export interface InvoiceTemplate {
   createdAt: string; updatedAt: string;
 }
 
-export async function getTemplate(clientId: string) {
-  const all = await db.scanByType("InvoiceTemplate");
-  return all.find((t: any) => t.clientId === clientId) as InvoiceTemplate | null;
+function templateId(clientId: string) {
+  return `${isDemoMode() ? "demo" : "company"}-${clientId}`;
 }
 
-export async function upsertTemplate(data: Partial<InvoiceTemplate> & { clientId: string }) {
+/** The original data is for server-side printing, not the settings response. */
+export async function getTemplate(clientId: string): Promise<InvoiceTemplate | null> {
+  const key = `INV_TEMPLATE#${templateId(clientId)}`;
+  const direct = await db.getItem(key, key, true);
+  if (direct) return direct as InvoiceTemplate;
+  // Older templates used a random key. Re-read consistently before editing.
+  const all = await db.scanByType("InvoiceTemplate");
+  const legacy = all.find((t) => t.clientId === clientId);
+  return legacy ? await db.getItem(legacy.pk, legacy.sk, true) as InvoiceTemplate | null : null;
+}
+
+export function maskedTemplate(template: InvoiceTemplate | null) {
+  if (!template) return null;
+  const digits = String(template.bankAcNo || "").replace(/\D/g, "");
+  return {
+    ...template,
+    bankAcNo: digits ? `******${digits.length > 4 ? digits.slice(-4) : ""}` : null,
+    // The legacy free-text field can contain the account number too.
+    bankDetails: template.bankDetails ? "[stored]" : null,
+  };
+}
+
+const bankFields = ["bankHolder", "bankName", "bankAcNo", "bankIfsc", "bankBranch", "bankDetails"] as const;
+
+export async function upsertTemplate(data: Partial<InvoiceTemplate> & { clientId: string }, actor: WorkflowActor) {
   const existing = await getTemplate(data.clientId);
   const now = db.nowISO();
+  let item: InvoiceTemplate;
   if (existing) {
     const patch: Record<string, any> = { updatedAt: now };
     const allowed = ["companyName","companyAddress","companyEmail","companyPhone","companyState","companyStateCode","taxId","logoUrl","bankHolder","bankName","bankAcNo","bankIfsc","bankBranch","declaration","primaryColor","accentColor","currency","currencySymbol","defaultTaxRate","bankDetails","terms","footerText","signatureLabel"];
     for (const k of allowed) { if ((data as any)[k] !== undefined) patch[k] = (data as any)[k]; }
-    return db.updateItem(existing.pk, existing.sk, patch);
+    item = { ...existing, ...patch };
+  } else {
+    const id = templateId(data.clientId);
+    item = {
+      pk: `INV_TEMPLATE#${id}`, sk: `INV_TEMPLATE#${id}`,
+      entityType: "InvoiceTemplate", id, clientId: data.clientId,
+      companyName: data.companyName || "", companyAddress: data.companyAddress || null,
+      companyEmail: data.companyEmail || null, companyPhone: data.companyPhone || null,
+      companyState: data.companyState || null, companyStateCode: data.companyStateCode || null,
+      taxId: data.taxId || null, logoUrl: data.logoUrl || null,
+      bankHolder: data.bankHolder || null, bankName: data.bankName || null,
+      bankAcNo: data.bankAcNo || null, bankIfsc: data.bankIfsc || null,
+      bankBranch: data.bankBranch || null, declaration: data.declaration || null,
+      primaryColor: data.primaryColor || "#0EA5E9", accentColor: data.accentColor || "#0F172A",
+      currency: data.currency || "INR", currencySymbol: data.currencySymbol || "₹",
+      defaultTaxRate: data.defaultTaxRate || 0,
+      bankDetails: data.bankDetails || null, terms: data.terms || null,
+      footerText: data.footerText || null, signatureLabel: data.signatureLabel || null,
+      createdAt: now, updatedAt: now,
+    };
   }
-  const id = uuid();
-  const item: InvoiceTemplate = {
-    pk: `INV_TEMPLATE#${id}`, sk: `INV_TEMPLATE#${id}`,
-    entityType: "InvoiceTemplate", id, clientId: data.clientId,
-    companyName: data.companyName || "", companyAddress: data.companyAddress || null,
-    companyEmail: data.companyEmail || null, companyPhone: data.companyPhone || null,
-    companyState: data.companyState || null, companyStateCode: data.companyStateCode || null,
-    taxId: data.taxId || null, logoUrl: data.logoUrl || null,
-    bankHolder: data.bankHolder || null, bankName: data.bankName || null,
-    bankAcNo: data.bankAcNo || null, bankIfsc: data.bankIfsc || null,
-    bankBranch: data.bankBranch || null, declaration: data.declaration || null,
-    primaryColor: data.primaryColor || "#0EA5E9", accentColor: data.accentColor || "#0F172A",
-    currency: data.currency || "INR", currencySymbol: data.currencySymbol || "₹",
-    defaultTaxRate: data.defaultTaxRate || 0,
-    bankDetails: data.bankDetails || null, terms: data.terms || null,
-    footerText: data.footerText || null, signatureLabel: data.signatureLabel || null,
-    createdAt: now, updatedAt: now,
-  };
-  await db.putItem(item);
+  const fields = bankFields.filter((key) => (existing?.[key] ?? null) !== item[key]);
+  const saved = await db.transactReplacements([
+    { item, expected: existing ? { updatedAt: existing.updatedAt } : null },
+    // Only field names, never old/new account data, even for an administrator.
+    auditWrite(actor, fields.length ? "settings.bank_changed" : "settings.template_updated", item.id, { fields }, now),
+  ]);
+  if (!saved) return null;
   return item;
 }
 

@@ -24,6 +24,7 @@ import { Router, Request, Response } from "express";
 import crypto from "node:crypto";
 import PDFDocument from "pdfkit";
 import { authMiddleware } from "../middleware/auth.js";
+import { requireChannelSync } from "../middleware/roles.js";
 import { config } from "../config.js";
 import * as MyntraModel from "../models/marketplace-myntra.js";
 import * as Api from "../services/myntra-api.service.js";
@@ -414,7 +415,7 @@ const callOut = (r: Api.MyntraCallResult) => ({
   responseText: r.text.slice(0, 20000),
 });
 
-router.post("/myntra/inventory/push", authMiddleware, async (req: Request, res: Response) => {
+router.post("/myntra/inventory/push", authMiddleware, requireChannelSync, async (req: Request, res: Response) => {
   try {
     const entries: Api.InventoryEntry[] = (Array.isArray(req.body?.entries) ? req.body.entries : [])
       .map((e: any) => ({
@@ -449,7 +450,7 @@ router.post("/myntra/inventory/push", authMiddleware, async (req: Request, res: 
   }
 });
 
-router.post("/myntra/inventory/search", authMiddleware, async (req: Request, res: Response) => {
+router.post("/myntra/inventory/search", authMiddleware, requireChannelSync, async (req: Request, res: Response) => {
   try {
     const skus: string[] = (Array.isArray(req.body?.skus) ? req.body.skus : []).map(String).filter(Boolean);
     if (!skus.length) return res.status(400).json({ success: false, error: "Enter at least one SKU" });
@@ -484,7 +485,7 @@ async function orderOr404(req: Request, res: Response) {
 const activeLineIds = (o: MyntraModel.MyntraOrder) =>
   o.orderLines.filter((l) => l.status !== "CANCELLED").map((l) => l.orderLineId);
 
-router.post("/myntra/orders/:id/accept", authMiddleware, async (req: Request, res: Response) => {
+router.post("/myntra/orders/:id/accept", authMiddleware, requireChannelSync, async (req: Request, res: Response) => {
   try {
     const order = await orderOr404(req, res);
     if (!order) return;
@@ -497,7 +498,7 @@ router.post("/myntra/orders/:id/accept", authMiddleware, async (req: Request, re
   }
 });
 
-router.post("/myntra/orders/:id/reject", authMiddleware, async (req: Request, res: Response) => {
+router.post("/myntra/orders/:id/reject", authMiddleware, requireChannelSync, async (req: Request, res: Response) => {
   try {
     const order = await orderOr404(req, res);
     if (!order) return;
@@ -513,7 +514,7 @@ router.post("/myntra/orders/:id/reject", authMiddleware, async (req: Request, re
   }
 });
 
-router.post("/myntra/orders/:id/ready-to-dispatch", authMiddleware, async (req: Request, res: Response) => {
+router.post("/myntra/orders/:id/ready-to-dispatch", authMiddleware, requireChannelSync, async (req: Request, res: Response) => {
   try {
     const order = await orderOr404(req, res);
     if (!order) return;
@@ -530,7 +531,7 @@ router.post("/myntra/orders/:id/ready-to-dispatch", authMiddleware, async (req: 
 });
 
 /** Pull the order from Myntra and store packet / tracking / line details. */
-router.post("/myntra/orders/:id/refresh", authMiddleware, async (req: Request, res: Response) => {
+router.post("/myntra/orders/:id/refresh", authMiddleware, requireChannelSync, async (req: Request, res: Response) => {
   try {
     const order = await orderOr404(req, res);
     if (!order) return;

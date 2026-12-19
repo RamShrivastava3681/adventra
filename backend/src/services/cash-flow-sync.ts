@@ -17,11 +17,11 @@ export async function syncInvoiceToInflow(invoice: any): Promise<void> {
   const clientId = invoice.clientId;
   const invoiceId = invoice.id;
 
-  // Compute outstanding amount: grandTotal − advanceDeducted − amountReceived
+  // Cash outstanding is net of advances and identified credit allocations.
   const grandTotal = Number(invoice.grandTotal) || Number(invoice.amount) || 0;
   const advanceDeducted = Number(invoice.advanceDeducted) || 0;
   const amountReceived = Number(invoice.amountReceived) || 0;
-  const outstanding = Math.max(0, grandTotal - advanceDeducted - amountReceived);
+  const outstanding = Math.max(0, grandTotal - advanceDeducted - amountReceived - Number(invoice.creditApplied ?? 0));
 
   if (outstanding <= 0) return; // Fully paid or zero-value invoice
 
@@ -119,7 +119,7 @@ export async function syncInvoicePaymentToInflow(
   const advanceDeducted = Number(invoice.advanceDeducted) || 0;
   // After the payment was recorded, amountReceived on the invoice is already updated
   const totalReceived = Number(invoice.amountReceived) || 0;
-  const outstanding = Math.max(0, grandTotal - advanceDeducted - totalReceived);
+  const outstanding = Math.max(0, grandTotal - advanceDeducted - totalReceived - Number(invoice.creditApplied ?? 0));
 
   if (outstanding <= 0.01) {
     // Fully paid → mark inflow as received, remove from forecast
@@ -130,6 +130,16 @@ export async function syncInvoicePaymentToInflow(
       amount: outstanding,
       status: "PARTIALLY_RECEIVED",
     });
+  }
+}
+
+/**
+ * When a sales invoice is cancelled, its expected inflow must leave the forecast.
+ */
+export async function cancelInvoiceInflow(invoice: any): Promise<void> {
+  const existing = await ExpectedInflow.findBySource(invoice.clientId, "invoice", invoice.id);
+  if (existing && existing.status !== "CANCELLED") {
+    await ExpectedInflow.update(existing.id, { status: "CANCELLED" });
   }
 }
 

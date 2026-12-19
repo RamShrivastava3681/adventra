@@ -756,6 +756,7 @@ function POModal({
   onSaved: () => void;
 }) {
   const qc = useQueryClient();
+  const { canEditProducts } = useAuth();
   const isEdit = !!po;
   const status = po?.status ?? "draft";
   // Lines can only be edited while the PO is still a draft or approved (before
@@ -1834,7 +1835,7 @@ function POModal({
               <div className="rounded-md border border-sem-attention/40 bg-sem-attention/10 p-3 text-xs text-sem-attention">
                 No active products in the catalogue yet — add products in the Product catalogue tab
                 first.
-                {editable && (
+                {editable && canEditProducts && (
                   <button
                     type="button"
                     onClick={addLineWithNewItem}
@@ -2430,7 +2431,7 @@ function POModal({
 
         {/* Inline catalogue-item creation — "or create one here" on an empty
             catalogue snapshot; fills the new line once created. */}
-        {quickCreateIdx !== null && (
+        {canEditProducts && quickCreateIdx !== null && (
           <div onClick={(e) => e.stopPropagation()}>
             <QuickCreateProductModal
               userId={userId}

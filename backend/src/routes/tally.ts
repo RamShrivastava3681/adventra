@@ -1,6 +1,6 @@
 import { Router, Request, Response } from "express";
 import { authMiddleware } from "../middleware/auth.js";
-import { requireRole } from "../middleware/roles.js";
+import { requireProductEditor, requireRole } from "../middleware/roles.js";
 import * as Tally from "../models/tally.js";
 import * as engine from "../services/tally/engine.js";
 import { generateValidationErrorReportCsv } from "../services/tally/manifestService.js";
@@ -589,13 +589,18 @@ router.post("/tally/reverse-import/parse", authMiddleware, async (req, res) => {
   }
 });
 
-router.post("/tally/reverse-import/commit", authMiddleware, CAN_EXPORT, async (req, res) => {
+router.post("/tally/reverse-import/commit", authMiddleware, CAN_EXPORT, (req, res, next) => {
+  // Importing masters or auto-creating missing stock items writes the catalogue.
+  if (req.body?.importType === "transactions" && req.body?.createMissingMasters === false) return next();
+  return requireProductEditor(req, res, next);
+}, async (req, res) => {
   try {
     const { xml, createMissingMasters, importType } = req.body ?? {};
     if (!xml || typeof xml !== "string") {
       return res.status(400).json({ error: "XML content string is required" });
     }
     const report = await importTallyXml(xml, {
+      actor: req.user,
       clientId: clientId(req),
       createMissingMasters: createMissingMasters !== false,
       updatedBy: req.user?.email ?? req.user?.userId ?? null,

@@ -205,9 +205,10 @@ function buildFilterNotes(
 
 function BalanceSheetReport({ def }: { def: ReportDef }) {
   const [busy, setBusy] = useState<"excel" | "pdf" | null>(null);
+  const [asOf, setAsOf] = useState("");
   const q = useQuery({
-    queryKey: ["report", "balance-sheet"],
-    queryFn: () => api.reports.balanceSheet(),
+    queryKey: ["report", "balance-sheet", asOf],
+    queryFn: () => api.reports.balanceSheet(asOf || undefined),
   });
   const data = q.data;
   const heading = useExportHeading(def.title, `As of ${data ? fmtDate(data.as_of) : ""}`);
@@ -233,6 +234,18 @@ function BalanceSheetReport({ def }: { def: ReportDef }) {
       <ReportHeader def={def} onExcel={() => run("excel")} onPdf={() => run("pdf")} busy={busy} />
       <QuickTabs activeId={def.id} />
       <div className="px-6 py-5 md:px-10">
+        <div className="mb-4 flex items-center gap-3">
+          <label className="flex items-center gap-2 text-sm font-medium">
+            As of
+            <input
+              type="date"
+              value={asOf || data?.as_of || ""}
+              onChange={(e) => setAsOf(e.target.value)}
+              className="rounded-md border border-border bg-card px-3 py-2 text-sm"
+            />
+          </label>
+          {asOf && <button className="text-sm text-primary hover:underline" onClick={() => setAsOf("")}>Today</button>}
+        </div>
         {q.isLoading ? (
           <div className="rounded-xl border border-border bg-card p-12 text-center text-sm text-muted-foreground">
             Loading statement…

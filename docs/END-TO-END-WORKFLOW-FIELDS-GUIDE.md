@@ -23,7 +23,7 @@
 | 2 | Master | **Supplier** | — (needs Product for link) | `/app/suppliers` | companyName | Active supplier → usable in PO | None | `prospect / active / suspended / offboarded` |
 | 3 | Purchase | **Purchase Order (Goods PO)** | Supplier + Product | `/app/purchase-orders` | Supplier + ≥1 product line | `sent` → Proforma + Invoice + GRN | None | `draft → pending_review → approved → sent → partially/fully_received / cancelled` |
 | 4 | Purchase | **Purchase Proforma (advance claim)** | **AFTER PO** (`linkedGoodsPoId`) | `/app/proformas` → Purchase | Sent PO | `approved → funded` → advance deducted in PI | None | doc `received → reviewed → converted / expired / cancelled` + funding `pending_review → approved → funded / rejected` |
-| 5 | Purchase | **Purchase Invoice (payable)** | **AFTER PO** (`goodsPurchaseOrderId*`) + optional Proforma | `/app/purchases` | Approved + sent PO | `approved_for_payment → paid` → GRN links back | None | `draft → verified → approved_for_payment → partially_paid → paid / cancelled` |
+| 5 | Purchase | **Purchase Invoice (payable)** | **AFTER PO** (`goodsPurchaseOrderId*`) + optional Proforma | `/app/purchases` | Approved + sent PO | `approved_for_payment → paid` → GRN links back | None | `draft → approved_for_payment → partially_paid → paid`, or cancel a draft |
 | 6 | Purchase | **GRN** | **AFTER PO** (`goodsPurchaseOrderId*`) + optional PI | `/app/grn` | Sent / partially_received PO | `confirmed` → Stock IN, PO received%, PI grnReceivedQty | **Stock IN** (acceptedQty) on Confirm | `draft → confirmed → cancelled` |
 | 7 | Master | **Customer (Debtor)** | — (parallel to purchase) | `/app/debtors` | name | Customer → usable in SO | None | no status; `creditLimit + enforce` |
 | 8 | Sales | **Sales Order (Goods SO)** | Customer + Product (+ optional Quotation) | `/app/sales-orders` | Customer + ≥1 product line | `confirmed` (+ warehouse + debtor approved) → Proforma + Invoice + Dispatch | None | `draft → warehouse_pending → warehouse_approved → checker_pending → confirmed → partially/fully_dispatched / cancelled` |
@@ -72,10 +72,10 @@ PRODUCT ─┬─► SUPPLIER ─► PURCHASE ORDER (sent) ─┬─► PURCHASE
 ---
 ## 1. PRODUCT (Catalogue) — `/app/products`
 
-**Purpose:** Master data every later document snapshots (SKU/name/unit/price). Deleting a product deletes its movements + forecasts; old documents keep snapshots.
+**Purpose:** Master data every later document snapshots (SKU/name/unit/price). Admin, Procurement and Warehouse manage products. Operations alone cannot create or edit; assign the appropriate named role to staff who manage products. Only admins may archive products; stock movements, forecasts and old document snapshots remain intact.
 
 **Page structure:** No tabs. `CatalogueToolbar` filters + `ProductsTable` (Master SKU → Colour → Sellable rows, stock badge green/amber/red vs reorderLevel) + `ProductDetailDrawer`.
-**Buttons:** View Forecasting, Export, Create Master SKU, View, Add colour/size, Edit prices, Delete/Copy SKU.
+**Buttons:** View Forecasting, Export, Create Master SKU, View, Add colour/size, Edit prices, Archive (admin) / Copy SKU. Each write records the actor, time, SKU and changed fields.
 
 ### 1.1 Tabs / sections in UI
 1. Filters toolbar — `Search (q), Category, Gender, Colour, Size, Status (active/inactive), Sort, Default margin% editor`
@@ -218,7 +218,7 @@ PRODUCT ─┬─► SUPPLIER ─► PURCHASE ORDER (sent) ─┬─► PURCHASE
 **Purpose:** What you owe supplier. **Never touches stock.** MUST link a PO (no PO = no invoice). Billed qty/price editable vs PO snapshot; GRN qty back-filled later; warn-only differences; advance deducted server-side.
 
 **Page structure:** No tabs. KPIs (Total / Open payables / Suppliers used) + table (Invoice / Supplier / PO / GRN / Grand total / Due / Status / Linked sales) + `NewPurchaseModal` + `PurchaseDetailModal`.
-**Buttons:** Record purchase invoice, View, Edit (draft/verified only), Push to checker (draft→verified), Approve for payment (checker), Record payment (treasury), Cancel.
+**Buttons:** Record purchase invoice, View, Edit (draft or legacy verified), Approve for payment (the recorder can approve), Record payment (treasury), Cancel.
 
 ### 5.1 Header fields
 | Section | Field | Required | Notes |
@@ -243,7 +243,7 @@ PRODUCT ─┬─► SUPPLIER ─► PURCHASE ORDER (sent) ─┬─► PURCHASE
 If supplier proforma linked (id or PO/proforma number match): deduct `max(advances paid, advancePct×proformaTotal)`; `netPayable = grandTotal − advanceDeducted` (never negative); stored `amount` = net payable.
 
 ### 5.5 Lifecycle
-`draft → verified (Review, maker) → approved_for_payment (checker) → partially_paid → paid (treasury recordPayment accumulates amountPaid; reversal → approved_for_payment)`, `cancelled` from draft/verified. Paid/cancelled frozen. GRN link back-fills `grnReceivedQty`; GRN cancel detaches.
+`draft → approved_for_payment → partially_paid → paid`. The recorder may approve directly. Legacy verified invoices can also be approved directly. The creator, approver and timestamps remain in the audit history. Treasury records payment after approval. Cancellation is available from draft or verified. Paid/cancelled frozen. GRN link back-fills `grnReceivedQty`; GRN cancel detaches.
 
 **Exit criteria:** `approved_for_payment` (or paid). GRN can link to it.
 
@@ -363,7 +363,7 @@ Confirm: re-validate live PO → atomic `flipToConfirmed (status draft→confirm
 **Purpose:** Billing after dispatch intent. **Never reduces stock** (only dispatch does). MUST link confirmed SO; customer + lines validated (products on SO, qty ≤ ordered, customer match). Advance deducted server-side; NOA + reminders + payments.
 
 **Page structure:** No tabs. Table (Invoice [+SO/PF/IRN/EWB/PO] / Customer / Grand total / Received / Balance / Due / Expected Dispatch / Status draft/pending/approved/funded/advanced/paid/partially_paid/overdue / NOA not_sent/sent/accepted/rejected / UTR) + `NewInvoiceModal` + `UtrModal` + `IrnModal` + `InvoiceDetailModal`.
-**Buttons:** New invoice, View, Edit (draft/pending only; paid/cancelled frozen), Review→funding queue (draft→pending Issued), NOA email (PDF+token), Record payment (treasury), IRN (finance), Send reminder, Cancel.
+**Buttons:** New invoice, View, Edit or cancel a draft, Review → issue, NOA email, Record payment (Treasury), IRN (Finance), Send reminder, Create credit note. Correct issued invoices by credit note or reversal, without changing the original.
 
 ### 10.1 Header fields
 | Section | Field | Required | Notes |
@@ -386,6 +386,8 @@ Confirm: re-validate live PO → atomic `flipToConfirmed (status draft→confirm
 `productId, sku, name, unit, hsnCode, quantity*, unitPrice*, discountPct (0–100), gstRate, rateInclTax (= unitPrice×(1+gst)), lineTotal` (auto). Editable within SO bounds.
 
 ### 10.3 Post-issue
+- Sales submits the payment reference and proof amount. Treasury selects the full amount (default) or enters the actual positive amount received, no more than the submitted amount. Select one or more invoices or explicitly defer allocation. Verification posts one payment automatically. Unallocated balances appear in Finance exceptions and are allocated against that same record.
+- A credit note needs a reason. A checker or administrator other than its creator may approve it. Approval reduces the customer's balance immediately. Applying the credit to one or more invoices reduces the available credit, not the customer's balance again. A refund requires a separate completed transaction reference.
 NOA send (email+token, idempotent — email fail never rolls back, retry allowed, busy guards); Payments `recordPayment` accumulates `amountReceived` → derives paid/partially_paid + `paidDate, lateDays`; Reminders instant on create/update if near/past due + daily cron (once/day `lastOverdueReminderDate`) + manual admin send.
 
 **Exit criteria:** `approved/funded` + IRN set (for dispatch gate) — see next.
@@ -514,7 +516,7 @@ Sections: `Location-wise Stock Breakdown [Show/Hide]` (per `StockLocation`: Cent
 
 ### 15.3 Cash flow + reminders + roles
 - **Cash flow** (`/app/cash-flow`): `expected-inflow/outflow`, `cash-account`, `cash-flow-settings`; engine sync; daily overdue cron (once/day `lastOverdueReminderDate`); instant near/past-due check on create/update; manual admin remind; NOA tracked in reminder log.
-- **Maker–checker gates (server-enforced):** Client creates/edits drafts, submits, marks PO sent, drafts receipts/dispatches; Checker approves/rejects proformas/POs/invoices + allows over-receipt/dispatch; Treasury/Admin records payments + funds proformas; Sales rep read-only on PO/SO/dispatch (quotes only); Admin all. Gates: SI issue needs confirmed SO; PI needs approved+sent PO; Proforma needs sent PO / confirmed SO (created AFTER); GRN confirm needs sent/partially-received PO; Dispatch confirm needs confirmed/partially-dispatched SO.
+- **Maker–checker gates (server-enforced):** Client creates/edits drafts, submits, marks PO sent, drafts receipts/dispatches; Checker approves/rejects proformas/POs and allows over-receipt/dispatch. Purchase-invoice recorders may approve their own bills for payment. Credit notes require an independent checker or admin; Treasury/Admin records payments + funds proformas; Sales rep read-only on PO/SO/dispatch (quotes only); Admin all. Gates: SI issue needs confirmed SO; PI needs approved+sent PO; Proforma needs sent PO / confirmed SO (created AFTER); GRN confirm needs sent/partially-received PO; Dispatch confirm needs confirmed/partially-dispatched SO.
 
 ---
 ## 16. End-to-end checklist (one row per gate — Proforma AFTER PO/SO)

@@ -73,7 +73,7 @@ use it (returns 409).
 **Purpose:** Atomically creates a complete parent → colour → size SKU
 hierarchy from configured SKU masters.
 
-**Auth:** JWT
+**Auth:** JWT plus admin, Procurement or Warehouse. All other roles receive `403`. Product changes include an audit event.
 
 **Request body:**
 | Field | Type | Required | Description |
@@ -167,7 +167,7 @@ hierarchy from configured SKU masters.
 
 **Purpose:** Create a product (optionally a variant child of a parent).
 
-**Auth:** JWT
+**Auth:** JWT plus admin, Procurement or Warehouse. All other roles receive `403`. Product changes include an audit event.
 
 **Request body:** Partial `Product`. If `parentId` is provided:
 - Parent must exist and belong to the client (staff bypasses ownership)
@@ -186,11 +186,11 @@ hierarchy from configured SKU masters.
 
 ---
 
-### PUT /products/:id
+### PUT /products/:id or PATCH /products/:id
 
 **Purpose:** Update a product. SKU uniqueness checked globally.
 
-**Auth:** JWT
+**Auth:** JWT plus admin, Procurement or Warehouse. All other roles receive `403`. Product changes include an audit event.
 
 **Path parameters:** `id`
 
@@ -208,7 +208,7 @@ hierarchy from configured SKU masters.
 **Purpose:** Create multiple size SKUs under one colour SKU in a single call
 (max 50 sizes). Existing sizes are skipped (reported), not failed.
 
-**Auth:** JWT
+**Auth:** JWT plus admin, Procurement or Warehouse. All other roles receive `403`. Product changes include an audit event.
 
 **Request body:**
 | Field | Type | Required | Description |
@@ -234,30 +234,13 @@ hierarchy from configured SKU masters.
 
 ### DELETE /products/:id
 
-**Purpose:** Delete a product and all descendant SKUs. Cascades to stock
-movements and forecast snapshots for the product. Documents keep snapshot
-copies.
+**Purpose:** Archive a product family and its descendants without deleting stock, forecasts or document history. Families over 50 active SKUs must be archived in smaller groups.
 
-**Auth:** JWT (owner or staff)
+**Auth:** JWT, administrator only. Procurement and Warehouse do not have archive rights.
 
-**Path parameters:** `id`
+**Success response (200):** `success` and the count of records `archived`.
 
-**Success response (200):**
-```json
-{
-  "success": true,
-  "movementsDeleted": 5,
-  "forecastsDeleted": 3,
-  "variantsDeleted": 2
-}
-```
-
-**Errors:**
-- `404` — `{ error: "Product not found" }`
-- `403` — `{ error: "Forbidden" }`
-- `500` — `{ error: err.message }`
-
-**Database entities:** `Product`, `StockMovement`, `ForecastVariable`
+**Database entities:** `Product`, `AuditLog`
 
 ---
 
@@ -276,7 +259,7 @@ copies.
 **Purpose:** Set `defaultMinimumMargin` (decimal 0.01–0.99). Propagates to
 products without a custom margin (null or 0.4 → cleared to inherit).
 
-**Auth:** JWT
+**Auth:** JWT plus admin, Procurement or Warehouse. Propagated product changes are audited.
 
 **Request body:**
 | Field | Type | Required | Validation |

@@ -246,8 +246,7 @@ async function buildCashEvents(
     const status = String(invoice.status || "").toLowerCase();
     if (status === "cancelled") continue;
 
-    const totalDue = Math.max(0, (Number(invoice.grandTotal ?? invoice.amount ?? 0) || 0)
-      - (Number(invoice.advanceDeducted ?? 0) || 0));
+    const totalDue = invoiceNetReceivable(invoice);
     let paidAmount = Math.min(totalDue, Math.max(0, Number(invoice.amountReceived) || 0));
     if (status === "paid" && paidAmount <= 0) paidAmount = totalDue;
 
@@ -940,7 +939,7 @@ function invoiceGstTotal(invoice: any): number {
 function invoiceNetReceivable(invoice: any): number {
   const grand = Number(invoice?.grandTotal ?? invoice?.grand_total ?? invoice?.amount ?? 0) || 0;
   const advance = Math.max(0, Number(invoice?.advanceDeducted ?? invoice?.advance_deducted ?? 0) || 0);
-  return Math.max(0, grand - advance);
+  return Math.max(0, grand - advance - Number(invoice?.creditApplied ?? invoice?.credit_applied ?? 0));
 }
 
 /** Amount already received on a sales invoice (paid invoices count as fully received). */
@@ -1026,7 +1025,7 @@ async function getOwnerSummary(clientId: string): Promise<CashCommandCentreSumma
     .filter((invoice: any) => invoice && invoice.id && String(invoice.status || "").toLowerCase() !== "cancelled")
     .reduce((s, invoice: any) => {
       const status = String(invoice.status || "").toLowerCase();
-      const totalDue = Math.max(0, (Number(invoice.grandTotal ?? invoice.amount ?? 0) || 0) - (Number(invoice.advanceDeducted ?? 0) || 0));
+      const totalDue = invoiceNetReceivable(invoice);
       let paidAmount = Math.min(totalDue, Math.max(0, Number(invoice.amountReceived) || 0));
       if (status === "paid" && paidAmount <= 0) paidAmount = totalDue;
       const paidDate = invoice.paidDate || invoice.receiptDate;
@@ -1111,7 +1110,7 @@ async function getOwnerSummary(clientId: string): Promise<CashCommandCentreSumma
   const overdueInvoiceReceipts = salesInvoices.reduce((s: number, invoice: any) => {
     const status = String(invoice?.status || "").toLowerCase();
     if (!invoice?.id || status === "cancelled" || status === "paid") return s;
-    const totalDue = Math.max(0, (Number(invoice.grandTotal ?? invoice.amount ?? 0) || 0) - (Number(invoice.advanceDeducted ?? 0) || 0));
+    const totalDue = invoiceNetReceivable(invoice);
     const outstanding = Math.max(0, totalDue - (Number(invoice.amountReceived) || 0));
     return s + (invoice.dueDate < today ? outstanding : 0);
   }, 0);

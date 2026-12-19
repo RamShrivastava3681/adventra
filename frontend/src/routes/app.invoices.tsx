@@ -119,6 +119,7 @@ type Inv = {
   advance_rate: number | null;
   paid_date: string | null;
   amount_received: number | null;
+  credit_applied?: number;
   receipt_date: string | null;
   short_payment: number | null;
   late_days: number | null;
@@ -192,6 +193,7 @@ function round2(n: number): number {
 const DOC_LABELS: Record<string, string> = {
   draft: "Draft",
   pending: "Issued",
+  issued: "Issued",
   approved: "Approved",
   funded: "Funded",
   advanced: "Advanced",
@@ -251,10 +253,10 @@ function InvoicesPageContent({
   statusFilter?: "paid";
   onViewHandled?: () => void;
 }) {
-  const { isAdmin, isChecker, isClient, isTreasury, user } = useAuth();
+  const { isAdmin, isSuperAdmin, isChecker, isClient, isTreasury, user } = useAuth();
   // Embedded in the Sales Workbench as a view-only tab — invoices may only
   // be created from the Finance tab.
-  const canCreate = !viewOnly && (isAdmin || (isClient && !isChecker && !isTreasury));
+  const canCreate = !viewOnly && (isAdmin || isSuperAdmin || (isClient && !isChecker && !isTreasury));
   // UTR is uploaded by Sales (Sales Workbench > Sales Invoices tab). Finance
   // never edits it — it only sees the value Sales saved, read-only.
   const canUploadUtr = viewOnly;
@@ -321,7 +323,7 @@ function InvoicesPageContent({
     if (utrForId && canUploadUtr) setUtrFor(inv);
     if (irnForId && canRecordIrn) setIrnFor(inv);
     if (viewId) {
-      setEditing(inv);
+      setViewing(inv);
       onViewHandled?.();
     }
     clearInvoiceSearch();
@@ -368,17 +370,20 @@ function InvoicesPageContent({
 
   const addUtr = useMutation({
     mutationFn: async (vals: { id: string; utr_reference?: string; payment_amount?: number }) => {
+      if (!vals.payment_amount || vals.payment_amount <= 0) throw new Error("Enter the amount shown on the proof");
       await api.invoices.update(vals.id, {
         utr_reference: vals.utr_reference || null,
         payment_amount: vals.payment_amount || null,
       });
+      return api.paymentReceipts.submit({ invoiceId: vals.id, amount: vals.payment_amount, utr: vals.utr_reference });
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["invoices"] });
       qc.invalidateQueries({ queryKey: ["queue-sales"] });
       qc.invalidateQueries({ queryKey: ["sales-workbench-invoices"] });
       qc.invalidateQueries({ queryKey: ["checker-sales"] });
-      toast.success("UTR recorded");
+      qc.invalidateQueries({ queryKey: ["queue-receipts"] });
+      toast.success("Payment proof submitted to Treasury");
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Failed"),
   });
@@ -428,6 +433,7 @@ function InvoicesPageContent({
     statusOrder: [
       "draft",
       "pending",
+      "issued",
       "approved",
       "funded",
       "advanced",
@@ -511,7 +517,7 @@ function InvoicesPageContent({
                             const advance = Number(i.advance_deducted ?? 0);
                             const netAmount = Number(i.amount ?? Math.max(0, grandTotal - advance));
                             const received = Number(i.amount_received ?? 0);
-                            const balance = Math.max(0, netAmount - received);
+                            const balance = Math.max(0, netAmount - received - (i.credit_applied ?? 0));
                             return (
                           <tr key={i.id} className="border-b border-border/60 hover:bg-muted/30">
                             <td className="max-w-[250px] px-4 py-3">
@@ -651,9 +657,7 @@ function InvoicesPageContent({
                                 >
                                   View
                                 </button>
-                                {canCreate &&
-                                  ["draft", "pending"].includes(i.status) &&
-                                  i.status !== "cancelled" && (
+                                {canCreate && i.status === "draft" && (
                                     <button
                                       onClick={() => setEditing(i)}
                                       className="rounded-md border border-border px-2 py-1 text-[10px] hover:border-primary hover:text-primary"
@@ -671,9 +675,7 @@ function InvoicesPageContent({
                                     <FileCheck className="h-3 w-3" /> Review
                                   </button>
                                 )}
-                                {canCreate &&
-                                  ["draft", "pending"].includes(i.status) &&
-                                  i.status !== "cancelled" && (
+                                {canCreate && i.status === "draft" && (
                                     <button
                                       onClick={() => cancel.mutate(i.id)}
                                       className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[10px] text-muted-foreground hover:border-destructive hover:text-destructive"
@@ -681,7 +683,17 @@ function InvoicesPageContent({
                                       <Ban className="h-3 w-3" /> Cancel
                                     </button>
                                   )}
-                                {canUploadUtr && i.status === "approved" && (
+                                {canCreate && !["draft", "cancelled", "rejected"].includes(i.status) && (
+                                  <Link
+                                    to="/app/notes"
+                                    search={{ invoice: i.id }}
+                                    title="An issued invoice can't be cancelled. Correct it with a credit note or reversal."
+                                    className="rounded-md border border-border px-2 py-1 text-[10px] hover:border-primary hover:text-primary"
+                                  >
+                                    Create credit note
+                                  </Link>
+                                )}
+                                {canUploadUtr && ["approved", "funded", "issued", "pending", "partially_paid", "overdue"].includes(i.status) && (
                                   <button
                                     onClick={() => setUtrFor(i)}
                                     className="inline-flex items-center gap-1 rounded-md border border-primary/50 px-2 py-1 text-[10px] text-primary hover:bg-primary/10"
@@ -1342,7 +1354,7 @@ function NewInvoiceModal({
       const dup = msg.match(/already has invoice ([\w-]+)/);
       if (dup) {
         toast.error(
-          `This sales order already has invoice ${dup[1]} — delete or cancel it in the list first, or edit that draft instead.`,
+          `This sales order already has invoice ${dup[1]} — edit or cancel a draft, or correct an issued invoice with a credit note.`,
           { action: { label: "View in list", onClick: () => onClose() }, duration: 9000 },
         );
         return;
@@ -1867,7 +1879,7 @@ function InvoiceDetailModal({
   const advance = Number(invoice.advance_deducted ?? 0);
   const netAmount = Number(invoice.amount ?? Math.max(0, grandTotal - advance));
   const received = Number(invoice.amount_received ?? 0);
-  const balance = Math.max(0, netAmount - received);
+  const balance = Math.max(0, netAmount - received - (invoice.credit_applied ?? 0));
   const address = [invoice.debtor?.address_line, invoice.debtor?.city, invoice.debtor?.country]
     .filter(Boolean)
     .join(", ");
@@ -1955,6 +1967,7 @@ function InvoiceDetailModal({
               label="Amount received"
               value={<span className="num text-sem-success">{fmtMoney(received)}</span>}
             />
+            {Number(invoice.credit_applied) > 0 && <D label="Credit applied" value={fmtMoney(Number(invoice.credit_applied))} />}
             <D
               label="Balance outstanding"
               value={<span className="num text-sem-attention">{fmtMoney(balance)}</span>}
@@ -2322,7 +2335,7 @@ function UtrModal({
           </label>
           <label className="block">
             <span className="mb-1 block text-xs uppercase tracking-widest text-muted-foreground">
-              Payment amount (optional)
+              Payment proof amount *
             </span>
             <input
               type="number"
@@ -2331,7 +2344,7 @@ function UtrModal({
               value={amount}
               onChange={(e) => setAmount(e.target.value)}
               className="w-full rounded-md border border-border bg-background p-2"
-              placeholder="Amount received at approval…"
+              placeholder="Amount shown on the proof"
             />
           </label>
         </div>
@@ -2349,7 +2362,7 @@ function UtrModal({
             className="inline-flex items-center gap-2 rounded-[10px] bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground shadow-sm transition-all hover:-translate-y-px hover:shadow-md"
           >
             <Send className="h-3.5 w-3.5" />
-            Save UTR
+            Submit payment proof
           </button>
         </div>
       </div>
@@ -2447,8 +2460,7 @@ function IrnModal({
               </span>
             </div>
             <div className="text-sem-attention">
-              Recording the IRN locks this invoice — further edits need a cancellation or credit
-              note.
+              Recording the IRN locks this invoice. Use a credit note or reversal for corrections.
             </div>
           </div>
           <label className="block">

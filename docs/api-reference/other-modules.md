@@ -154,7 +154,8 @@ Base path: `/api/crm`. All require JWT.
 | Method | Path | Auth |
 |---|---|---|
 | GET | `/alerts` | JWT |
-| PUT | `/alerts/:id/read` | JWT |
+| PUT | `/alerts/:id/read` | JWT; records the first read only for the current user |
+| PUT | `/alerts/:id/resolve` | Administrator; closes the alert globally and retains history |
 | POST | `/alerts/generate` | JWT + `factor_admin` + `auditAdminAction` |
 
 Generate raises low-stock alerts, payment-due/overdue alerts, and daily

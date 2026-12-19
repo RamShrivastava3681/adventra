@@ -902,6 +902,7 @@ function OrdersSection({
   loading: boolean;
   loadError: boolean;
 }) {
+  const { canSyncChannels } = useAuth();
   const qc = useQueryClient();
   const [stageFilter, setStageFilter] = useState<string>("all");
   const [query, setQuery] = useState("");
@@ -1091,7 +1092,7 @@ function OrdersSection({
                     </TableCell>
                     <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
                       <div className="flex justify-end gap-1">
-                        {stage === "New" && (
+                        {canSyncChannels && stage === "New" && (
                           <>
                             <Button
                               size="sm"
@@ -1111,7 +1112,7 @@ function OrdersSection({
                             </Button>
                           </>
                         )}
-                        {stage === "Accepted" && (
+                        {canSyncChannels && stage === "Accepted" && (
                           <Button
                             size="sm"
                             className="h-7 px-2.5 text-xs"
@@ -1152,7 +1153,7 @@ function OrdersSection({
                           variant="ghost"
                           className="h-7 px-2"
                           title="Fetch latest from Myntra"
-                          disabled={refresh.isPending}
+                          disabled={!canSyncChannels || refresh.isPending}
                           onClick={() => refresh.mutate(o.sellerOrderId)}
                         >
                           <RefreshCw className="h-3.5 w-3.5" />
@@ -1311,6 +1312,7 @@ function InventorySection({
   loadError: boolean;
   connected: boolean;
 }) {
+  const { canSyncChannels } = useAuth();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [sku, setSku] = useState("");
@@ -1422,7 +1424,7 @@ function InventorySection({
               size="sm"
               variant="outline"
               className="h-8 text-xs"
-              disabled={!connected || rows.length === 0 || sync.isPending}
+              disabled={!canSyncChannels || !connected || rows.length === 0 || sync.isPending}
               onClick={() => sync.mutate()}
             >
               <Download className={cn("mr-1.5 h-3.5 w-3.5", sync.isPending && "animate-pulse")} />{" "}
@@ -1431,7 +1433,7 @@ function InventorySection({
             <Button
               size="sm"
               className="h-8 text-xs"
-              disabled={!connected}
+              disabled={!canSyncChannels || !connected}
               onClick={() => setOpen(true)}
             >
               <Upload className="mr-1.5 h-3.5 w-3.5" /> Update stock
@@ -1600,7 +1602,7 @@ function InventorySection({
             </Button>
             <Button
               disabled={
-                !sku.trim() || !store.trim() || qty === "" || Number(qty) < 0 || push.isPending
+                !canSyncChannels || !sku.trim() || !store.trim() || qty === "" || Number(qty) < 0 || push.isPending
               }
               onClick={() => push.mutate()}
             >

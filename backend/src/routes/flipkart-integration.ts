@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import { authMiddleware } from "../middleware/auth.js";
+import { requireChannelSync } from "../middleware/roles.js";
 import { config } from "../config.js";
 import * as FlipkartOrderModel from "../models/marketplace-flipkart-order.js";
 import * as FlipkartInventoryModel from "../models/marketplace-flipkart-inventory.js";
@@ -551,7 +552,7 @@ router.get("/flipkart/order-flow/board", authMiddleware, async (req: Request, re
   }
 });
 
-router.post("/flipkart/sync", authMiddleware, async (req: Request, res: Response) => {
+router.post("/flipkart/sync", authMiddleware, requireChannelSync, async (req: Request, res: Response) => {
   try {
     if (!config.flipkart.isConfigured) {
       return res.status(200).json({
@@ -593,7 +594,7 @@ router.post("/flipkart/sync", authMiddleware, async (req: Request, res: Response
  * POST /flipkart/demo-seed
  * Re-seed demo data for instant dashboard preview.
  */
-router.post("/flipkart/demo-seed", authMiddleware, async (req: Request, res: Response) => {
+router.post("/flipkart/demo-seed", authMiddleware, requireChannelSync, async (req: Request, res: Response) => {
   try {
     if (config.flipkart.isConfigured) {
       return res.status(409).json({ success: false, error: "Flipkart keys are configured: orders come from Flipkart, sample data is not used" });

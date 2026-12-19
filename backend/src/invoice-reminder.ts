@@ -36,13 +36,14 @@ function isPaidOrClosed(status: string): boolean {
 interface CounterpartyInfo {
   name: string;
   email: string | null;
+  remindersDisabled?: boolean;
 }
 
 async function resolveCounterparty(id: string, type: "debtor" | "vendor"): Promise<CounterpartyInfo> {
   try {
     if (type === "debtor") {
       const d = await Debtor.get(id);
-      if (d) return { name: d.name, email: d.contactEmail };
+      if (d) return { name: d.name, email: d.contactEmail, remindersDisabled: d.remindersDisabled };
     } else {
       const v = await Vendor.get(id);
       if (v) return { name: v.name, email: v.contactEmail || null };
@@ -61,6 +62,59 @@ async function resolveCounterparty(id: string, type: "debtor" | "vendor"): Promi
 // Public function: send reminder for a specific invoice by ID
 // ---------------------------------------------------------------------------
 
+type ReminderAttempt = Omit<Parameters<typeof ReminderLog.create>[0], "status">;
+
+/** Record every attempted delivery, including SMTP errors and failed retries. */
+async function attemptReminder(details: ReminderAttempt, deliver: () => Promise<boolean>) {
+  if (details.retryOf && !(await ReminderLog.claimRetry(details.retryOf))) {
+    throw new Error("This reminder has already been retried. Refresh the reminder log.");
+  }
+  let sent = false;
+  try {
+    sent = isEmailConfigured() && (await deliver());
+  } catch (err) {
+    console.error(`Reminder delivery failed for ${details.invoiceNumber}:`, err);
+  }
+  // A logging outage must not stop the rest of the run or cause a successful
+  // send to be repeated by the scheduler on the next hourly check.
+  await ReminderLog.create({ ...details, status: sent ? "sent" : "failed" }).catch((err) => {
+    console.error(`Could not log ${sent ? "sent" : "failed"} reminder for ${details.invoiceNumber}:`, err);
+  });
+  return sent;
+}
+
+function sendAdminCopy(params: Parameters<typeof sendInvoiceReminder>[0], retryOf?: string) {
+  return attemptReminder({
+    invoiceId: params.invoiceId,
+    invoiceNumber: params.invoiceNumber,
+    type: params.type,
+    recipient: "admin",
+    recipientEmail: config.admin.email || "",
+    daysUntilDue: params.daysUntilDue,
+    isOverdue: params.isOverdue,
+    counterpartyName: params.counterpartyName,
+    retryOf,
+  }, () => sendInvoiceReminder(params));
+}
+
+function sendCustomerCopy(
+  invoiceId: string,
+  params: Parameters<typeof sendDebtorReminder>[0],
+  retryOf?: string,
+) {
+  return attemptReminder({
+    invoiceId,
+    invoiceNumber: params.invoiceNumber,
+    type: "sales",
+    recipient: "debtor",
+    recipientEmail: params.counterpartyEmail,
+    daysUntilDue: params.daysUntilDue,
+    isOverdue: params.isOverdue,
+    counterpartyName: params.counterpartyName,
+    retryOf,
+  }, () => sendDebtorReminder(params));
+}
+
 /**
  * Manually send a reminder for a specific invoice — bypasses the automated
  * scheduler's day-threshold / once-per-day guards so that clicking
@@ -68,12 +122,9 @@ async function resolveCounterparty(id: string, type: "debtor" | "vendor"): Promi
  */
 export async function sendReminderForInvoice(
   invoiceId: string,
-  type: "sales" | "purchase"
+  type: "sales" | "purchase",
+  retryOf?: string,
 ): Promise<{ success: boolean; message: string }> {
-  if (!isEmailConfigured()) {
-    return { success: false, message: "SMTP not configured — cannot send reminders" };
-  }
-
   try {
     let inv: any;
     if (type === "sales") {
@@ -95,7 +146,7 @@ export async function sendReminderForInvoice(
     const counterpartyType = type === "sales" ? "debtor" as const : "vendor" as const;
     const cp = await resolveCounterparty(counterpartyId, counterpartyType);
 
-    const sent = await sendInvoiceReminder({
+    const sent = await sendAdminCopy({
       type,
       invoiceId: inv.id,
       invoiceNumber: inv.invoiceNumber,
@@ -114,8 +165,8 @@ export async function sendReminderForInvoice(
       notes: inv.notes ?? null,
       daysUntilDue: dud,
       isOverdue,
-      debtorReminderToken: type === "sales" ? (inv.debtorReminderToken ?? null) : null,
-    });
+      debtorReminderToken: type === "sales" && !cp.remindersDisabled ? (inv.debtorReminderToken ?? null) : null,
+    }, retryOf);
 
     if (sent) {
       // Update last-reminder date on the invoice
@@ -129,26 +180,10 @@ export async function sendReminderForInvoice(
         console.error(`  ❌ Failed to update reminder date for ${type} invoice ${inv.invoiceNumber}:`, err);
       }
 
-      // Create audit log entry
-      try {
-        await ReminderLog.create({
-          invoiceId: inv.id,
-          invoiceNumber: inv.invoiceNumber,
-          type,
-          recipient: "admin",
-          recipientEmail: config.admin.email || "",
-          daysUntilDue: dud,
-          isOverdue,
-          status: "sent",
-          counterpartyName: cp.name,
-        });
-      } catch (err) {
-        console.error(`  ❌ Failed to create reminder log for ${inv.invoiceNumber}:`, err);
-      }
-
       return { success: true, message: `Reminder sent for ${type} invoice ${inv.invoiceNumber}` };
     }
 
+    if (!isEmailConfigured()) return { success: false, message: "SMTP not configured — cannot send reminders" };
     return { success: false, message: "Failed to send email. Check SMTP configuration." };
   } catch (err: any) {
     return { success: false, message: `Error sending reminder: ${err.message}` };
@@ -358,7 +393,7 @@ async function processInvoice(params: {
   const cp = await resolveCounterparty(params.counterpartyId, params.counterpartyType);
 
   // Send the reminder with full details
-  const sent = await sendInvoiceReminder({
+  const sent = await sendAdminCopy({
     type: params.type,
     invoiceId: params.id,
     invoiceNumber: params.invoiceNumber,
@@ -377,7 +412,7 @@ async function processInvoice(params: {
     notes: params.notes,
     daysUntilDue: dud,
     isOverdue,
-    debtorReminderToken: params.debtorReminderToken,
+    debtorReminderToken: cp.remindersDisabled ? null : params.debtorReminderToken,
   });
 
   // Direct customer reminder (sales only, opt-in). Only invoices already
@@ -387,12 +422,13 @@ async function processInvoice(params: {
   const balance = params.balanceDue ?? params.amount;
   if (
     params.sendToCustomer &&
+    !cp.remindersDisabled &&
     params.type === "sales" &&
     !["draft", "pending"].includes(String(params.status).toLowerCase()) &&
     balance > 0.005 &&
     cp.email
   ) {
-    customerSent = await sendDebtorReminder({
+    customerSent = await sendCustomerCopy(params.id, {
       invoiceNumber: params.invoiceNumber,
       amount: balance,
       dueDate: params.dueDate,
@@ -404,17 +440,6 @@ async function processInvoice(params: {
       lineItems: params.lineItems,
       notes: null,
     });
-    await ReminderLog.create({
-      invoiceId: params.id,
-      invoiceNumber: params.invoiceNumber,
-      type: "sales",
-      recipient: "debtor",
-      recipientEmail: cp.email,
-      daysUntilDue: dud,
-      isOverdue,
-      status: customerSent ? "sent" : "failed",
-      counterpartyName: cp.name,
-    }).catch((err) => console.error(`  ❌ Failed to create customer reminder log for ${params.invoiceNumber}:`, err));
   }
 
   // Record that we sent a reminder today (prevents duplicates — also stops the
@@ -427,18 +452,6 @@ async function processInvoice(params: {
       } else {
         await PurchaseInvoice.update(params.id, update);
       }
-      // Create audit log entry
-      if (sent) await ReminderLog.create({
-        invoiceId: params.id,
-        invoiceNumber: params.invoiceNumber,
-        type: params.type,
-        recipient: "admin",
-        recipientEmail: config.admin.email || "",
-        daysUntilDue: dud,
-        isOverdue,
-        status: "sent",
-        counterpartyName: cp.name,
-      }).catch((err) => console.error(`  ❌ Failed to create reminder log for ${params.invoiceNumber}:`, err));
     } catch (err) {
       console.error(`  ❌ Failed to update reminder date for ${params.type} invoice ${params.invoiceNumber}:`, err);
     }
@@ -568,46 +581,52 @@ export async function sendReminderToDebtor(invoiceId: string, token: string): Pr
   const inv = await Invoice.get(invoiceId);
   if (!inv) return { success: false, message: "Invoice not found" };
   if (inv.debtorReminderToken !== token) return { success: false, message: "Invalid or expired token" };
-  if (isPaidOrClosed(inv.status)) return { success: false, message: "Invoice is already paid or closed" };
+  return deliverToCustomer(inv);
+}
+
+async function deliverToCustomer(inv: Invoice.Invoice, retry?: ReminderLog.ReminderLog) {
+  const balance = Invoice.balanceOutstanding(inv);
+  if (!inv.dueDate || isPaidOrClosed(inv.status) || ["draft", "pending"].includes(inv.status) || balance <= 0.005) {
+    return { success: false, message: "Invoice is not open for payment reminders" };
+  }
+  const cp = await resolveCounterparty(inv.debtorId, "debtor");
+  if (cp.remindersDisabled) return { success: false, message: "Payment reminders are disabled for this customer" };
+  if (!cp.email) return { success: false, message: `Customer ${cp.name} has no email address on file` };
+  if (retry && retry.recipientEmail.toLowerCase() !== cp.email.toLowerCase()) {
+    return { success: false, message: "Customer email has changed. Send a new reminder instead." };
+  }
 
   const dud = daysUntilDue(inv.dueDate);
-  const isOverdue = dud < 0;
-
-  const cp = await resolveCounterparty(inv.debtorId, "debtor");
-  if (!cp.email) return { success: false, message: `Customer ${cp.name} has no email address on file` };
-
-  const sent = await sendDebtorReminder({
+  const sent = await sendCustomerCopy(inv.id, {
     invoiceNumber: inv.invoiceNumber,
-    amount: inv.amount,
+    amount: balance,
     dueDate: inv.dueDate,
     issueDate: inv.issueDate,
     counterpartyName: cp.name,
     counterpartyEmail: cp.email,
     daysUntilDue: dud,
-    isOverdue,
+    isOverdue: dud < 0,
     lineItems: inv.lineItems,
-    notes: inv.notes,
-  });
+    notes: null,
+  }, retry?.id);
+  if (!sent) return { success: false, message: "Failed to send email. Check SMTP configuration." };
+  await Invoice.update(inv.id, { debtorReminderToken: null, lastOverdueReminderDate: todayDate() });
+  return { success: true, message: `Reminder sent to ${cp.name} at ${cp.email}` };
+}
 
-  if (sent) {
-    // Invalidate the token so it can't be reused
-    await Invoice.update(invoiceId, { debtorReminderToken: null });
-    // Create audit log entry
-    await ReminderLog.create({
-      invoiceId: inv.id,
-      invoiceNumber: inv.invoiceNumber,
-      type: "sales",
-      recipient: "debtor",
-      recipientEmail: cp.email,
-      daysUntilDue: dud,
-      isOverdue,
-      status: "sent",
-      counterpartyName: cp.name,
-    }).catch((err) => console.error(`  ❌ Failed to create customer reminder log:`, err));
-    return { success: true, message: `Reminder sent to ${cp.name} at ${cp.email}` };
+/** The failed log, never request data, determines the invoice and recipient. */
+export async function retryFailedReminder(id: string) {
+  const log = await ReminderLog.get(id);
+  if (!log || log.status !== "failed" || log.kind === "noa" || log.retriedAt) {
+    return { success: false, message: "Only failed reminders that have not been retried can be retried" };
   }
-
-  return { success: false, message: "Failed to send email. Check SMTP configuration." };
+  if (log.recipient === "admin") return sendReminderForInvoice(log.invoiceId, log.type, id);
+  if (log.type !== "sales" || log.recipient !== "debtor") {
+    return { success: false, message: "Invalid reminder recipient" };
+  }
+  const inv = await Invoice.get(log.invoiceId);
+  if (!inv) return { success: false, message: "Invoice not found" };
+  return deliverToCustomer(inv, log);
 }
 
 // ---------------------------------------------------------------------------

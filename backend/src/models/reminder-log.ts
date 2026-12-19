@@ -23,6 +23,9 @@ export interface ReminderLog {
   isOverdue: boolean;
   status: "sent" | "failed";
   counterpartyName: string;
+  /** Each retry is a new delivery attempt. Keep the original failure intact. */
+  retryOf?: string;
+  retriedAt?: string;
   /** Distinguishes NOA emails from plain payment reminders (absent on legacy rows). */
   kind?: "noa" | "reminder";
 }
@@ -31,7 +34,23 @@ export async function list(): Promise<ReminderLog[]> {
   return db.scanByType("ReminderLog", { limit: 2000 }) as Promise<ReminderLog[]>;
 }
 
+export async function get(id: string) {
+  return db.getItem(`REMINDER_LOG#${id}`, undefined, true) as Promise<ReminderLog | null>;
+}
+
+/** A double click or concurrent request must not mail the same failure twice. */
+export async function claimRetry(id: string) {
+  const key = `REMINDER_LOG#${id}`;
+  return db.updateItemIf(
+    key, key, { retriedAt: db.nowISO() },
+    "#status = :failed AND (attribute_not_exists(#kind) OR #kind = :reminder) AND attribute_not_exists(retriedAt)",
+    { ":failed": "failed", ":reminder": "reminder" }, true,
+    { "#status": "status", "#kind": "kind" },
+  );
+}
+
 export async function create(data: {
+  retryOf?: string;
   invoiceId: string;
   invoiceNumber: string;
   type: "sales" | "purchase";
@@ -64,6 +83,7 @@ export async function create(data: {
     status: data.status,
     counterpartyName: data.counterpartyName,
     kind: data.kind ?? "reminder",
+    ...(data.retryOf ? { retryOf: data.retryOf } : {}),
   };
   await db.putItem(item);
   return item;

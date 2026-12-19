@@ -22,6 +22,8 @@ import { validateRecords } from "../tally/engine.js";
 
 items.set("TALLY_CONFIG#shared", {
   clientId: "shared", companyName: "Whizunik", godownName: "Main Warehouse", homeState: "Uttar Pradesh",
+  dispatchFromName: "Test Dispatch", dispatchFromAddress: "Test Warehouse, Sector 1",
+  dispatchFromPlace: "Noida", dispatchFromPincode: "201301",
   defaultUnit: "pics", stockGroup: "Primary", gstRegistrationType: "Regular", gstApplicableFrom: "2026-10-01",
   gstin: "09AAACW0000A1Z5", allowDuplicateReExport: false, mappings: SUGGESTED_MAPPING,
 });

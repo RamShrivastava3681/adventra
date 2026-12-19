@@ -710,7 +710,7 @@ function BulkPaymentLink({ debtorId, channel = "Amazon" }: { debtorId?: string |
 function FinanceView({ channel }: { channel: FlowChannel }) {
   const fk = channel === "Flipkart";
   const qc = useQueryClient();
-  const { isAdmin, isSuperAdmin, isTreasury } = useAuth();
+  const { isAdmin, isSuperAdmin, isTreasury, isChecker, user } = useAuth();
   const finance = isAdmin || isSuperAdmin || isTreasury;
   const invoices = useQuery({ queryKey: ["easy-ship-invoices"], queryFn: api.easyShip.invoices });
   const notes = useQuery({ queryKey: ["easy-ship-credit-notes"], queryFn: api.easyShip.creditNotes });
@@ -822,7 +822,7 @@ function FinanceView({ channel }: { channel: FlowChannel }) {
                 <td className={td}>{inr(note.amount)}</td>
                 <td className={td}><Pill tone={["approved", "applied"].includes(note.status) ? "ok" : "wait"}>
                   {note.status === "applied" ? "applied in a payment" : note.status === "approved" ? "reviewed" : "awaiting review"}</Pill></td>
-                <td className={`${td} text-right`}>{finance && note.status === "pending" && (
+                <td className={`${td} text-right`}>{(isAdmin || isSuperAdmin || isChecker) && note.status === "pending" && ![user?.id, user?.email].includes(note.createdBy) && (
                   <button type="button" className={primary} disabled={act.isPending}
                     onClick={() => act.mutate({ run: () => api.easyShip.reviewCreditNote(note.id), done: `${note.noteNumber} reviewed` })}>Mark reviewed</button>)}</td>
               </tr>

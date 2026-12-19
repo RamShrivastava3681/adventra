@@ -12,7 +12,7 @@ vi.mock("@aws-sdk/lib-dynamodb", async () => import("./helpers/fake-dynamo.js"))
 // The dashboard routes need a logged-in user; the outbound routes must not.
 vi.mock("../../middleware/auth.js", () => ({
   authMiddleware: (req: any, _res: any, next: any) => {
-    req.user = { userId: "u-1" };
+    req.user = { userId: "u-1", roles: ["operations"] };
     next();
   },
 }));

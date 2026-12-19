@@ -7,7 +7,7 @@ import { TableSkeleton } from "@/components/skeletons";
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowRight, Shield } from "lucide-react";
 
-type CdnStatus = "pending" | "approved" | "rejected";
+type CdnStatus = "draft" | "pending" | "approved" | "applied" | "refunded" | "cancelled" | "rejected";
 type CdnKind = "credit" | "debit";
 
 type Cdn = {
@@ -45,6 +45,7 @@ const FILTERS = [
 ];
 
 function humanizeStatus(status: string): string {
+  if (status === "pending") return "Pending approval";
   return String(status ?? "")
     .replace(/_/g, " ")
     .replace(/\b\w/g, (letter) => letter.toUpperCase());
@@ -230,6 +231,8 @@ export function CreditDebitNotesWorkbenchPage({
           <div className="flex items-center gap-2">
             <Shield className="h-5 w-5 text-primary" />
             <span className="text-xl font-semibold">Credit/Debit Notes</span>
+            <button type="button" className="ml-3 rounded-lg border px-3 py-2 text-xs font-medium text-primary"
+              onClick={() => navigate({ to: "/app/notes" })}>Manage notes</button>
           </div>
           <span className="text-sm text-gray-500">
             {new Date().toLocaleDateString()} · {new Date().toLocaleTimeString()}

@@ -239,23 +239,25 @@ async function selectedPurchaseInvoiceRows(
 }
 
 function mergeReceiptRows(invoices: any[], receipts: any[]): any[] {
-  const verified = (receipts as any[]).filter((r) => r.status === "verified" && r.invoiceId);
+  const verified = receipts.filter((r) => r.status === "verified" && r.invoiceId);
   const receivedByInvoice = new Map<string, number>();
   for (const receipt of verified) {
-    receivedByInvoice.set(
-      receipt.invoiceId,
-      round2((receivedByInvoice.get(receipt.invoiceId) || 0) + (Number(receipt.amount) || 0)),
-    );
+    const rows = receipt.allocations ?? [{ invoiceId: receipt.invoiceId, amount: receipt.amount }];
+    for (const allocation of rows) {
+      receivedByInvoice.set(allocation.invoiceId,
+        round2((receivedByInvoice.get(allocation.invoiceId) || 0) + Number(allocation.amount)));
+    }
   }
-
-  const rows = [...verified];
+  // Hold unallocated money for reconciliation. Do not synthesize a second
+  // receipt for it from the corresponding invoice's amountReceived.
+  const rows = verified.filter((r) => !r.remaining).map((r) => ({ ...r, amount: r.recordedAmount ?? r.amount }));
   for (const invoice of invoices as any[]) {
     if (!invoice?.id) continue;
     const status = String(invoice.status || "").toLowerCase();
     if (status === "cancelled") continue;
     const booked = Number(invoice.amountReceived) || 0;
     const net = Number(invoice.amount) || Number(invoice.grandTotal) || 0;
-    const expected = booked > 0 ? booked : status === "paid" ? net : 0;
+    const expected = booked > 0 ? booked : status === "paid" ? Math.max(0, net - Number(invoice.creditApplied || 0)) : 0;
     const already = receivedByInvoice.get(invoice.id) || 0;
     const missing = round2(expected - already);
     if (!(missing > 0.005)) continue;

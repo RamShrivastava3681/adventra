@@ -154,9 +154,9 @@ export interface MarketplaceInvoiceRow {
 /** Party ledger of a customer (Bulk Payments): invoices, receipts and credit notes with the running balance. */
 export interface PartyLedger {
   debtorId: string;
-  entries: { date: string; type: "invoice" | "payment" | "receipt" | "credit_note"; reference: string; detail: string;
+  entries: { date: string; type: "invoice" | "payment" | "receipt" | "credit_note" | "refund"; reference: string; detail: string;
     debit: number; credit: number; balance: number; documentId: string; allocations?: { invoiceNumber: string; amount: number }[] }[];
-  totals: { invoiced: number; received: number; creditNotes: number; balance: number; outstandingOnInvoices: number;
+  totals: { invoiced: number; received: number; creditNotes: number; refunds?: number; balance: number; outstandingOnInvoices: number;
     overdueInvoices: number; unappliedPayments: number };
   outstanding: { id: string; invoiceNumber: string; dueDate: string | null; status: string; outstanding: number }[];
 }
@@ -798,16 +798,6 @@ const api = {
     // Dispatched debits inventory. Moving to Awaiting Pickup opens the
     // transporter form and sends the details to Finance. Sending the current
     // status again saves carrier/tracking/notes without moving.
-    checkerApprove: (id: string, action: "approve" | "reject", notes?: string) =>
-      api.post<any>(`/goods-dispatches/${id}/checker-approve`, { action, notes }),
-
-    // Dispatch review batches approval/rejection driven by the document-view action bar.
-    // NOTE: current backend does not expose a standalone dispatch checker-review
-    // endpoint; this helper is a frontend placeholder for the document-view action bar
-    // and mirrors the existing goods-dispatch.checkerApprove contract until a dedicated
-    // route is added.
-    review: (id: string, action: "approve" | "reject", payload?: { notes?: string }) =>
-      api.post<any>(`/goods-dispatches/${id}/checker-approve`, { action, ...payload }),
     shippingStatus: (
       id: string,
       status: "picking" | "packed" | "awaiting_pick" | "dispatched" | "in_transit" | "delivered",
@@ -1373,6 +1363,8 @@ const api = {
       const q = p.toString();
       return api.get<any[]>(`/workflow-tasks${q ? `?${q}` : ""}`);
     },
+    assign: (id: string, userId: string | null) =>
+      api.put(`/workflow-tasks/${id}/assign`, { userId }),
     forDoc: (docType: string, docId: string) =>
       api.get<any[]>(`/workflow-tasks/doc/${docType}/${docId}`),
     // Server-filtered + paginated Action Centre rows.
@@ -1435,6 +1427,7 @@ const api = {
   alerts: {
     list: () => api.get<any[]>("/alerts"),
     markRead: (id: string) => api.put(`/alerts/${id}/read`),
+    resolve: (id: string) => api.put(`/alerts/${id}/resolve`),
     generate: () => api.post("/alerts/generate"),
   },
 
@@ -1467,11 +1460,19 @@ const api = {
     create: (data: any) => api.post<any>("/credit-debit-notes", data),
     update: (id: string, data: any) => api.put<any>(`/credit-debit-notes/${id}`, data),
     delete: (id: string) => api.delete(`/credit-debit-notes/${id}`),
+    apply: (id: string, invoiceIds: string[]) => api.post<any>(`/credit-debit-notes/${id}/apply`, { invoiceIds }),
+    recordRefund: (id: string, reference: string) => api.post<any>(`/credit-debit-notes/${id}/refund`, { reference }),
   },
 
   // Customer payment receipts (Treasury verification queue).
   paymentReceipts: {
     list: () => api.get<any[]>("/payment-receipts"),
+    submit: (data: { invoiceId: string; amount: number; utr?: string }) => api.post<any>("/payment-receipts", data),
+    verify: (id: string, data: { amountMode: "full" | "other"; otherAmount?: number; receiptDate: string;
+      invoiceIds?: string[]; unallocated?: boolean }) => api.post<any>(`/payment-receipts/${id}/verify`, data),
+    reject: (id: string, reason: string) => api.post<any>(`/payment-receipts/${id}/reject`, { reason }),
+    allocate: (id: string, invoiceIds: string[], version: string) =>
+      api.post<any>(`/payment-receipts/${id}/allocate`, { invoiceIds, version }),
     downloadReceiptTallyXml: async (id: string, filename: string) => {
       const res = await fetch(`${API_URL}/receipts/${id}/tally-xml`, { credentials: "include" });
       if (!res.ok) {
@@ -1510,6 +1511,9 @@ const api = {
   // Invoice Templates
   invoiceTemplates: {
     get: () => api.get<any>("/invoice-templates"),
+    revealBank: (password: string) => api.post<{ bank_ac_no: string | null; bank_details: string | null }>(
+      "/invoice-templates/reveal-bank", { password },
+    ),
     update: (data: any) => api.put<any>("/invoice-templates", data),
   },
 
@@ -1666,7 +1670,9 @@ const api = {
 
   // Reminder Logs & Manual Reminders
   reminderLogs: {
-    list: () => api.get<any[]>("/reminder-logs"),
+    // The Reminders screen reads camelCase fields (sentAt, invoiceNumber, ...).
+    list: () => api.get<any[]>("/reminder-logs").then(camelizeResponse),
+    retry: (id: string) => api.post<{ message: string }>(`/reminder-logs/${id}/retry`),
   },
   reminders: {
     send: (invoiceId: string) => api.post<any>(`/invoices/${invoiceId}/send-reminder`),

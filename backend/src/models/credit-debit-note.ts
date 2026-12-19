@@ -1,11 +1,18 @@
 import { v4 as uuid } from "uuid";
 import * as db from "../dynamodb.js";
+import { auditWrite, type WorkflowActor } from "./audit-log.js";
 
 export interface CreditDebitNote {
   pk: string; sk: string; gsi1pk: string; gsi1sk: string;
   entityType: "CreditDebitNote";
   id: string; clientId: string;
   kind: "credit" | "debit";
+  createdBy?: string;
+  debtorId?: string | null;
+  allocations?: CreditAllocation[];
+  refund?: { id: string; reference: string; amount: number; refundedAt: string; recordedBy: string };
+  cancelledBy?: string;
+  cancelledAt?: string;
   noteNumber: string; noteDate: string;
   amount: number; reason: string | null;
   status: string;
@@ -32,6 +39,22 @@ export interface CreditDebitNote {
   marketplaceLinks?: Record<string, any> | null;
 }
 
+export interface CreditAllocation {
+  invoiceId: string;
+  invoiceNumber: string;
+  amount: number;
+  appliedBy: string;
+  appliedAt: string;
+  paymentId?: string;
+}
+
+/** Legacy applied notes without a breakdown were applied in full. */
+export function availableCredit(note: CreditDebitNote) {
+  if (note.kind !== "credit" || !["approved", "applied"].includes(note.status)) return 0;
+  if (note.status === "applied" && !note.appliedAmount) return 0;
+  return Math.max(0, Math.round((Number(note.amount) - (Number(note.appliedAmount) || 0)) * 100) / 100);
+}
+
 export async function list(clientId?: string) {
   if (clientId) {
     const { items } = await db.queryByGSI1(clientId, { entityType: "CreditDebitNote", limit: 500, reverse: true });
@@ -40,7 +63,7 @@ export async function list(clientId?: string) {
   return db.scanByType("CreditDebitNote", { limit: 2000 }) as Promise<CreditDebitNote[]>;
 }
 
-export async function get(id: string) { return db.getItem(`CD_NOTE#${id}`) as Promise<CreditDebitNote | null>; }
+export async function get(id: string) { return db.getItem(`CD_NOTE#${id}`, undefined, true) as Promise<CreditDebitNote | null>; }
 
 type NoteInput = Partial<CreditDebitNote> & { clientId: string; kind: "credit" | "debit"; noteNumber: string; amount: number };
 
@@ -50,6 +73,7 @@ export function buildNote(data: NoteInput, id: string, now: string): CreditDebit
     pk: `CD_NOTE#${id}`, sk: `CD_NOTE#${id}`,
     gsi1pk: `CLIENT#${data.clientId}`, gsi1sk: `CreditDebitNote#${now}`,
     entityType: "CreditDebitNote", id, clientId: data.clientId,
+    createdBy: data.createdBy ?? data.clientId, debtorId: data.debtorId ?? null,
     kind: data.kind, noteNumber: data.noteNumber, noteDate: data.noteDate || db.todayDate(),
     amount: data.amount, reason: data.reason || null,
     status: data.status || "pending",
@@ -74,9 +98,16 @@ export function buildNote(data: NoteInput, id: string, now: string): CreditDebit
   return item;
 }
 
-export async function create(data: NoteInput) {
+export async function create(data: NoteInput, actor?: WorkflowActor) {
   const item = buildNote(data, uuid(), db.nowISO());
-  await db.putItem(item);
+  const ok = await db.transactReplacements([
+    { item, expected: null },
+    auditWrite(actor ?? { userId: item.createdBy }, `${item.kind}_note.created`, item.id, {
+      entityType: "credit_debit_note", entityRef: item.noteNumber, status: item.status, amount: item.amount,
+      invoiceId: item.invoiceId, debtorId: item.debtorId, createdBy: item.createdBy, reason: item.reason,
+    }, item.createdAt),
+  ]);
+  if (!ok) throw new Error("The note was not saved. Please retry.");
   return item;
 }
 

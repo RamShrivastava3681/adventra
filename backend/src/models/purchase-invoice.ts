@@ -1,5 +1,6 @@
 import { v4 as uuid } from "uuid";
 import * as db from "../dynamodb.js";
+import { auditWrite, type WorkflowActor } from "./audit-log.js";
 import { inclusiveTotals } from "../lib/gst.js";
 import { PaymentTermsType, normalizePaymentTermsType, normalizeAdvancePct } from "../lib/payment-terms.js";
 
@@ -105,6 +106,10 @@ export interface PurchaseInvoice {
   documents: any[];
   /** Tracks the last date an overdue reminder email was sent (YYYY-MM-DD). Used by the daily reminder cron. */
   lastOverdueReminderDate: string | null;
+  createdBy?: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  readyForPaymentAt?: string;
   createdAt: string; updatedAt: string;
 }
 
@@ -120,7 +125,7 @@ export const PI_STATUSES = [
 export const PI_STATUS_LABELS: Record<string, string> = {
   draft: "Draft",
   verified: "Verified",
-  approved_for_payment: "Approved for Payment",
+  approved_for_payment: "Ready for payment",
   partially_paid: "Partially Paid",
   paid: "Paid",
   cancelled: "Cancelled",
@@ -202,7 +207,10 @@ export async function list(clientId?: string) {
 
 export async function get(id: string) { return db.getItem(`PURCHASE_INVOICE#${id}`) as Promise<PurchaseInvoice | null>; }
 
-export async function create(data: Partial<PurchaseInvoice> & { clientId: string; vendorId: string; invoiceNumber: string }) {
+export async function create(
+  data: Partial<PurchaseInvoice> & { clientId: string; vendorId: string; invoiceNumber: string },
+  actor?: WorkflowActor,
+) {
   const id = uuid(); const now = db.nowISO();
   const lines = computeLineTotals((data.lines ?? []) as PurchaseInvoiceLine[]);
   const totals = computeTotals(lines, data.freight ?? 0);
@@ -252,13 +260,25 @@ export async function create(data: Partial<PurchaseInvoice> & { clientId: string
     tallyInvoiceNumber: data.tallyInvoiceNumber || null,
     ewayBillNo: data.ewayBillNo || null,
     ewayBillDate: data.ewayBillDate || null,
+    createdBy: actor?.userId ?? data.clientId,
     documents: data.documents || [], createdAt: now, updatedAt: now,
   };
-  await db.putItem(item);
+  const ok = await db.transactReplacements([
+    { item, expected: null },
+    auditWrite(actor ?? { userId: data.clientId }, "purchase_invoice.created", id, {
+      entityType: "purchase_invoice", entityRef: item.invoiceNumber, amount, status: item.status,
+      supplier: item.supplierName, createdBy: item.createdBy,
+    }, now),
+  ]);
+  if (!ok) throw new Error("Purchase invoice was not recorded. Please retry.");
   return item;
 }
 
-export async function update(id: string, updates: Partial<PurchaseInvoice>) {
+export async function update(
+  id: string,
+  updates: Partial<PurchaseInvoice>,
+  workflow?: { original: PurchaseInvoice; actor: WorkflowActor },
+) {
   const patch: Record<string, any> = { updatedAt: db.nowISO() };
   const allowed = [
     "amount", "status", "paidDate", "dueDate", "expectedDate", "issueDate", "receivedDate",
@@ -284,7 +304,7 @@ export async function update(id: string, updates: Partial<PurchaseInvoice>) {
     updates.amountPaid !== undefined ||
     updates.amount !== undefined ||
     updates.creditAdjusted !== undefined;
-  const current = needsTotals || needsPayment ? await get(id) : null;
+  const current = workflow?.original ?? (needsTotals || needsPayment ? await get(id) : null);
 
   // Recompute line totals + document totals whenever lines/freight change.
   if (needsTotals) {
@@ -357,6 +377,25 @@ export async function update(id: string, updates: Partial<PurchaseInvoice>) {
     }
   }
 
+  if (workflow) {
+    const { actor, original } = workflow;
+    const now = db.nextVersion(original.updatedAt);
+    const approving = patch.status === "approved_for_payment" && original.status !== patch.status;
+    const item = {
+      ...original, ...patch, updatedAt: now, createdBy: original.createdBy ?? original.clientId,
+      ...(approving && { approvedBy: actor.userId!, approvedAt: now, readyForPaymentAt: now }),
+    };
+    const ok = await db.transactReplacements([
+      { item, expected: db.versionOf(original) },
+      auditWrite(actor, approving ? "purchase_invoice.approved" : "purchase_invoice.updated", id, {
+        entityType: "purchase_invoice", entityRef: original.invoiceNumber, createdBy: item.createdBy,
+        approvedBy: item.approvedBy ?? null, approvedAt: item.approvedAt ?? null,
+        prevStatus: original.status, status: item.status, amount: item.amount,
+      }, now),
+    ]);
+    if (!ok) throw Object.assign(new Error("Purchase invoice changed. Refresh before saving."), { status: 409 });
+    return item;
+  }
   return db.updateItem(`PURCHASE_INVOICE#${id}`, `PURCHASE_INVOICE#${id}`, patch);
 }
 

@@ -21,7 +21,7 @@ export function serializeReceiptVoucher(receipt: any, ctx: ReceiptBuildContext, 
     inv?.customerName ||
     inv?.consigneeName ||
     null)?.toString().replace(/\s+/g, " ").trim();
-  const amount = round2(Number(receipt.amount) || 0);
+  const amount = round2(Number(receipt.recordedAmount ?? receipt.amount) || 0);
   const buyerGstin = String(receipt.buyerGstin || inv?.buyerGstin || debtor?.gstin || "").trim().toUpperCase();
   const buyerState = receipt.buyerState || inv?.buyerState || debtor?.state || "";
   const buyerPostalCode =
@@ -47,13 +47,13 @@ export function serializeReceiptVoucher(receipt: any, ctx: ReceiptBuildContext, 
   // Customer entry: negative, ISDEEMEDPOSITIVE=No, amount = -amount, bill = Agst Ref
   const isAdvance = receipt.isAdvance || receipt.paymentType === "advance";
   const refName = inv?.invoiceNumber || receipt.invoiceNumber || `RCT-${receipt.id.slice(0, 8)}`;
-  b.add({
-    ledger: party || "UNKNOWN",
-    amount: -amount,
-    positive: false,
-    isParty: true,
-    bill: { name: refName, amount: -amount, type: isAdvance ? "Advance" : "Agst Ref" },
-  });
+  const allocations = receipt.allocations?.length ? receipt.allocations : [{ invoiceNumber: refName, amount }];
+  for (const allocation of allocations) {
+    b.add({
+      ledger: party || "UNKNOWN", amount: -allocation.amount, positive: false, isParty: true,
+      bill: { name: allocation.invoiceNumber, amount: -allocation.amount, type: isAdvance ? "Advance" : "Agst Ref" },
+    });
+  }
 
   if (receipt.collectionAccount) {
     warnings.push(`Collection account "${receipt.collectionAccount}" was noted in narration; configured bank ledger was used.`);

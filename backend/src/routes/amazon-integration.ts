@@ -1,6 +1,6 @@
 import { Router, Request, Response } from "express";
 import { authMiddleware } from "../middleware/auth.js";
-import { requireRole, effectiveListScope } from "../middleware/roles.js";
+import { requireRole, requireChannelSync, effectiveListScope } from "../middleware/roles.js";
 import * as db from "../dynamodb.js";
 import * as AuditLog from "../models/audit-log.js";
 import { config } from "../config.js";
@@ -852,7 +852,7 @@ router.get("/amazon/sync-logs", authMiddleware, async (req: Request, res: Respon
  * in the background. Poll GET /amazon/sync-status for progress.
  * Body: { module?: "orders"|"order-items"|"inventory"|"listings"|"returns"|"invoices"|"all" }
  */
-router.post("/amazon/sync", authMiddleware, async (req: Request, res: Response) => {
+router.post("/amazon/sync", authMiddleware, requireChannelSync, async (req: Request, res: Response) => {
   try {
     const clientId = amazonClientId(req);
     const { module, traceId: clientTraceId } = req.body || {};

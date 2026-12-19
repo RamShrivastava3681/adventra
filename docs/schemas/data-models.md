@@ -224,7 +224,9 @@ Manual movement reasons: `Opening stock`, `Stock adjustment`, `Damage`,
 | amount / grandTotal | number | | |
 | amountPaid | number | opt | Accumulated payments |
 | balanceDue | number | derived | |
-| status | string | opt | `draft`, `verified`, `approved_for_payment`, `partially_paid`, `paid`, `cancelled`, `disputed` |
+| status | string | opt | `draft`, `approved_for_payment`, `partially_paid`, `paid`, `cancelled`; `verified` remains optional |
+| createdBy / approvedBy | string | ro | Recorder and approver may be the same person |
+| approvedAt / readyForPaymentAt | ISO timestamp | ro | Set together at approval |
 | issueDate / dueDate / paidDate / fundedDate | ISO date | opt | |
 | paymentReference | string | opt | UTR |
 | linkedSupplierProformaId / Number | string | opt | |
@@ -363,7 +365,10 @@ Manual movement reasons: `Opening stock`, `Stock adjustment`, `Damage`,
 | salesOrderId / salesOrderNumber | string | opt | |
 | proformaId / proformaNumber | string | opt | |
 | invoiceId / invoiceNumber | string | opt | |
-| amount | number | req | |
+| amount | number | req | Original proof amount, retained on verification |
+| recordedAmount / paymentId | number / string | ro | Actual cash received and reference to the posted payment |
+| paymentStatus / allocationStatus | string | ro | `recorded`; `unallocated`, `partially_allocated` or `fully_allocated` |
+| allocations / remaining | array / number | ro | Invoice references and amounts, plus the balance in Finance exceptions |
 | utr | string | opt | |
 | paymentMode | string | opt | |
 | proofName / proofUrl | string | opt | |

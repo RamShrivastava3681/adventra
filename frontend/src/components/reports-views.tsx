@@ -15,7 +15,8 @@ import {
   printPdfHtml,
   type ExportHeading,
 } from "@/lib/reports-export";
-import { fmtNum } from "@/lib/reports-registry";
+import { fmtNum, type ReportId } from "@/lib/reports-registry";
+import { ReportSourceLink } from "@/components/reports-shell";
 
 const inputCls =
   "w-full rounded-md border border-border bg-input px-3 py-2 text-sm text-foreground outline-none transition-all focus:border-primary/50 focus:ring-2 focus:ring-primary/10";
@@ -142,8 +143,10 @@ export function PortfolioSummaryTable({ rows }: { rows: any[] }) {
           </thead>
           <tbody>
             {rows.map((r: any, i: number) => (
-              <tr key={r.buyer_id ?? i} className="border-b border-border/60 hover:bg-muted/30">
-                <td className="px-3 py-2.5 text-left font-medium">{r.buyer}</td>
+              <tr key={r.buyer_id ?? i} className="relative border-b border-border/60 hover:bg-muted/30">
+                <td className="px-3 py-2.5 text-left font-medium">
+                  <ReportSourceLink report="portfolio" id={r.buyer_id}>{r.buyer}</ReportSourceLink>
+                </td>
                 <td className="px-3 py-2.5 text-right num">{r.invoices}</td>
                 <td className="px-3 py-2.5 text-right num">{fmtMoney(r.value)}</td>
                 <td className="px-3 py-2.5 text-right num text-sem-success">
@@ -218,7 +221,7 @@ export async function exportPortfolioPdf(heading: ExportHeading, data: any) {
 
 interface StmtSection {
   label: string;
-  items: Array<{ label: string; amount: number }>;
+  items: Array<{ label: string; amount: number; source?: ReportId; id?: string }>;
   total: number;
 }
 
@@ -245,10 +248,12 @@ function SectionBlock({
         )}
         {section.items.map((it) => (
           <div
-            key={`${title}-${it.label}`}
-            className="flex items-center justify-between gap-4 py-1 text-sm"
+            key={it.id ?? `${title}-${it.label}`}
+            className="relative flex items-center justify-between gap-4 py-1 text-sm"
           >
-            <span className="min-w-0 truncate text-muted-foreground">{it.label}</span>
+            <span className="min-w-0 truncate text-muted-foreground">
+              {it.source ? <ReportSourceLink report={it.source} id={it.id}>{it.label}</ReportSourceLink> : it.label}
+            </span>
             <span className="shrink-0 font-mono text-xs">{acct(it.amount)}</span>
           </div>
         ))}

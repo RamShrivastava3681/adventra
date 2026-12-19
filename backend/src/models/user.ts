@@ -18,6 +18,8 @@ const KNOWN_ROLES = [
   "client",
   "sales_rep",
   "operations",
+  "procurement",
+  "warehouse",
   "checker",
   "treasury",
   "reporting_manager",
@@ -214,6 +216,14 @@ export async function signup(req: Request, res: Response) {
     console.error("[Auth] Signup error:", err);
     return res.status(500).json({ error: "Signup failed" });
   }
+}
+
+/** Fresh confirmation for one sensitive action. Does not issue a session. */
+export async function confirmAdminPassword(userId: string, password: unknown) {
+  if (typeof password !== "string" || !password || password.length > MAX_PASSWORD) return false;
+  const user = await db.getItem(`USER#${userId}`, undefined, true);
+  if (!user?.passwordHash || !user.roles?.some((r: string) => r === "factor_admin" || r === "super_admin")) return false;
+  return bcrypt.compare(password, user.passwordHash);
 }
 
 export async function login(req: Request, res: Response) {

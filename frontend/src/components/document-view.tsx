@@ -204,7 +204,7 @@ export function InvoiceDetailModal({
   const net = Number(i.amount ?? Math.max(0, gross - advance));
   const amountReceived = Number(i.amount_received ?? i.amount_paid ?? 0);
   const balance = isSale
-    ? Math.max(0, net - amountReceived)
+    ? Math.max(0, net - amountReceived - Number(i.credit_applied ?? 0))
     : i.balance_due != null
       ? Math.max(0, Number(i.balance_due))
       : Math.max(0, net - amountReceived);

@@ -1,3 +1,4 @@
+import { recordViewSearch, useReportRecord } from "@/hooks/useReportRecord";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
@@ -56,6 +57,7 @@ import {
 
 export const Route = createFileRoute("/app/suppliers")({
   component: SuppliersPage,
+  validateSearch: recordViewSearch,
 });
 
 // Supplier/vendor master edits feed every purchase form's terms prefill —
@@ -177,6 +179,8 @@ export function SuppliersPage() {
       return (data ?? []).reverse() as Supplier[];
     },
   });
+
+  useReportRecord("/app/suppliers", suppliersQ.data, setViewing);
 
   const invoicesQ = useQuery({
     queryKey: ["purchase-invoices-by-supplier"],

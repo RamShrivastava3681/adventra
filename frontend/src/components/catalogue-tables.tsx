@@ -515,7 +515,7 @@ export function ProductsTable({
   onAddColour: (m: Product) => void;
   onAddSize: (c: Product) => void;
   onEditPrices: (p: Product) => void;
-  onDelete: (p: Product) => void;
+  onDelete?: (p: Product) => void;
   onViewSellables?: (m: Product) => void;
   pager: React.ReactNode;
 }) {
@@ -582,7 +582,7 @@ export function ProductsTable({
             {pageItems.map((r) => {
               const m = r.master;
               const isOpen = expanded.has(m.id);
-              const isEditing = editingSku === m.id;
+              const isEditing = canWrite && editingSku === m.id;
               return (
                 <Fragment key={m.id}>
                   <tr
@@ -704,12 +704,14 @@ export function ProductsTable({
                                 <Eye className="h-3.5 w-3.5" /> View Sellable SKUs
                               </DropdownMenuItem>
                             )}
-                            <DropdownMenuItem
-                              onClick={() => onDelete(m)}
-                              className="text-destructive focus:text-destructive"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" /> Delete Master SKU
-                            </DropdownMenuItem>
+                            {onDelete && (
+                              <DropdownMenuItem
+                                onClick={() => onDelete(m)}
+                                className="text-destructive focus:text-destructive"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" /> Archive Master SKU
+                              </DropdownMenuItem>
+                            )}
                           </RowMenu>
                         )}
                       </div>
@@ -889,7 +891,7 @@ export function SellableTable({
   onCreate: () => void;
   onViewMaster: (m: Product) => void;
   onEditPrices: (p: Product) => void;
-  onDelete: (p: Product) => void;
+  onDelete?: (p: Product) => void;
   pager: React.ReactNode;
 }) {
   if (loading) return <TableSkeleton rows={8} cols={10} />;
@@ -1040,12 +1042,14 @@ export function SellableTable({
                           <DropdownMenuItem onClick={() => onEditPrices(r.item)}>
                             <Pencil className="h-3.5 w-3.5" /> Edit prices
                           </DropdownMenuItem>
-                          <DropdownMenuItem
-                            onClick={() => onDelete(r.item)}
-                            className="text-destructive focus:text-destructive"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" /> Delete sellable SKU
-                          </DropdownMenuItem>
+                          {onDelete && (
+                            <DropdownMenuItem
+                              onClick={() => onDelete(r.item)}
+                              className="text-destructive focus:text-destructive"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" /> Archive sellable SKU
+                            </DropdownMenuItem>
+                          )}
                         </RowMenu>
                       )}
                     </div>

@@ -1,3 +1,4 @@
+import { recordViewSearch, useReportRecord } from "@/hooks/useReportRecord";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, useMemo } from "react";
@@ -24,6 +25,7 @@ import { TransactionFilters, type TxFiltersConfig } from "@/components/transacti
 
 export const Route = createFileRoute("/app/expenses")({
   component: ExpensesPage,
+  validateSearch: recordViewSearch,
 });
 
 const CATS = [
@@ -52,6 +54,8 @@ export function ExpensesPage() {
       return data.reverse();
     },
   });
+
+  useReportRecord("/app/expenses", expensesQ.data, setViewing);
 
   const remove = useMutation({
     mutationFn: async (id: string) => {

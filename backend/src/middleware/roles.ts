@@ -20,6 +20,9 @@ export function requireRole(...roles: string[]) {
 }
 
 export const requireAdmin = requireRole("factor_admin");
+// Operations is a broader workflow role, not an implicit grant to edit master data.
+export const requireProductEditor = requireRole("factor_admin", "super_admin", "procurement", "warehouse");
+export const requireChannelSync = requireRole("operations", "factor_admin", "super_admin");
 // User-management & monitoring endpoints — only the super admin passes.
 export const requireSuperAdmin = requireRole("super_admin");
 export const requireChecker = requireRole("checker", "factor_admin");
@@ -41,6 +44,8 @@ const STAFF_ROLES = [
   "checker",
   "treasury",
   "operations",
+  "procurement",
+  "warehouse",
   "sales_rep",
   "reporting_manager",
 ];

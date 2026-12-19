@@ -171,7 +171,8 @@ function areaForTask(task: ApiRow): string {
 }
 
 function isTaskOverdue(task: ApiRow, today: string): boolean {
-  if (pick(task, "overdue") === true) return true;
+  const overdue = pick(task, "overdue");
+  if (typeof overdue === "boolean") return overdue;
   const due = str(pick(task, "dueDate", "due_date")).slice(0, 10);
   return Boolean(due) && due < today;
 }
