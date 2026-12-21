@@ -148,6 +148,15 @@ export function serializeSalesVoucher(inv: any, ctx: SalesBuildContext) {
         : intra
           ? 0
           : gstAmount;
+
+    // Validate: inclusive line total must equal taxable value + GST.
+    const inclusiveCheck = round2(taxableValue + gstAmount);
+    if (Math.abs(inclusiveCheck - round2(lineAmount)) > 0.01) {
+      errors.push(
+        `Line "${line.name || line.sku || "item"}" tax breakdown does not reconcile: taxable ${taxableValue.toFixed(2)} + GST ${gstAmount.toFixed(2)} = ${inclusiveCheck.toFixed(2)} vs inclusive total ${round2(lineAmount).toFixed(2)}.`,
+      );
+    }
+
     taxableTotal = round2(taxableTotal + taxableValue);
     gstTotal = round2(gstTotal + gstAmount);
     const bucket = byRate.get(rateValue) || { taxable: 0, gst: 0, cgst: 0, sgst: 0, igst: 0 };
@@ -159,19 +168,23 @@ export function serializeSalesVoucher(inv: any, ctx: SalesBuildContext) {
     byRate.set(rateValue, bucket);
 
     const product = ctx.productsById.get(line.productId);
-    const stockItem = product?.name
-      ? String(product.name).replace(/\s+/g, " ").trim()
-      : String(line.name || line.sku || "").replace(/\s+/g, " ").trim();
+    // Tally item is keyed by SKU + GST rate so the same physical product sold
+    // at two different GST rates exports as two separate items (e.g.
+    // "Jacket - 5%" and "Jacket - 18%") and is not re-slabbed by the master.
+    const sku = String(
+      line.sku || product?.sku || product?.name || line.name || "Item",
+    ).replace(/\s+/g, " ").trim();
+    const stockItem = `${sku} - ${rateValue}%`;
     if (!product) {
-      errors.push(`Referenced master missing — stock item "${line.name || line.sku || "unknown"}".`);
-    } else if (!stockItem) {
+      errors.push(`Referenced master missing — stock item "${sku}".`);
+    } else if (!sku || sku === "Item") {
       errors.push("SKU name is missing.");
     }
     if (rateValue > 0 && !(product?.hsnCode || line.hsnCode)) {
-      errors.push(`HSN code is missing for stock item "${stockItem || line.name || line.sku || "unknown"}".`);
+      errors.push(`HSN code is missing for stock item "${stockItem}".`);
     }
     if (!line.unit && !product?.unitOfMeasure) {
-      errors.push(`Unit of measure is missing for stock item "${stockItem || line.name || "unknown"}".`);
+      errors.push(`Unit of measure is missing for stock item "${stockItem}".`);
     }
     const unit = ctx.unitFor(line.unit || product?.unitOfMeasure, config.defaultUnit);
 
@@ -184,6 +197,7 @@ export function serializeSalesVoucher(inv: any, ctx: SalesBuildContext) {
       : [{ head: "IGST", rate: rateValue }];
 
     const exUnit = round2(taxableValue / qtyValue);
+    const inclUnit = round2(lineAmount / qtyValue);
 
     b.addInventory({
       stockItem,
@@ -193,7 +207,7 @@ export function serializeSalesVoucher(inv: any, ctx: SalesBuildContext) {
       quantity: qtyValue,
       unit,
       rateValue: exUnit,
-      inclRateValue: round2(lineAmount / qtyValue),
+      inclRateValue: inclUnit,
       positive: false,
       godown: config.godownName,
       batch: config.batchName || "Primary Batch",

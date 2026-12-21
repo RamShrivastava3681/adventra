@@ -289,10 +289,68 @@ describe("Voucher Serializers", () => {
     expect(res.xml).toContain("<AMOUNT>454.05</AMOUNT>");
     expect(res.xml).not.toContain("<LEDGERNAME>CGST Output</LEDGERNAME>");
     expect(res.xml).not.toContain("<LEDGERNAME>SGST Output</LEDGERNAME>");
-    expect(res.xml).toContain("<STOCKITEMNAME>Men Running Shoes Lightweight Navy Black 36</STOCKITEMNAME>");
+    expect(res.xml).toContain("<STOCKITEMNAME>Men Running Shoes Lightweight Navy Black 36 - 5%</STOCKITEMNAME>");
     expect(res.xml).toContain("<AMOUNT>9080.95</AMOUNT>");
     expect(res.xml).toContain("<LEDGERNAME>Sales Account</LEDGERNAME>");
     expect(res.xml).toContain("<GSTRATEDUTYHEAD>IGST</GSTRATEDUTYHEAD>");
+  });
+
+  it("keeps the same SKU at two different GST rates as separate Tally items", () => {
+    const invoice = {
+      id: "inv-jkt-dual",
+      invoiceNumber: "ADV-DUAL-001",
+      issueDate: "2026-10-01",
+      debtorId: "d2",
+      customerName: "Sunrise Traders",
+      placeOfSupply: "Uttar Pradesh",
+      consigneePlace: "Noida",
+      grandTotal: 5200,
+      subtotal: 4658.59,
+      gstTotal: 541.41,
+      lines: [
+        {
+          productId: "jkt",
+          sku: "Jacket",
+          name: "Jacket",
+          quantity: 1,
+          unitPrice: 2400,
+          gstRate: 5,
+          unit: "pics",
+          hsnCode: "6103",
+        },
+        {
+          productId: "jkt",
+          sku: "Jacket",
+          name: "Jacket",
+          quantity: 1,
+          unitPrice: 2800,
+          gstRate: 18,
+          unit: "pics",
+          hsnCode: "6103",
+        },
+      ],
+    };
+
+    const res = serializeSalesVoucher(invoice, {
+      ...sharedCtx,
+      productsById: new Map([
+        ...sharedCtx.productsById,
+        ["jkt", { id: "jkt", name: "Jacket", description: "Jacket", hsnCode: "6103", unitOfMeasure: "pics", gstRate: 18 }],
+      ]),
+      partyStateForInvoice: () => "Uttar Pradesh",
+    });
+
+    expect(res.errors).toHaveLength(0);
+    expect(res.xml).toContain("<STOCKITEMNAME>Jacket - 5%</STOCKITEMNAME>");
+    expect(res.xml).toContain("<STOCKITEMNAME>Jacket - 18%</STOCKITEMNAME>");
+    expect(res.xml).toContain("<RATE>2285.7100/pics</RATE>");
+    expect(res.xml).toContain("<INCLVATRATE>2400.0000/pics</INCLVATRATE>");
+    expect(res.xml).toContain("<GSTRATE>2.50</GSTRATE>");
+    expect(res.xml).toContain("<RATE>2372.8800/pics</RATE>");
+    expect(res.xml).toContain("<INCLVATRATE>2800.0000/pics</INCLVATRATE>");
+    expect(res.xml).toContain("<GSTRATE>9</GSTRATE>");
+    expect(res.xml).toContain("<AMOUNT>-5200.00</AMOUNT>");
+    expect(res.xml).not.toContain("2491.52");
   });
 
   it("exports mixed GST-inclusive invoice lines with the same taxable and GST totals", () => {
