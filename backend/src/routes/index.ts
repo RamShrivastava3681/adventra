@@ -3594,8 +3594,8 @@ router.post("/invoices/:id/issue", authMiddleware, async (req, res) => {
         .status(400)
         .json({ error: "Confirm the sales order before issuing this invoice" });
     }
-    const updated = await Invoice.transitionDraft(current, "approved", req.user!);
-    if (!updated) return res.status(409).json({ error: "Draft has changed. Refresh before issuing it." });
+    const drafted = await Invoice.transitionDraft(current, "approved", req.user!);
+    if (!drafted) return res.status(409).json({ error: "Draft has changed. Refresh before issuing it." });
     const compliance = await resolveInvoiceCompliance(current, current.clientId);
     if (compliance.report.errors.length) {
       return res.status(400).json({
@@ -8458,9 +8458,6 @@ ${calc.totals.groupedRoundOffAdjustment !== 0 ? `
 async function buildInvoiceTallyBuffer(
   inv: any,
   clientId: string,
-): Promise<{ pdf: Buffer; number: string; grandTotal: number }> {
-  const approvedForPrint = ["issued", "approved", "paid", "partially_paid", "overdue", "funded", "settled"].includes(inv.status);
-  const { seller, bank, bankRaw, declarationRaw } = await resolveTallySellerParts(clientId, approvedForPrint);
 ): Promise<{ pdf: Buffer; number: string; grandTotal: number; calc: any; data: any }> {
   const resolved = await resolveInvoiceCompliance(inv, clientId);
   if (resolved.report.errors.length) {
@@ -11516,18 +11513,6 @@ router.put("/invoice-templates", authMiddleware, requireRole("client", "factor_a
     const result = await Combined.upsertTemplate(data, req.user!);
     if (!result) return res.status(409).json({ error: "Template changed. Reload and try again." });
     res.set("Cache-Control", "no-store").json(Combined.maskedTemplate(result));
-  } catch {
-    res.status(500).json({ error: "Could not save invoice template" });
-    const ifsc = String(req.body?.bankIfsc ?? req.body?.bank_ifsc ?? "").trim();
-    if (ifsc && !isValidIfsc(ifsc)) {
-      return res.status(400).json({ error: "Bank IFSC code is invalid" });
-    }
-    res.json(
-      await Combined.upsertTemplate({
-        ...req.body,
-        clientId: req.user!.userId,
-      }),
-    );
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }

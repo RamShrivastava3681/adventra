@@ -133,7 +133,7 @@ beforeEach(async () => {
     taxId: "27AAACW0000A1Z5",
     companyState: "Maharashtra",
     companyStateCode: "27",
-  });
+  }, { userId: CLIENT, email: "finance@whizunik" });
   await Tally.saveConfig(CLIENT, {
     companyName: "WhizUnik Legal Name",
     homeState: "Maharashtra",
