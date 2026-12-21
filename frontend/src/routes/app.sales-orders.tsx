@@ -1503,6 +1503,12 @@ function SOModal({
         unit_price: number;
         discount_pct: number | null;
         gst_rate: number | null;
+        price_source: "LISTED" | "MANUAL";
+        price_mode: "INCLUSIVE" | "EXCLUSIVE";
+        entered_price: number | null;
+        override_reason: string | null;
+        listed_price_at_selection: number | null;
+        listed_gst_rate_at_selection: number | null;
         notes: string | null;
       }> = [];
       for (const l of lines) {
@@ -1522,6 +1528,12 @@ function SOModal({
             unit_price: 0,
             discount_pct: null,
             gst_rate: null,
+            price_source: "LISTED",
+            price_mode: "INCLUSIVE",
+            entered_price: null,
+            override_reason: null,
+            listed_price_at_selection: null,
+            listed_gst_rate_at_selection: null,
             notes: l.notes.trim() || null,
           });
           continue;
@@ -1541,6 +1553,12 @@ function SOModal({
             unit_price: Number(s.unitPrice) || 0,
             discount_pct: s.discountPct ? Number(s.discountPct) : null,
             gst_rate: s.gstRate ? Number(s.gstRate) : null,
+            price_source: s.priceSource ?? "LISTED",
+            price_mode: s.priceMode ?? "INCLUSIVE",
+            entered_price: s.enteredPrice ? Number(s.enteredPrice) : null,
+            override_reason: s.overrideReason?.trim() || null,
+            listed_price_at_selection: s.listedPriceAtSelection != null ? Number(s.listedPriceAtSelection) : null,
+            listed_gst_rate_at_selection: s.listedGstRateAtSelection != null ? Number(s.listedGstRateAtSelection) : null,
             notes: l.notes.trim() || null,
           });
         }

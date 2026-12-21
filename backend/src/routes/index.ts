@@ -41,11 +41,14 @@ const requireStockWriter = requireRole("operations", "client", "factor_admin", "
 // GRNs: same writers; a checker may also act (over-receipt approval).
 const requireGrnWriter = requireRole("operations", "client", "checker", "factor_admin", "super_admin");
 import {
+  calcFromExclusive,
+  calcFromInclusive,
   determineGstType,
   exGstPrice,
   gstRateComponents,
   inclusiveTotals,
   round2,
+  splitGstByTaxType,
   splitGstInclusive,
 } from "../lib/gst.js";
 import {
@@ -6843,6 +6846,7 @@ async function validateGoodsSOLines(
   if (lines.length === 0) throw new Error("Add at least one product line");
   const products = await Product.list(clientId);
   const productById = new Map(products.map((p: any) => [p.id, p]));
+  const seenKeys = new Set<string>();
   for (const l of lines) {
     if (!l.productId)
       throw new Error("Every line must select a product from the catalogue");
@@ -6850,39 +6854,141 @@ async function validateGoodsSOLines(
       throw new Error("Every SKU must come from the product catalogue");
     if (!(Number(l.orderedQty) > 0))
       throw new Error("Ordered quantity must be greater than zero");
-    if (Number(l.unitPrice) < 0)
-      throw new Error(
-        "Unit selling price must be greater than or equal to zero",
-      );
-    if (
-      l.discountPct !== undefined &&
-      l.discountPct !== null &&
-      l.discountPct !== ""
-    ) {
-      const d = Number(l.discountPct);
-      if (!Number.isFinite(d) || d < 0 || d > 100) {
-        throw new Error("Discount must be a percentage between 0 and 100");
-      }
-    }
-    applyVariantSnapshot(l, productById.get(l.productId));
-    // Server-owned print snapshots (code/MRP/HSN): always refreshed from the
-    // catalogue so the Tally-style SO PDF prints catalogue truth.
-    // (Colour/size are handled by applyVariantSnapshot above.)
     const soProduct = productById.get(l.productId) as any;
-    if (soProduct) {
-      l.productCode = soProduct.model || soProduct.sku || null;
-      l.mrp = soProduct.mrp ?? null;
-      const hsn = soProduct.hsnCode ?? soProduct.hsn_code ?? null;
-      if (hsn) l.hsnCode = hsn;
+    const catalogueUnitPrice = Number(soProduct?.unitPrice) || 0;
+    const catalogueGstRate = Number(soProduct?.gstRate) || 0;
+    const catalogueHsn = soProduct.hsnCode ?? soProduct.hsn_code ?? null;
+    const catalogueMrp = soProduct.mrp ?? null;
+    const priceSource = l.priceSource === "MANUAL" ? "MANUAL" : "LISTED";
+    const priceMode = l.priceMode === "EXCLUSIVE" ? "EXCLUSIVE" : "INCLUSIVE";
+
+    // ── LISTED: snapshot catalogue price & GST; they become read-only here. ──
+    let enteredPrice: number;
+    let gstRate: number;
+    let overrideReason: string | undefined;
+    let changedBy: string | undefined;
+    let changedAt: string | undefined;
+
+    if (priceSource === "LISTED") {
+      enteredPrice = catalogueUnitPrice;
+      gstRate = catalogueGstRate;
+      overrideReason = undefined;
+    } else {
+      // ── MANUAL: one price entered, the other calculated. Reason required. ──
+      if (!l.overrideReason || !String(l.overrideReason).trim()) {
+        throw new Error(
+          `Override reason is required for manual pricing on "${l.name || l.sku || l.productId}".`,
+        );
+      }
+      const rawPrice = Number(l.enteredPrice);
+      if (!Number.isFinite(rawPrice) || rawPrice < 0) {
+        throw new Error(
+          `Unit selling price must be greater than or equal to zero for "${l.name || l.sku || l.productId}".`,
+        );
+      }
+      enteredPrice = rawPrice;
+      gstRate = Number(l.gstRate);
+      if (!Number.isFinite(gstRate) || gstRate < 0 || gstRate > 100) {
+        throw new Error(
+          `GST rate must be between 0 and 100% for "${l.name || l.sku || l.productId}".`,
+        );
+      }
+      overrideReason = String(l.overrideReason).trim();
+      changedBy = l.changedBy || null;
+      changedAt = l.changedAt || db.nowISO();
     }
-    // GST is resolved per customer segment via the central rule table. With no
-    // segment override configured this returns the catalogue/line rate, but the
-    // hook lets segment-specific rates (e.g. Defence) apply without touching
-    // every line here.
-    const catalogueRate =
-      (soProduct as any)?.gstRate ?? l.gstRate ?? null;
-    const segmentRate = GoodsSO.gstRateFor(customerType ?? null, catalogueRate);
-    if (segmentRate !== null) l.gstRate = segmentRate;
+
+    // GST resolved per customer segment (Defence 0%, etc.).
+    const effectiveGstRate =
+      GoodsSO.gstRateFor(customerType ?? null, gstRate) ?? gstRate;
+
+    // Compute inclusive/exclusive prices and the tax breakdown using the
+    // effective GST rate. One price entered; the other calculated from it.
+    let inclusiveUnitPrice: number;
+    let taxableUnitPrice: number;
+    let gstAmountPerUnit: number;
+    if (priceMode === "EXCLUSIVE") {
+      const calc = calcFromExclusive(enteredPrice, effectiveGstRate);
+      inclusiveUnitPrice = calc.inclusivePrice;
+      taxableUnitPrice = calc.taxableValue;
+      gstAmountPerUnit = calc.gstAmount;
+    } else {
+      const calc = calcFromInclusive(enteredPrice, effectiveGstRate);
+      inclusiveUnitPrice = calc.inclusivePrice;
+      taxableUnitPrice = calc.taxableValue;
+      gstAmountPerUnit = calc.gstAmount;
+    }
+
+    const unitPrice = inclusiveUnitPrice; // stored line price is GST-inclusive
+    const discountPct =
+      l.discountPct === undefined || l.discountPct === null
+        ? null
+        : Math.min(100, Math.max(0, Number(l.discountPct) || 0));
+    const discFactor = 1 - (discountPct ?? 0) / 100;
+    const orderedQty = Number(l.orderedQty) || 0;
+    const lineTotal = round2(inclusiveUnitPrice * orderedQty * discFactor);
+    const taxableValue = round2(taxableUnitPrice * orderedQty * discFactor);
+    const gstAmount = round2(gstAmountPerUnit * orderedQty * discFactor);
+    const split = splitGstByTaxType(gstAmount, "CGST_SGST");
+    const cgstAmount = split.cgstAmount;
+    const sgstAmount = split.sgstAmount;
+    const igstAmount = split.igstAmount;
+
+    // Keep separate lines whenever price/mode/GST/HSN differs — never merge on SKU alone.
+    const lineKey = [
+      l.productId,
+      priceSource,
+      priceMode,
+      round2(inclusiveUnitPrice),
+      round2(taxableUnitPrice),
+      gstRate,
+      String(catalogueHsn ?? ""),
+    ].join("|");
+    if (seenKeys.has(lineKey)) {
+      throw new Error(
+        `Duplicate line for "${l.name || l.sku || l.productId}" with the same price, mode and GST rate.`,
+      );
+    }
+    seenKeys.add(lineKey);
+
+    applyVariantSnapshot(l, soProduct);
+    // Server-owned print snapshots: refreshed from catalogue so PDF/Tally print catalogue truth.
+    l.productCode = soProduct.model || soProduct.sku || null;
+    l.mrp = catalogueMrp ?? null;
+    if (catalogueHsn) l.hsnCode = catalogueHsn;
+    // Colour/size are handled by applyVariantSnapshot above.
+
+    Object.assign(l, {
+      productId: l.productId,
+      sku: soProduct.sku ?? null,
+      name: (soProduct.name ?? l.name) || "",
+      unit: (soProduct.unitOfMeasure ?? l.unit) || "piece",
+      orderedQty,
+      dispatchedQty: l.dispatchedQty ?? 0,
+      unitPrice,
+      discountPct,
+      gstRate: effectiveGstRate,
+      priceSource,
+      priceMode,
+      enteredPrice,
+      inclusiveUnitPrice,
+      taxableUnitPrice,
+      taxableValue,
+      gstAmount,
+      cgstAmount,
+      sgstAmount,
+      igstAmount,
+      listedPriceAtSelection:
+        priceSource === "LISTED" ? catalogueUnitPrice : l.listedPriceAtSelection,
+      listedGstRateAtSelection:
+        priceSource === "LISTED" ? catalogueGstRate : l.listedGstRateAtSelection,
+      overrideReason,
+      changedBy,
+      changedAt,
+      hsnCode: l.hsnCode || null,
+      lineTotal: round2(lineTotal),
+      notes: l.notes || null,
+    });
   }
   return lines;
 }

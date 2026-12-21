@@ -37,6 +37,18 @@ export type SizeDraft = {
   mrp: string;
   dispatchedQty?: number;
   receivedQty?: number;
+  /** Pricing source: LISTED (catalogue snapshot, locked) or MANUAL (overridden). */
+  priceSource: "LISTED" | "MANUAL";
+  /** Whether enteredPrice is tax-inclusive or tax-exclusive. */
+  priceMode: "INCLUSIVE" | "EXCLUSIVE";
+  /** The one price the user enters; the other is calculated by the server. */
+  enteredPrice: string;
+  /** Mandatory reason when priceSource is MANUAL. */
+  overrideReason: string;
+  /** Snapshot of the catalogue unit price when LISTED was selected. */
+  listedPriceAtSelection?: number;
+  /** Snapshot of the catalogue GST rate when LISTED was selected. */
+  listedGstRateAtSelection?: number;
 };
 
 export type MultiSizeLineDraft = {
@@ -211,6 +223,12 @@ export function groupLinesToMultiSizeDrafts(
         mrp: l.mrp != null ? String(l.mrp) : p?.mrp != null ? String(p.mrp) : root?.mrp != null ? String(root.mrp) : "",
         dispatchedQty: l.dispatched_qty ?? l.dispatchedQty ?? 0,
         receivedQty: l.received_qty ?? l.receivedQty ?? 0,
+        priceSource: l.price_source ?? l.priceSource ?? "LISTED",
+        priceMode: l.price_mode ?? l.priceMode ?? "INCLUSIVE",
+        enteredPrice: l.entered_price != null ? String(l.entered_price) : l.enteredPrice != null ? String(l.enteredPrice) : String(l.unit_price ?? l.unitPrice ?? ""),
+        overrideReason: l.override_reason ?? l.overrideReason ?? "",
+        listedPriceAtSelection: l.listed_price_at_selection ?? l.listedPriceAtSelection,
+        listedGstRateAtSelection: l.listed_gst_rate_at_selection ?? l.listedGstRateAtSelection,
       };
     });
 
@@ -531,6 +549,12 @@ export function MultiSizeLineCard({
       unit: parentUnit || child.unit_of_measure || "piece",
       hsnCode: parentHsn || clean(child.hsn_code ?? child.hsnCode),
       mrp: parentMrp || (child.mrp != null ? String(child.mrp) : ""),
+      priceSource: "LISTED",
+      priceMode: "INCLUSIVE",
+      enteredPrice: parentPrice || (child.unit_cost != null ? String(child.unit_cost) : child.unit_price != null ? String(child.unit_price) : ""),
+      overrideReason: "",
+      listedPriceAtSelection: parentPrice ? Number(parentPrice) : undefined,
+      listedGstRateAtSelection: parentGstRate ? Number(parentGstRate) : undefined,
     };
     setSizesState([...sizes, newSize]);
   };
@@ -554,6 +578,12 @@ export function MultiSizeLineCard({
         unit: parentUnit || child?.unit_of_measure || "piece",
         hsnCode: parentHsn || clean(child?.hsn_code ?? child?.hsnCode),
         mrp: parentMrp || (child?.mrp != null ? String(child.mrp) : ""),
+        priceSource: "LISTED",
+        priceMode: "INCLUSIVE",
+        enteredPrice: parentPrice || (child?.unit_cost != null ? String(child.unit_cost) : child?.unit_price != null ? String(child.unit_price) : ""),
+        overrideReason: "",
+        listedPriceAtSelection: parentPrice ? Number(parentPrice) : undefined,
+        listedGstRateAtSelection: parentGstRate ? Number(parentGstRate) : undefined,
       };
     });
     setSizesState([...sizes, ...added]);
@@ -874,8 +904,9 @@ export function MultiSizeLineCard({
                   <th className="py-2.5 px-3">Size</th>
                   <th className="py-2.5 px-2">SKU</th>
                   <th className="py-2.5 px-2 w-24 text-right">Qty</th>
-                  <th className="py-2.5 px-2 w-28 text-right">Unit Price (₹)</th>
-                  <th className="py-2.5 px-2 w-20 text-right">GST %</th>
+                  <th className="py-2.5 px-2 w-30 text-right">Unit Price (₹)</th>
+                  <th className="py-2.5 px-2 w-16 text-right">GST %</th>
+                  <th className="py-2.5 px-2 w-26 text-center">Pricing Source</th>
                   <th className="py-2.5 px-2 w-20 text-right">Stock</th>
                   <th className="py-2.5 px-3 w-28 text-right">Line Total (₹)</th>
                   <th className="py-2.5 px-2 w-10 text-center"></th>
@@ -914,9 +945,96 @@ export function MultiSizeLineCard({
                         )}
                       </td>
                       <td className="py-2 px-2 text-right">
-                        <span className="font-mono text-xs tabular-nums text-foreground">
-                          {r.unitPrice ? `₹${Number(r.unitPrice).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "—"}
-                        </span>
+                        {r.priceSource === "MANUAL" ? (
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            className="h-8 w-full rounded-md border border-border bg-input px-2 text-right text-xs text-foreground font-mono tabular-nums focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary disabled:opacity-60"
+                            value={r.enteredPrice}
+                            onChange={(e) => setSizeField(r.id, "enteredPrice", e.target.value)}
+                            disabled={disabled}
+                            placeholder="0.00"
+                          />
+                        ) : (
+                          <span className="font-mono text-xs tabular-nums text-foreground">
+                            {r.unitPrice ? `₹${Number(r.unitPrice).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "—"}
+                          </span>
+                        )}
+                        <span className="text-[9px] text-muted-foreground font-medium ml-1">(inclusive)</span>
+                        <div className="flex items-center gap-1 mt-1">
+                          <label className="text-[10px] text-muted-foreground font-medium">Source</label>
+                          <div className="inline-flex items-center rounded-md border border-border bg-input px-1">
+                            <button
+                              type="button"
+                              onClick={() => setSizeField(r.id, "priceSource", "LISTED")}
+                              disabled={disabled || r.priceSource === "LISTED"}
+                              className={cn(
+                                "px-1.5 py-0.5 text-xs font-medium transition-colors border-x border-border/40 last:rounded-r-md first:rounded-l-md",
+                                r.priceSource === "LISTED"
+                                  ? "bg-primary text-primary-foreground border-primary"
+                                  : "text-muted-foreground hover:text-primary",
+                              )}
+                            >
+                              Listed
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSizeField(r.id, "priceSource", "MANUAL")}
+                              disabled={disabled || r.priceSource === "MANUAL"}
+                              className={cn(
+                                "px-1.5 py-0.5 text-xs font-medium transition-colors border-x border-border/40 last:rounded-r-md first:rounded-l-md",
+                                r.priceSource === "MANUAL"
+                                  ? "bg-primary text-primary-foreground border-primary"
+                                  : "text-muted-foreground hover:text-primary",
+                              )}
+                            >
+                              Manual
+                            </button>
+                          </div>
+                          {r.priceSource === "MANUAL" && (
+                            <>
+                              <label className="text-[10px] text-muted-foreground font-medium ml-2">Mode</label>
+                              <div className="inline-flex items-center rounded-md border border-border bg-input px-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setSizeField(r.id, "priceMode", "INCLUSIVE")}
+                                  disabled={disabled || r.priceMode === "INCLUSIVE"}
+                                  className={cn(
+                                    "px-1.5 py-0.5 text-xs font-medium transition-colors border-x border-border/40 last:rounded-r-md first:rounded-l-md",
+                                    r.priceMode === "INCLUSIVE"
+                                      ? "bg-primary text-primary-foreground border-primary"
+                                      : "text-muted-foreground hover:text-primary",
+                                  )}
+                                >
+                                  Incl
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setSizeField(r.id, "priceMode", "EXCLUSIVE")}
+                                  disabled={disabled || r.priceMode === "EXCLUSIVE"}
+                                  className={cn(
+                                    "px-1.5 py-0.5 text-xs font-medium transition-colors border-x border-border/40 last:rounded-r-md first:rounded-l-md",
+                                    r.priceMode === "EXCLUSIVE"
+                                      ? "bg-primary text-primary-foreground border-primary"
+                                      : "text-muted-foreground hover:text-primary",
+                                  )}
+                                >
+                                  Excl
+                                </button>
+                              </div>
+                              <label className="text-[10px] text-muted-foreground font-medium ml-2">Reason</label>
+                              <input
+                                type="text"
+                                className="h-6 w-24 rounded-md border border-border bg-input px-2 text-xs text-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary disabled:opacity-60"
+                                value={r.overrideReason}
+                                onChange={(e) => setSizeField(r.id, "overrideReason", e.target.value)}
+                                disabled={disabled}
+                                placeholder="Reason…"
+                              />
+                            </>
+                          )}
+                        </div>
                       </td>
                       <td className="py-2 px-2 text-right">
                         <input

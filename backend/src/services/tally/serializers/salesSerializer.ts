@@ -105,25 +105,54 @@ export function serializeSalesVoucher(inv: any, ctx: SalesBuildContext) {
       errors.push(`Line "${line.name || line.sku || "item"}" has no quantity.`);
       continue;
     }
-    const lineAmount = invoiceLineAmount({
-      quantity: line.quantity,
-      unitPrice: line.unitPrice,
-      discountPct: line.discountPct,
-    });
+    // Use the saved order-line tax snapshot (source of truth). Fall back to
+    // recomputing from unitPrice/gstRate for legacy lines written before this
+    // snapshot existed.
+    const lineAmount =
+      Number(line.lineTotal) ||
+      invoiceLineAmount({
+        quantity: line.quantity,
+        unitPrice: line.unitPrice,
+        discountPct: line.discountPct,
+      });
     if (!(lineAmount > 0)) {
       errors.push(`Line "${line.name || line.sku || "item"}" has no amount.`);
       continue;
     }
     const rateValue = Number(line.gstRate) || 0;
-    const split = ctx.splitLine(lineAmount, rateValue, "inclusive");
-    taxableTotal = round2(taxableTotal + split.taxableValue);
-    gstTotal = round2(gstTotal + split.gstAmount);
-    const cgst = intra ? round2(split.gstAmount / 2) : 0;
-    const sgst = intra ? round2(split.gstAmount - cgst) : 0;
-    const igst = intra ? 0 : split.gstAmount;
+    // Use the saved order-line tax snapshot (source of truth). Fall back to
+    // recomputing from lineAmount for legacy lines written before the snapshot
+    // existed (e.g. test fixtures and older stored invoices).
+    let taxableValue = line.taxableValue != null ? round2(line.taxableValue) : null;
+    let gstAmount = line.gstAmount != null ? round2(line.gstAmount) : null;
+    if (taxableValue === null || gstAmount === null) {
+      const split = ctx.splitLine(lineAmount, rateValue, "inclusive");
+      if (taxableValue === null) taxableValue = split.taxableValue;
+      if (gstAmount === null) gstAmount = split.gstAmount;
+    }
+    const cgst =
+      line.cgstAmount != null
+        ? round2(line.cgstAmount)
+        : intra
+          ? round2(gstAmount / 2)
+          : 0;
+    const sgst =
+      line.sgstAmount != null
+        ? round2(line.sgstAmount)
+        : intra
+          ? round2(gstAmount - cgst)
+          : 0;
+    const igst =
+      line.igstAmount != null
+        ? round2(line.igstAmount)
+        : intra
+          ? 0
+          : gstAmount;
+    taxableTotal = round2(taxableTotal + taxableValue);
+    gstTotal = round2(gstTotal + gstAmount);
     const bucket = byRate.get(rateValue) || { taxable: 0, gst: 0, cgst: 0, sgst: 0, igst: 0 };
-    bucket.taxable = round2(bucket.taxable + split.taxableValue);
-    bucket.gst = round2(bucket.gst + split.gstAmount);
+    bucket.taxable = round2(bucket.taxable + taxableValue);
+    bucket.gst = round2(bucket.gst + gstAmount);
     bucket.cgst = round2(bucket.cgst + cgst);
     bucket.sgst = round2(bucket.sgst + sgst);
     bucket.igst = round2(bucket.igst + igst);
@@ -145,7 +174,6 @@ export function serializeSalesVoucher(inv: any, ctx: SalesBuildContext) {
       errors.push(`Unit of measure is missing for stock item "${stockItem || line.name || "unknown"}".`);
     }
     const unit = ctx.unitFor(line.unit || product?.unitOfMeasure, config.defaultUnit);
-    const exUnit = round2(split.taxableValue / qtyValue);
 
     // Rate details for intra-state: CGST (half) + SGST/UTGST (half); for inter-state: IGST (full)
     const rateDetails = intra
@@ -155,15 +183,17 @@ export function serializeSalesVoucher(inv: any, ctx: SalesBuildContext) {
         ]
       : [{ head: "IGST", rate: rateValue }];
 
+    const exUnit = round2(taxableValue / qtyValue);
+
     b.addInventory({
       stockItem,
       hsn: line.hsnCode || product?.hsnCode || null,
       hsnDescription: line.description || product?.description || stockItem,
-      amount: split.taxableValue,
+      amount: taxableValue,
       quantity: qtyValue,
       unit,
       rateValue: exUnit,
-      inclRateValue: round2(split.total / qtyValue),
+      inclRateValue: round2(lineAmount / qtyValue),
       positive: false,
       godown: config.godownName,
       batch: config.batchName || "Primary Batch",

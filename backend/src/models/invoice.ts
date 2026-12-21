@@ -14,7 +14,7 @@ export interface InvoiceLine {
   unit: string;
   /** Quantity billed — normally the same as the sales order. */
   quantity: number;
-  /** Unit selling price agreed with the customer. */
+  /** Unit selling price agreed with the customer (GST-inclusive stored value). */
   unitPrice: number;
   /** Discount percentage (0–100), optional — GST applies to the discounted value. */
   discountPct: number | null;
@@ -26,6 +26,28 @@ export interface InvoiceLine {
   rateInclTax: number | null;
   /** System-calculated: quantity × unitPrice × (1 − discountPct/100). */
   lineTotal: number;
+  /** Snapshot of the GST-inclusive unit price used for this line. */
+  inclusiveUnitPrice?: number;
+  /** Snapshot of the GST-exclusive unit price (taxable). */
+  taxableUnitPrice?: number;
+  /** GST-exclusive line value (taxable × qty × (1 − discount)). */
+  taxableValue?: number;
+  /** GST contained in the line total. */
+  gstAmount?: number;
+  /** CGST portion (same-state), 0 for inter-state. */
+  cgstAmount?: number;
+  /** SGST portion (same-state), 0 for inter-state. */
+  sgstAmount?: number;
+  /** IGST portion (inter-state), 0 for same-state. */
+  igstAmount?: number;
+  /** Where the line price/tax came from: catalogue snapshot or manual override. */
+  priceSource?: "LISTED" | "MANUAL";
+  /** Whether enteredPrice is tax-inclusive or tax-exclusive. */
+  priceMode?: "INCLUSIVE" | "EXCLUSIVE";
+  /** The one price the user entered; the other was calculated from it. */
+  enteredPrice?: number;
+  /** Mandatory reason when price was entered manually. */
+  overrideReason?: string;
 }
 
 export interface Invoice {
@@ -223,26 +245,52 @@ function computeLineTotals(lines: InvoiceLine[]): InvoiceLine[] {
         typeof l.hsnCode === "string" && l.hsnCode.trim() ? l.hsnCode.trim() : null,
       rateInclTax,
       lineTotal: invoiceLineAmount({ quantity, unitPrice, discountPct }),
+      inclusiveUnitPrice: l.inclusiveUnitPrice ?? unitPrice,
+      taxableUnitPrice: l.taxableUnitPrice,
+      taxableValue: l.taxableValue,
+      gstAmount: l.gstAmount,
+      cgstAmount: l.cgstAmount,
+      sgstAmount: l.sgstAmount,
+      igstAmount: l.igstAmount,
+      priceSource: l.priceSource,
+      priceMode: l.priceMode,
+      enteredPrice: l.enteredPrice,
+      overrideReason: l.overrideReason,
     };
   });
 }
 
 export function computeTotals(lines: InvoiceLine[], freight: number) {
   const normalized = computeLineTotals(lines);
-  // Prices are GST-inclusive: the line total is the amount billed as entered,
-  // and subtotal/GST are that amount split out (never GST on top of it).
-  const totals = inclusiveTotals(
-    normalized.map((l) => ({ amount: l.lineTotal, gstRate: l.gstRate })),
-    freight,
+  const lineGrand = round2(
+    normalized.reduce((s, l) => s + l.lineTotal, 0),
   );
-  const subtotalGoods = totals.subtotal;
-  const totalDiscount = round2(normalized.reduce((s, l) => s + (grossValue(l) - netValue(l)), 0));
+  // Use the saved order-line tax snapshot as the source of truth when every
+  // line carries it; otherwise fall back to splitting the inclusive line total.
+  const hasSnapshot = normalized.every(
+    (l) => l.taxableValue != null && l.gstAmount != null,
+  );
+  const subtotalGoods = hasSnapshot
+    ? round2(normalized.reduce((s, l) => s + (l.taxableValue ?? 0), 0))
+    : inclusiveTotals(
+        normalized.map((l) => ({ amount: l.lineTotal, gstRate: l.gstRate })),
+        freight,
+      ).subtotal;
+  const gstTotal = hasSnapshot
+    ? round2(normalized.reduce((s, l) => s + (l.gstAmount ?? 0), 0))
+    : inclusiveTotals(
+        normalized.map((l) => ({ amount: l.lineTotal, gstRate: l.gstRate })),
+        freight,
+      ).gstTotal;
+  const totalDiscount = round2(
+    normalized.reduce((s, l) => s + (grossValue(l) - netValue(l)), 0),
+  );
   return {
     subtotalGoods,
     totalDiscount,
-    gstTotal: totals.gstTotal,
-    freight: totals.freight,
-    grandTotal: totals.grandTotal,
+    gstTotal,
+    freight,
+    grandTotal: round2(lineGrand + round2(freight)),
   };
 }
 

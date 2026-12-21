@@ -14,6 +14,9 @@ import { PaymentTermsType, DispatchCondition, DueBasis, normalizePaymentTermsTyp
  * same document pattern.
  */
 
+export type PriceSource = "LISTED" | "MANUAL";
+export type PriceMode = "INCLUSIVE" | "EXCLUSIVE";
+
 export interface GoodsSalesOrderLine {
   productId: string;
   /** Original seller SKU, even when the catalogue uses a different SKU. */
@@ -26,19 +29,49 @@ export interface GoodsSalesOrderLine {
   orderedQty: number;
   /** System-maintained: sum of dispatched quantities from dispatch notes. */
   dispatchedQty: number;
-  /** Unit selling price agreed with the customer. */
+  /** Unit selling price agreed with the customer (GST-inclusive stored value). */
   unitPrice: number;
   /** Discount percentage (0–100), optional — GST applies to the discounted value. */
   discountPct: number | null;
   /** GST rate as a percentage (0–99), from the catalogue or overridden. */
   gstRate: number | null;
+  /** Where the line price/tax came from: catalogue snapshot or manual override. */
+  priceSource?: PriceSource;
+  /** Whether enteredPrice is tax-inclusive or tax-exclusive. */
+  priceMode?: PriceMode;
+  /** The one price the user enters; the other is calculated from it. */
+  enteredPrice?: number;
+  /** GST-inclusive unit price used for billing. */
+  inclusiveUnitPrice?: number;
+  /** GST-exclusive unit price (taxable). */
+  taxableUnitPrice?: number;
+  /** GST-exclusive line value (taxable × qty × (1 − discount)). */
+  taxableValue?: number;
+  /** GST contained in the line total. */
+  gstAmount?: number;
+  /** CGST portion (same-state), 0 for inter-state. */
+  cgstAmount?: number;
+  /** SGST portion (same-state), 0 for inter-state. */
+  sgstAmount?: number;
+  /** IGST portion (inter-state), 0 for same-state. */
+  igstAmount?: number;
+  /** Snapshot of the catalogue unit price when LISTED was selected. */
+  listedPriceAtSelection?: number;
+  /** Snapshot of the catalogue GST rate when LISTED was selected. */
+  listedGstRateAtSelection?: number;
+  /** Mandatory reason when priceSource is MANUAL. */
+  overrideReason?: string;
+  /** Who made the last manual change. */
+  changedBy?: string;
+  /** When the last manual change was made. */
+  changedAt?: string;
   /** Server snapshot from the catalogue (overwritten on every save): variant colour. */
   color: string | null;
   /** Server snapshot from the catalogue (overwritten on every save): variant size. */
   size: string | null;
   /** Server snapshot (overwritten on every save): product model code, fallback SKU. Printed as "Product Code". */
   productCode: string | null;
-  /** Server snapshot from the catalogue (overwritten on every save): MRP. */
+  /** Server snapshot from the catalogue: MRP. */
   mrp: number | null;
   /** Server snapshot from the catalogue: HSN code for taxation (kept when supplied). */
   hsnCode: string | null;
@@ -350,19 +383,46 @@ export function computeLineTotals(
 ): GoodsSalesOrderLine[] {
   return lines.map((l) => {
     const orderedQty = Number(l.orderedQty) || 0;
-    const unitPrice = Number(l.unitPrice) || 0;
     const discountPct =
       l.discountPct === undefined || l.discountPct === null
         ? null
         : Math.min(100, Math.max(0, Number(l.discountPct) || 0));
+    const gstRate = Number(l.gstRate) || 0;
+    // The one price the user enters; the other price is calculated from it.
+    const enteredPrice = Number(l.enteredPrice) || 0;
+    const priceMode = l.priceMode === "EXCLUSIVE" ? "EXCLUSIVE" : "INCLUSIVE";
+    const inclusiveUnitPrice =
+      priceMode === "EXCLUSIVE"
+        ? round2(enteredPrice * (100 + gstRate) / 100)
+        : round2(enteredPrice);
+    const taxableUnitPrice = round2(inclusiveUnitPrice * 100 / (100 + gstRate));
+    const gstPerUnit = round2(inclusiveUnitPrice - taxableUnitPrice);
+    const discFactor = 1 - (discountPct ?? 0) / 100;
+    const lineTotal = round2(inclusiveUnitPrice * orderedQty * discFactor);
+    const taxableValue = round2(taxableUnitPrice * orderedQty * discFactor);
+    const gstAmount = round2(gstPerUnit * orderedQty * discFactor);
+    // Default to same-state CGST/SGST split; inter-state IGST is applied at
+    // document level once the buyer state is known (keeps line totals stable).
+    const cgstAmount = round2(gstAmount / 2);
+    const sgstAmount = round2(gstAmount - cgstAmount);
+    const igstAmount = 0;
     return {
       ...l,
       orderedQty,
-      unitPrice,
+      unitPrice: inclusiveUnitPrice,
       discountPct,
-      lineTotal: round2(
-        orderedQty * unitPrice * (1 - (discountPct ?? 0) / 100),
-      ),
+      gstRate,
+      priceSource: l.priceSource ?? "LISTED",
+      priceMode,
+      enteredPrice,
+      inclusiveUnitPrice,
+      taxableUnitPrice,
+      taxableValue,
+      gstAmount,
+      cgstAmount,
+      sgstAmount,
+      igstAmount,
+      lineTotal,
       dispatchedQty: l.dispatchedQty ?? 0,
       notes: l.notes || null,
     };

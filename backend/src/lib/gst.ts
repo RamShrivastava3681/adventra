@@ -176,3 +176,53 @@ export function gstRateComponents(
   }
   return { cgstRate: 0, sgstRate: 0, igstRate: rate };
 }
+
+/**
+ * Calculate taxable value + GST from a GST-inclusive price.
+ * Taxable value = inclusive price × 100 ÷ (100 + GST rate)
+ * GST = inclusive price − taxable value
+ * `calcFromInclusive(118, 18)` → { taxableValue: 100, gstAmount: 18 }
+ */
+export function calcFromInclusive(
+  inclusivePrice: number,
+  gstRate: number | string | null | undefined,
+): { taxableValue: number; gstAmount: number; inclusivePrice: number } {
+  const total = round2(inclusivePrice);
+  const rate = normalizeGstRate(gstRate);
+  const taxableValue = rate <= 0 ? total : round2(total * 100 / (100 + rate));
+  const gstAmount = round2(total - taxableValue);
+  return { taxableValue, gstAmount, inclusivePrice: total };
+}
+
+/**
+ * Calculate GST-inclusive price + GST from a GST-exclusive (taxable) price.
+ * Inclusive price = taxable price × (100 + GST rate) ÷ 100
+ * GST = inclusive price − taxable price
+ * `calcFromExclusive(100, 18)` → { inclusivePrice: 118, gstAmount: 18 }
+ */
+export function calcFromExclusive(
+  taxablePrice: number,
+  gstRate: number | string | null | undefined,
+): { taxableValue: number; gstAmount: number; inclusivePrice: number } {
+  const taxableValue = round2(taxablePrice);
+  const rate = normalizeGstRate(gstRate);
+  const inclusivePrice = round2(taxableValue * (100 + rate) / 100);
+  const gstAmount = round2(inclusivePrice - taxableValue);
+  return { taxableValue, gstAmount, inclusivePrice };
+}
+
+/**
+ * Split a GST amount into CGST / SGST / IGST by tax type.
+ * Same-state: half CGST + half SGST. Interstate: full IGST.
+ */
+export function splitGstByTaxType(
+  gstAmount: number,
+  tax: "CGST_SGST" | "IGST",
+): { cgstAmount: number; sgstAmount: number; igstAmount: number } {
+  const total = round2(gstAmount);
+  if (tax === "CGST_SGST") {
+    const cgst = round2(total / 2);
+    return { cgstAmount: cgst, sgstAmount: round2(total - cgst), igstAmount: 0 };
+  }
+  return { cgstAmount: 0, sgstAmount: 0, igstAmount: total };
+}

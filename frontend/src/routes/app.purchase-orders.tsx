@@ -1043,6 +1043,10 @@ function POModal({
           unit: unit,
           hsnCode: hsn,
           mrp: "",
+          priceSource: "LISTED",
+          priceMode: "INCLUSIVE",
+          enteredPrice: cost,
+          overrideReason: "",
         },
       ],
     });
