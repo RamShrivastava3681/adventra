@@ -283,7 +283,7 @@ export function FlipkartDashboardPage() {
   const clientId = user?.id || "";
 
   // Filters
-  const [dateRange, setDateRange] = useState<string>("30d");
+  const [dateRange, setDateRange] = useState<string>("7d");
   const [selectedStatus, setSelectedStatus] = useState<string>("all");
   const [selectedFulfilment, setSelectedFulfilment] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");

@@ -243,8 +243,8 @@ export const config = {
      * defaults to the shared Amazon seller client; without either, each user keeps their own copy.
      */
     sharedClientId: (process.env.FLIPKART_SHARED_CLIENT_ID || process.env.AMAZON_SHARED_CLIENT_ID || "").trim() || null,
-    /** How far back shipped and cancelled orders are read on each sync (open orders are always read in full). */
-    syncDays: Math.min(90, Math.max(1, parseInt(process.env.FLIPKART_SYNC_DAYS || "30", 10) || 30)),
+    /** How far back shipped and cancelled orders are read on each sync, default 7 days (open orders are always read in full). */
+    syncDays: Math.min(90, Math.max(1, parseInt(process.env.FLIPKART_SYNC_DAYS || "7", 10) || 7)),
     /**
      * Scheduled Flipkart sync interval in minutes (0 = off), 5 like Amazon: a quick run of new and open orders and
      * recent status changes. Runs only with FLIPKART_SHARED_CLIENT_ID or AMAZON_SHARED_CLIENT_ID set.

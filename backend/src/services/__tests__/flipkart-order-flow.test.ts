@@ -25,6 +25,9 @@ const Returns = await import("../amazon-return-workflow.service.js");
 const Payments = await import("../bulk-payment.service.js");
 const { availableStockByProduct } = await import("../stock-availability.js");
 const { config } = await import("../../config.js");
+const Debtor = await import("../../models/debtor.js");
+const Combined = await import("../../models/models-combined.js");
+const Tally = await import("../../models/tally.js");
 const flipkartSettings = { ...config.flipkart };
 
 const CLIENT = "client-1";
@@ -110,8 +113,15 @@ async function handedOver() {
 const flipkartInvoice = (number = "FAAB2600001234") => ({ invoiceNumber: number, invoiceDate: "2026-12-16",
   items: [{ orderItemId: "I1", invoiceAmount: 1120, taxRate: 12 }] });
 
-beforeEach(() => {
+beforeEach(async () => {
   fake.table.clear();
+  // The seller and the Flipkart India party need GST details for Finance to verify an invoice (GST compliance check).
+  const party = await Debtor.create({ name: "Flipkart India", gstin: "29AABCF8078M1ZV", state: "Karnataka", stateCode: "29",
+    billingAddress: "Flipkart India, Bengaluru, Karnataka", country: "India", paymentTermsType: "credit", paymentTermsDays: 30 } as any);
+  await db.putItem({ pk: "MARKETPLACE_PARTY", sk: "Flipkart India", entityType: "MarketplacePartyRef", debtorId: party.id });
+  await Combined.upsertTemplate({ clientId: CLIENT, companyName: "WhizUnik Legal Name", companyAddress: "12 Industrial Area, Maharashtra",
+    taxId: "27AAACW0000A1Z5", companyState: "Maharashtra", companyStateCode: "27" }, { userId: "test", role: "super_admin" } as any);
+  await Tally.saveConfig(CLIENT, { companyName: "WhizUnik Legal Name", homeState: "Maharashtra", gstin: "27AAACW0000A1Z5" });
   reads.length = 0;
   flipkartData.invoices.clear();
   flipkartData.returns = [];

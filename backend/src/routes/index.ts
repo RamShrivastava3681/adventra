@@ -3597,8 +3597,7 @@ router.post("/invoices/:id/issue", authMiddleware, async (req, res) => {
         .status(400)
         .json({ error: "Confirm the sales order before issuing this invoice" });
     }
-    const drafted = await Invoice.transitionDraft(current, "approved", req.user!);
-    if (!drafted) return res.status(409).json({ error: "Draft has changed. Refresh before issuing it." });
+    // Check GST compliance first, then issue in one guarded write (a concurrent edit gets 409).
     const compliance = await resolveInvoiceCompliance(current, current.clientId);
     if (compliance.report.errors.length) {
       return res.status(400).json({
@@ -3606,12 +3605,15 @@ router.post("/invoices/:id/issue", authMiddleware, async (req, res) => {
         details: compliance.report.errors,
       });
     }
-    const updated = await Invoice.update(current.id, {
+    const updated = await Invoice.transitionDraft({
+      ...current,
       ...compliance.invoice,
       lines: current.lines,
       freight: current.freight,
-      status: "approved",
-    });
+      status: current.status,
+      updatedAt: current.updatedAt,
+    }, "approved", req.user!);
+    if (!updated) return res.status(409).json({ error: "Draft has changed. Refresh before issuing it." });
     trackAction(req, "invoice.issued", current.id, {
       entityType: "invoice",
       entityRef: current.invoiceNumber,
@@ -8114,7 +8116,7 @@ function invoiceStateCode(name: unknown, code: unknown): string {
 
 async function resolveInvoiceCompliance(inv: any, clientId: string) {
   const [sellerParts, tallyConfig, debtor, so] = await Promise.all([
-    resolveTallySellerParts(clientId),
+    resolveTallySellerParts(clientId, ["issued", "approved", "paid", "partially_paid", "overdue", "funded", "settled"].includes(inv.status)),
     (async () => (await Tally.getConfig("shared")) || (await Tally.getConfig(clientId)))(),
     inv.debtorId ? Debtor.get(inv.debtorId).catch(() => null) : Promise.resolve(null),
     inv.goodsSalesOrderId ? GoodsSO.get(inv.goodsSalesOrderId).catch(() => null) : Promise.resolve(null),
@@ -11601,7 +11603,7 @@ router.put("/invoice-templates", authMiddleware, requireRole("client", "factor_a
       return res.status(400).json({ error: "Colour must be a hex value such as #1F6FEB" });
     if (b.logoUrl != null && b.logoUrl !== "" && !/^(https?:\/\/|data:image\/)/i.test(String(b.logoUrl)))
       return res.status(400).json({ error: "Logo must be an http(s) link or an uploaded image" });
-    if (b.bankIfsc != null && b.bankIfsc !== "" && !/^[A-Z]{4}0[A-Z0-9]{6}$/i.test(String(b.bankIfsc).trim()))
+    if ((b.bankIfsc ?? b.bank_ifsc) != null && (b.bankIfsc ?? b.bank_ifsc) !== "" && !isValidIfsc(String(b.bankIfsc ?? b.bank_ifsc).trim()))
       return res.status(400).json({ error: "IFSC must look like ABCD0123456" });
     const data = { ...b, clientId: req.user!.userId };
     // An unchanged masked form must never overwrite the actual number.
@@ -11619,8 +11621,8 @@ router.put("/invoice-templates", authMiddleware, requireRole("client", "factor_a
     const result = await Combined.upsertTemplate(data, req.user!);
     if (!result) return res.status(409).json({ error: "Template changed. Reload and try again." });
     res.set("Cache-Control", "no-store").json(Combined.maskedTemplate(result));
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
+  } catch {
+    res.status(500).json({ error: "Could not save invoice template" });
   }
 });
 
