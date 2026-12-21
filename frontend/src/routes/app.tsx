@@ -137,7 +137,7 @@ function buildNavSections(roles: string[]): NavSection[] {
 
   // Procurement — visible to operations + admin (single Workbench link)
   const procurementSection: NavSection | null =
-    (isOperations || isAdmin)
+    (isOperations || roles.includes("procurement") || isAdmin)
       ? {
           type: "single",
           label: "Procurement",
@@ -174,9 +174,9 @@ function buildNavSections(roles: string[]): NavSection[] {
       : []),
   ];
 
-  // Product Catalogue — standalone tab (master data), visible to operations + admin
+  // Product Catalogue — Operations retains read access; edits require a named editor role.
   const catalogueSection: NavSection | null =
-    (isOperations || isAdmin)
+    (isOperations || isAdmin || roles.includes("procurement") || roles.includes("warehouse"))
       ? {
           type: "single",
           label: "Product Catalogue",
@@ -217,19 +217,24 @@ function buildNavSections(roles: string[]): NavSection[] {
       : null;
 
   // E-Commerce / Marketplace Hub — Demo & PoC Flow
-  const marketplaceSection: NavSection = {
-    type: "group",
-    label: "Marketplace Hub",
-    icon: Store,
-    items: [
-      { to: "/app/amazon-dashboard", label: "Amazon Dashboard", icon: LayoutDashboard },
-      { to: "/app/flipkart-dashboard", label: "Flipkart Dashboard", icon: LayoutDashboard },
-      { to: "/app/myntra-dashboard", label: "Myntra Dashboard", icon: LayoutDashboard },
-      { to: "/app/ajio-dashboard", label: "AJIO Dashboard", icon: LayoutDashboard },
-      { to: "/app/shopify-dashboard", label: "Shopify Dashboard", icon: LayoutDashboard },
-      { to: "/app/marketplace", label: "Multi-Channel PoC", icon: Store },
-    ],
-  };
+  // Shown only to roles the route wall lets in (admin, operations, checker, treasury);
+  // the demo PoC page stays admin-only.
+  const marketplaceSection: NavSection | null =
+    isAdmin || isOperations || isChecker || isTreasury
+      ? {
+          type: "group",
+          label: "Marketplace Hub",
+          icon: Store,
+          items: [
+            { to: "/app/amazon-dashboard", label: "Amazon Dashboard", icon: LayoutDashboard },
+            { to: "/app/flipkart-dashboard", label: "Flipkart Dashboard", icon: LayoutDashboard },
+            { to: "/app/myntra-dashboard", label: "Myntra Dashboard", icon: LayoutDashboard },
+            { to: "/app/ajio-dashboard", label: "AJIO Dashboard", icon: LayoutDashboard },
+            { to: "/app/shopify-dashboard", label: "Shopify Dashboard", icon: LayoutDashboard },
+            ...(isAdmin ? [{ to: "/app/marketplace", label: "Multi-Channel PoC", icon: Store }] : []),
+          ],
+        }
+      : null;
 
   // Assemble in the desired order: Dashboard, My Queue, Checker, Finance,
   // Procurement, Sales, Marketplace Hub, Product Catalogue, Warehouse Control, Reports, System
@@ -269,6 +274,7 @@ function AppLayout() {
     isSalesRep,
     isOperations,
     isReportingManager,
+    canEditProducts,
   } = useAuth();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -321,7 +327,8 @@ function AppLayout() {
 
     // Allowed pages per role
     // Shared routes accessible to all logged-in users
-    const SHARED_ROUTES = ["/app/profile", "/app/workspace", "/app/settings"];
+    // Action Centre is every staff role's work queue, so it is shared too.
+    const SHARED_ROUTES = ["/app/profile", "/app/workspace", "/app/settings", "/app/tasks"];
 
     // Sales routes
     const salesRoutes: string[] = [
@@ -408,8 +415,19 @@ function AppLayout() {
       ...warehouseControlRoutes,
     ];
 
+    // Marketplace channel dashboards (sidebar "Marketplace Hub").
+    const marketplaceRoutes: string[] = [
+      "/app/amazon-dashboard",
+      "/app/flipkart-dashboard",
+      "/app/myntra-dashboard",
+      "/app/ajio-dashboard",
+      "/app/shopify-dashboard",
+      "/app/amazon-exceptions", // linked from Command Centre "Business Exceptions"
+    ];
+
     const operationsAllowed: string[] = [
       "/app/dashboard",
+      ...marketplaceRoutes,
       "/app/reporting",
       "/app/cash-flow",
       "/app/queue",
@@ -454,6 +472,7 @@ function AppLayout() {
 
     // Admin goes anywhere — no route wall needed
     if (isAdmin || isSuperAdmin) return;
+    if (canEditProducts && catalogueRoutes.includes(pathname)) return;
 
     if (
       isChecker &&
@@ -506,6 +525,7 @@ function AppLayout() {
     isSalesRep,
     isOperations,
     isReportingManager,
+    canEditProducts,
     viewAsUserId,
     pathname,
     navigate,
@@ -586,7 +606,7 @@ function AppLayout() {
 
   // ─── Alerts unread count for the topbar bell (§5: red badge) ──
   const alertsQ = useQuery({
-    queryKey: ["topbar-alerts"],
+    queryKey: ["topbar-alerts", user?.id],
     queryFn: () => api.alerts.list(),
     enabled: !!user,
     staleTime: 60_000,

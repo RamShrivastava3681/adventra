@@ -873,6 +873,17 @@ export async function queryByGSI2(
 
 // ---- Helpers ----
 
+/** Compare both lifecycle and revision. Older documents may predate updatedAt. */
+export function versionOf(row: { status: string; updatedAt?: string | null }): Record<string, string> {
+  return row.updatedAt ? { status: row.status, updatedAt: row.updatedAt } : { status: row.status };
+}
+
+/** Two successful writes in the same millisecond must still have different versions. */
+export function nextVersion(previous?: string | null): string {
+  const last = previous ? Date.parse(previous) : NaN;
+  return new Date(Math.max(Date.now(), Number.isFinite(last) ? last + 1 : 0)).toISOString();
+}
+
 export function nowISO() {
   return new Date().toISOString();
 }

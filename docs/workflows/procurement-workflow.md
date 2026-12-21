@@ -90,10 +90,10 @@ POST /api/purchase-invoices
 Result: `PurchaseInvoice` status `draft`, opens `record_supplier_invoice`
 workflow task, cash-flow sync for expected outflow.
 
-### Step 9 — Verify → approve for payment → pay
+### Step 9 — Approve for payment → pay
+The user who recorded the invoice may approve it directly. The invoice then enters Treasury's payment queue. A separate checker is not required. The earlier `verified` state is optional for existing records.
 ```
-PUT /api/purchase-invoices/:id   { "status": "verified" }        # procurement/creator/operations/admin
-PUT /api/purchase-invoices/:id   { "status": "approved_for_payment" }  # checker/creator/operations/admin
+PUT /api/purchase-invoices/:id   { "status": "approved_for_payment" }  # creator/procurement/operations/admin or checker
 PUT /api/purchase-invoices/:id   { "status": "paid", "amountPaid": 38000, "paymentReference": "<UTR>" }  # treasury/admin
 ```
 Payment recording requires a UTR/payment reference. `paid` closes the payable.
@@ -128,7 +128,7 @@ Reject cancels the debit note.
 
 ## Side effects
 
-- `WorkflowTask` queue entries at each stage (procurement → checker → treasury → operations)
+- Purchase invoice tasks: Procurement → Treasury → Operations. Purchase orders and returns retain their separate review rules.
 - `DocTimeline` entries for status changes
 - `NotificationLog` emails on queue assignment
 - Cash-flow sync (`syncPurchaseInvoiceToOutflow`)

@@ -1,6 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import {
   AlertTriangle,
   ArrowRight,
@@ -36,6 +37,8 @@ type WorkflowTask = {
   doc_status?: string | null;
   owner_role?: string | null;
   assigned_user?: string | null;
+  assigned_user_name?: string | null;
+  due_today?: boolean;
   required_action?: string | null;
   next_action?: string | null;
   priority?: string | null;
@@ -50,7 +53,6 @@ type QueueTab = "open" | "mine" | "due_today" | "overdue" | "completed";
 type Area = "Sales" | "Procurement" | "Warehouse" | "Finance" | "Tally" | "Marketplace" | "Other";
 
 const PAGE_SIZE = 15;
-const TASK_OVERDUE_AFTER_MS = 24 * 60 * 60 * 1000;
 const AREA_BY_TYPE: Record<string, Area> = {
   sales_order: "Sales",
   sales_invoice: "Sales",
@@ -71,46 +73,17 @@ const TABS: Array<{ key: QueueTab; label: string }> = [
   { key: "completed", label: "Completed" },
 ];
 
-function localToday(): string {
-  const today = new Date();
-  const month = String(today.getMonth() + 1).padStart(2, "0");
-  const day = String(today.getDate()).padStart(2, "0");
-  return `${today.getFullYear()}-${month}-${day}`;
+// Server flags use the same date and open-status rules as the Command Centre.
+function isOverdue(task: WorkflowTask): boolean {
+  return task.overdue === true;
 }
 
-function dueDay(task: WorkflowTask): string | null {
-  return task.due_date ? String(task.due_date).slice(0, 10) : null;
+function isDueToday(task: WorkflowTask): boolean {
+  return task.due_today === true;
 }
 
-function taskCreatedAt(task: WorkflowTask): number | null {
-  if (!task.created_at) return null;
-  const timestamp = Date.parse(task.created_at);
-  return Number.isNaN(timestamp) ? null : timestamp;
-}
-
-function taskDueDate(task: WorkflowTask): string | null {
-  const createdAt = taskCreatedAt(task);
-  return createdAt === null
-    ? (task.due_date ?? null)
-    : new Date(createdAt + TASK_OVERDUE_AFTER_MS).toISOString();
-}
-
-function isOverdue(task: WorkflowTask, now = Date.now()): boolean {
-  if (task.status === "done") return false;
-  const createdAt = taskCreatedAt(task);
-  if (createdAt !== null) return now - createdAt >= TASK_OVERDUE_AFTER_MS;
-  const due = dueDay(task);
-  return !!task.overdue || (!!due && due < localToday());
-}
-
-function isDueToday(task: WorkflowTask, today: string, now: number): boolean {
-  if (task.status === "done") return false;
-  const createdAt = taskCreatedAt(task);
-  if (createdAt !== null) {
-    const age = now - createdAt;
-    return age >= 0 && age < TASK_OVERDUE_AFTER_MS;
-  }
-  return dueDay(task) === today && !isOverdue(task, now);
+function assignedTo(task: WorkflowTask, user: { id: string; email: string } | null) {
+  return !!user && (task.assigned_user === user.id || task.assigned_user === user.email);
 }
 
 function taskType(task: WorkflowTask): string {
@@ -183,7 +156,25 @@ function KpiTile({
 }
 
 export function TasksPage({ embedded = false }: { embedded?: boolean } = {}) {
-  const { user } = useAuth();
+  const { user, isAdmin } = useAuth();
+  const qc = useQueryClient();
+  const assignees = useQuery({
+    queryKey: ["admin-users"],
+    queryFn: api.admin.users,
+    enabled: isAdmin,
+    staleTime: 60_000,
+  });
+  const assignment = useMutation({
+    mutationFn: ({ id, userId }: { id: string; userId: string | null }) =>
+      api.workflowTasks.assign(id, userId),
+    onSuccess: (_, { userId }) => toast.success(userId ? "Task assigned" : "Task unassigned"),
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not assign task"),
+    onSettled: () => Promise.all([
+      qc.invalidateQueries({ queryKey: ["workflow-tasks"] }),
+      qc.invalidateQueries({ queryKey: ["executive-dashboard", "tasks-open"] }),
+      qc.invalidateQueries({ queryKey: ["command-summary"] }),
+    ]),
+  });
   const navigate = useNavigate();
   const searchParams = Route.useSearch();
   const [tab, setTab] = useState<QueueTab>("open");
@@ -192,12 +183,6 @@ export function TasksPage({ embedded = false }: { embedded?: boolean } = {}) {
   const [priority, setPriority] = useState("all");
   const [workflow, setWorkflow] = useState(searchParams.workflow ?? "all");
   const [page, setPage] = useState(1);
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
-    return () => window.clearInterval(timer);
-  }, []);
 
   useEffect(() => {
     setArea(searchParams.area ?? "all");
@@ -224,17 +209,16 @@ export function TasksPage({ embedded = false }: { embedded?: boolean } = {}) {
     () => (completedQuery.data ?? []) as WorkflowTask[],
     [completedQuery.data],
   );
-  const today = localToday();
-  const mineCount = openTasks.filter((task) => task.assigned_user === user?.id).length;
-  const dueTodayCount = openTasks.filter((task) => isDueToday(task, today, now)).length;
-  const overdueCount = openTasks.filter((task) => isOverdue(task, now)).length;
+  const mineCount = openTasks.filter((task) => assignedTo(task, user)).length;
+  const dueTodayCount = openTasks.filter(isDueToday).length;
+  const overdueCount = openTasks.filter(isOverdue).length;
 
   const source = tab === "completed" ? completedTasks : openTasks;
   const filteredTasks = useMemo(() => {
     let rows = source;
-    if (tab === "mine") rows = rows.filter((task) => task.assigned_user === user?.id);
-    if (tab === "due_today") rows = rows.filter((task) => isDueToday(task, today, now));
-    if (tab === "overdue") rows = rows.filter((task) => isOverdue(task, now));
+    if (tab === "mine") rows = rows.filter((task) => assignedTo(task, user));
+    if (tab === "due_today") rows = rows.filter(isDueToday);
+    if (tab === "overdue") rows = rows.filter(isOverdue);
     if (area !== "all") rows = rows.filter((task) => taskArea(task) === area);
     if (priority !== "all")
       rows = rows.filter((task) => String(task.priority ?? "normal").toLowerCase() === priority);
@@ -249,6 +233,7 @@ export function TasksPage({ embedded = false }: { embedded?: boolean } = {}) {
           task.next_action,
           task.doc_status,
           taskOwner(task),
+          task.assigned_user_name,
         ]
           .filter(Boolean)
           .some((value) => String(value).toLowerCase().includes(term)),
@@ -256,11 +241,11 @@ export function TasksPage({ embedded = false }: { embedded?: boolean } = {}) {
     }
     return [...rows].sort(
       (a, b) =>
-        Number(isOverdue(b, now)) - Number(isOverdue(a, now)) ||
+        Number(isOverdue(b)) - Number(isOverdue(a)) ||
         String(a.due_date ?? "9999").localeCompare(String(b.due_date ?? "9999")) ||
         String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")),
     );
-  }, [area, now, priority, search, source, tab, today, user?.id, workflow]);
+  }, [area, priority, search, source, tab, user, workflow]);
 
   const areaOptions = useMemo(
     () => [...new Set([...openTasks.map(taskArea), ...(area === "all" ? [] : [area])])].sort(),
@@ -341,7 +326,7 @@ export function TasksPage({ embedded = false }: { embedded?: boolean } = {}) {
         <KpiTile
           label="Due today"
           value={dueTodayCount}
-          detail="Created within the last 24 hours"
+          detail="Open tasks due today"
           icon={<Clock3 className="h-4 w-4" />}
           active={tab === "due_today"}
           onClick={() => changeTab("due_today")}
@@ -349,7 +334,7 @@ export function TasksPage({ embedded = false }: { embedded?: boolean } = {}) {
         <KpiTile
           label="Overdue"
           value={overdueCount}
-          detail="Open for 24+ hours or past due"
+          detail="Open tasks past their due date"
           icon={<AlertTriangle className="h-4 w-4" />}
           active={tab === "overdue"}
           onClick={() => changeTab("overdue")}
@@ -522,8 +507,8 @@ export function TasksPage({ embedded = false }: { embedded?: boolean } = {}) {
                 </thead>
                 <tbody>
                   {pageItems.map((task) => {
-                    const overdue = isOverdue(task, now);
-                    const dueDate = taskDueDate(task);
+                    const overdue = isOverdue(task);
+                    const dueDate = task.due_date;
                     return (
                       <tr
                         key={task.id}
@@ -550,7 +535,34 @@ export function TasksPage({ embedded = false }: { embedded?: boolean } = {}) {
                             {task.amount != null ? ` · ${fmtMoney(task.amount)}` : ""}
                           </div>
                         </td>
-                        <td className="px-4 py-3 text-muted-foreground">{taskOwner(task)}</td>
+                        <td className="px-4 py-3 text-muted-foreground">
+                          <div>{taskOwner(task)}</div>
+                          {isAdmin && tab !== "completed" ? (
+                            <select
+                              aria-label={`Assign ${taskTitle(task)}`}
+                              className="mt-1 max-w-44 rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
+                              value={task.assigned_user ?? ""}
+                              disabled={!assignees.data || assignment.isPending}
+                              onChange={(e) => assignment.mutate({ id: task.id, userId: e.target.value || null })}
+                            >
+                              <option value="">{assignees.isError ? "Users unavailable" : "Unassigned"}</option>
+                              {task.assigned_user && !assignees.data?.some((person) => person.id === task.assigned_user) && (
+                                <option value={task.assigned_user}>
+                                  {task.assigned_user_name || task.assigned_user}
+                                </option>
+                              )}
+                              {assignees.data?.map((person) => (
+                                <option key={person.id} value={person.id}>
+                                  {person.contact_name || person.email}{person.id === user?.id ? " (me)" : ""}
+                                </option>
+                              ))}
+                            </select>
+                          ) : task.assigned_user ? (
+                            <div className="text-xs text-foreground">
+                              {assignedTo(task, user) ? "Assigned to me" : task.assigned_user_name || "Assigned"}
+                            </div>
+                          ) : null}
+                        </td>
                         <td className="px-4 py-3">
                           {dueDate ? (
                             <span className={overdue ? "font-medium text-sem-critical" : ""}>

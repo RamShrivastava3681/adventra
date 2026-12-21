@@ -11,7 +11,7 @@ vi.mock("@aws-sdk/client-dynamodb", () => ({ DynamoDBClient: class {} }));
 vi.mock("@aws-sdk/lib-dynamodb", async () => import("./helpers/fake-dynamo.js"));
 vi.mock("../../middleware/auth.js", () => ({
   authMiddleware: (req: any, _res: any, next: any) => {
-    req.user = { userId: req.headers["x-test-user"] ?? "u-1" };
+    req.user = { userId: req.headers["x-test-user"] ?? "u-1", roles: ["operations"] };
     next();
   },
 }));

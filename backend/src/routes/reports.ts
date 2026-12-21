@@ -21,6 +21,7 @@ import * as Supplier from "../models/supplier.js";
 import * as Invoice from "../models/invoice.js";
 import * as PurchaseInvoice from "../models/purchase-invoice.js";
 import { balanceOutstanding } from "../models/invoice.js";
+import { creditsByCustomer } from "../services/customer-credit.service.js";
 
 const router = Router();
 
@@ -174,7 +175,7 @@ function salesRow(inv: any, ctx: any): Record<string, any> {
       ? num(inv.amount)
       : Math.max(0, grand - num(inv.advanceDeducted));
   const received = num(inv.amountReceived);
-  const outstanding = round2(Math.max(0, amount - received));
+  const outstanding = balanceOutstanding(inv);
   const termsDays =
     num(inv.paymentTermsDays) ||
     (inv.dueDate && inv.issueDate
@@ -267,7 +268,7 @@ function agingBuckets(
     num(inv.amount) >= 0
       ? num(inv.amount)
       : Math.max(0, num(inv.grandTotal) - num(inv.advanceDeducted));
-  const balance = round2(Math.max(0, amount - num(inv.amountReceived)));
+  const balance = balanceOutstanding(inv);
   if (balance <= 0.005) return null;
   const due = inv.dueDate ? String(inv.dueDate).slice(0, 10) : null;
   const pastDue = due ? Math.max(0, daysBetween(due, nowISO)) : 0;
@@ -317,7 +318,7 @@ router.get(
       let rows = ctx.invoices
         .map((inv: any) => salesRow(inv, ctx))
         .filter((r: any) => {
-          if (from && !inRange(r.issue_date, from, to)) return false;
+          if ((from || to) && !inRange(r.issue_date, from, to)) return false;
           if (status === "open" && CLOSED_STATUSES.has(r.status)) return false;
           if (status === "closed" && !CLOSED_STATUSES.has(r.status))
             return false;
@@ -365,7 +366,7 @@ router.get(
       let rows = ctx.purchaseInvoices
         .map((pi: any) => purchaseRow(pi, ctx))
         .filter((r: any) => {
-          if (from && !inRange(r.issue_date, from, to)) return false;
+          if ((from || to) && !inRange(r.issue_date, from, to)) return false;
           if (status === "open" && CLOSED_STATUSES.has(r.status)) return false;
           if (status === "closed" && !CLOSED_STATUSES.has(r.status))
             return false;
@@ -437,7 +438,7 @@ router.get(
       for (const inv of ctx.invoices) {
         const bucket = agingBuckets(inv, ctx, nowISO);
         if (!bucket) continue;
-        if (from && !inRange(inv.issueDate, from, to)) continue;
+        if ((from || to) && !inRange(inv.issueDate, from, to)) continue;
         const pastDue = bucket.pastDue;
         if (status === "overdue" && pastDue <= 0) continue;
         if (status === "pending" && pastDue > 0) continue;
@@ -554,6 +555,7 @@ router.get(
       // Per-debtor aggregates across the whole portfolio.
       const agg = new Map<string, any>();
       for (const inv of ctx.invoices) {
+        if (["draft", "cancelled", "rejected"].includes(inv.status)) continue;
         const debtorId = inv.debtorId;
         if (!debtorId) continue;
         let row = agg.get(debtorId);
@@ -580,7 +582,7 @@ router.get(
         row.invoiced = round2(row.invoiced + amount);
         row.paid = round2(row.paid + num(inv.amountReceived));
         if (!closed) {
-          const bal = round2(Math.max(0, amount - num(inv.amountReceived)));
+          const bal = balanceOutstanding(inv);
           row.outstanding = round2(row.outstanding + bal);
           const issue = inv.issueDate
             ? String(inv.issueDate).slice(0, 10)
@@ -619,6 +621,7 @@ router.get(
         };
       };
 
+      const credits = creditsByCustomer(ctx.invoices, ctx.notes);
       const rows = ctx.debtors.map((d: any) => {
         const a = agg.get(d.id) ?? {
           count: 0,
@@ -647,7 +650,8 @@ router.get(
           invoice_count_total: a.count,
           invoice_count_open: a.open,
           invoice_count_closed: a.closed,
-          outstanding: round2(a.outstanding),
+          outstanding: round2(a.outstanding - (credits.get(d.id) ?? 0)),
+          unapplied_credit: credits.get(d.id) ?? 0,
           total_invoiced: round2(a.invoiced),
           total_paid: round2(a.paid),
           oldest_open_date: a.oldestOpen,
@@ -883,7 +887,7 @@ router.get(
       const perBuyer = new Map<string, any>();
 
       for (const inv of ctx.invoices) {
-        if (inv.status === "cancelled") continue;
+        if (["draft", "rejected", "cancelled"].includes(inv.status)) continue;
         const closed = CLOSED_STATUSES.has(inv.status);
         if (inv.debtorId) buyers.add(inv.debtorId);
 
@@ -893,11 +897,11 @@ router.get(
             ? num(inv.amount)
             : Math.max(0, grand - num(inv.advanceDeducted));
         const received = num(inv.amountReceived);
-        const bal = round2(Math.max(0, amount - received));
+        const bal = balanceOutstanding(inv);
 
         // NOTE: invoice `amount` is already net of any advance received against
         // the linked proforma, so collections = amount received on the invoice
-        // (never advances) and outstanding + collected = invoiced.
+        // (never advances or applied credit).
         invoices += 1;
         value = round2(value + amount);
         collections = round2(collections + received);
@@ -912,6 +916,7 @@ router.get(
         let b = perBuyer.get(debtorId);
         if (!b) {
           b = {
+            buyer_id: debtorId,
             buyer: ctx.nameOfDebtor(inv.debtorId) ?? "—",
             invoices: 0,
             value: 0,
@@ -926,6 +931,15 @@ router.get(
         b.outstanding = round2(b.outstanding + bal);
       }
 
+      // Approved credits reduce customer exposure even before they are
+      // allocated. Applied amounts are already removed by balanceOutstanding.
+      for (const [id, available] of creditsByCustomer(ctx.invoices, ctx.notes)) {
+        const buyer = perBuyer.get(id);
+        if (!buyer) continue;
+        buyer.unapplied_credit = available;
+        buyer.outstanding = round2(buyer.outstanding - available);
+        outstanding = round2(outstanding - available);
+      }
       const sorted = [...payDays].sort((x, y) => x - y);
       const median =
         sorted.length === 0
@@ -975,11 +989,19 @@ router.get(
       const ctx = await loadDataset();
       const asOf = queryStr(req.query.as_of) || today();
       const nowISO = today();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(asOf) || Number.isNaN(Date.parse(asOf)) ||
+          new Date(asOf).toISOString().slice(0, 10) !== asOf) {
+        return res.status(400).json({ error: "Choose a valid as-of date" });
+      }
+      // Use each transaction's business date; older rows may only have createdAt.
+      const included = (date?: string) => !date || inRange(date, undefined, asOf);
+      const advances = ctx.advances.filter((a: any) => included(a.advanceDate || a.createdAt));
+      type LinkedLine = { label: string; amount: number; id: string; source: string };
 
       // Inventory value (confirmed movements only).
       let inventoryValue = 0;
       const confirmed = ctx.movements.filter(
-        (m: any) => m.status === "confirmed",
+        (m: any) => m.status === "confirmed" && included(m.movementDate || m.confirmedAt || m.createdAt),
       );
       const perProduct = new Map<string, { qty: number; unitCost: number }>();
       for (const m of confirmed) {
@@ -1001,15 +1023,15 @@ router.get(
       // Invoice `amount` is net of any advance deducted at creation, so the
       // outstanding balance here never double counts customer advances.
       let arTotal = 0;
-      const arRows: Array<{ label: string; amount: number }> = [];
+      const arRows: LinkedLine[] = [];
       for (const inv of ctx.invoices) {
         if (!LIVE_SALES.has(inv.status)) continue;
-        if (inv.issueDate && String(inv.issueDate).slice(0, 10) > asOf)
-          continue;
+        if (!included(inv.issueDate || inv.createdAt)) continue;
         const bal = balanceOutstanding(inv);
         if (bal <= 0.005) continue;
         arTotal = round2(arTotal + bal);
         arRows.push({
+          id: inv.id, source: "sales-invoices",
           label: `${inv.invoiceNumber} · ${ctx.nameOfDebtor(inv.debtorId) ?? "—"}`,
           amount: round2(bal),
         });
@@ -1018,12 +1040,13 @@ router.get(
 
       // Cash & bank: net advance flows + manual bank balances from journals.
       let cash = 0;
-      const cashRows: Array<{ label: string; amount: number }> = [];
-      for (const a of ctx.advances) {
+      const cashRows: LinkedLine[] = [];
+      for (const a of advances) {
         if (a.status === "refunded") continue;
         const v = a.side === "sales" ? num(a.amount) : -num(a.amount);
         cash = round2(cash + v);
         cashRows.push({
+          id: a.id, source: "advances",
           label:
             `${a.side === "sales" ? "Customer receipt" : "Supplier payment"} ${a.paymentRef || ""}`.trim(),
           amount: round2(v),
@@ -1032,15 +1055,16 @@ router.get(
 
       // Accounts payable: purchase invoices not yet paid.
       let apTotal = 0;
-      const apRows: Array<{ label: string; amount: number }> = [];
+      const apRows: LinkedLine[] = [];
       for (const pi of ctx.purchaseInvoices) {
-        if (CLOSED_STATUSES.has(pi.status)) continue;
+        if (CLOSED_STATUSES.has(pi.status) || !included(pi.issueDate || pi.createdAt)) continue;
         const amount = num(pi.amount) || num(pi.grandTotal) || 0;
         const paid = num(pi.amountPaid);
         const bal = round2(Math.max(0, amount - paid));
         if (bal <= 0.005) continue;
         apTotal = round2(apTotal + bal);
         apRows.push({
+          id: pi.id, source: "purchase-invoices",
           label: `${pi.invoiceNumber} · ${pi.supplierName ?? "—"}`,
           amount: bal,
         });
@@ -1053,7 +1077,7 @@ router.get(
       >();
       const accountById = new Map<string, any>();
       for (const j of ctx.journals) {
-        if (j.status !== "posted") continue;
+        if (j.status !== "posted" || !included(j.journalDate || j.createdAt)) continue;
         for (const l of ctx.journalLines) {
           if (l.journalId !== j.id) continue;
           const cur = journalByAccount.get(l.accountId) ?? {
@@ -1077,11 +1101,13 @@ router.get(
       };
 
       const manualBySection = new Map<string, number>();
-      for (const m of ctx.manualEntries)
+      for (const m of ctx.manualEntries) {
+        if (!included(m.entryDate || m.createdAt)) continue;
         manualBySection.set(
           m.section,
           round2((manualBySection.get(m.section) ?? 0) + num(m.amount)),
         );
+      }
 
       const section = (
         label: string,
@@ -1169,7 +1195,7 @@ router.get(
 
       const liabilities: any[] = [];
       liabilities.push(section("Accounts payable", apRows));
-      const custAdvances = ctx.advances
+      const custAdvances = advances
         .filter(
           (a: any) =>
             a.side === "sales" && a.status !== "refunded" && !a.invoiceId,
@@ -1325,7 +1351,7 @@ router.get(
           inPeriod(i.issueDate),
       );
       const salesNotes = ctx.notes.filter(
-        (n: any) => n.invoiceId && inPeriod(n.noteDate || n.createdAt),
+        (n: any) => n.invoiceId && ["approved", "applied", "refunded"].includes(n.status) && inPeriod(n.noteDate || n.createdAt),
       );
 
       const grossSales = sum(salesInvoices, (i) =>

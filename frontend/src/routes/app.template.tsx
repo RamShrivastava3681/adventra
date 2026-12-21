@@ -64,9 +64,10 @@ const empty: Template = {
 };
 
 function TemplatePage() {
-  const { user, isClient, isAdmin } = useAuth();
-  const canEdit = isClient || isAdmin;
+  const { user, isClient, isAdmin, isSuperAdmin } = useAuth();
+  const canEdit = isClient || isAdmin || isSuperAdmin;
   const qc = useQueryClient();
+  const [replacement, setReplacement] = useState("");
   const [form, setForm] = useState<Template>(empty);
 
   const tplQ = useQuery({
@@ -112,7 +113,11 @@ function TemplatePage() {
   const save = useMutation({
     mutationFn: async () => {
       if (!user) throw new Error("Not signed in");
-      await api.invoiceTemplates.update(form);
+      const result = await api.invoiceTemplates.update({
+        ...form, bank_ac_no: replacement || undefined, bank_details: form.bank_details || undefined,
+      });
+      setReplacement("");
+      setForm((current) => ({ ...current, bank_ac_no: result?.bank_ac_no ?? "", bank_details: result?.bank_details ?? "" }));
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["invoice-template"] });
@@ -283,13 +288,10 @@ function TemplatePage() {
                       disabled={!canEdit}
                     />
                   </L>
-                  <L label="A/c no.">
-                    <input
-                      className="inp"
-                      value={form.bank_ac_no}
-                      onChange={(e) => setForm({ ...form, bank_ac_no: e.target.value })}
-                      disabled={!canEdit}
-                    />
+                  <L label="Replace account number">
+                    <input className="inp" type="password" autoComplete="new-password" inputMode="numeric"
+                      placeholder={form.bank_ac_no || "New account number"} value={replacement}
+                      onChange={(e) => setReplacement(e.target.value)} disabled={!canEdit} />
                   </L>
                   <L label="IFSC code">
                     <input
@@ -312,6 +314,10 @@ function TemplatePage() {
                   </L>
                 </div>
               </div>
+              <p className="text-xs text-muted-foreground">
+                Saved account: {form.bank_ac_no || (form.bank_details ? "Legacy details on file" : "Not configured")}.
+                Leave the replacement blank to keep it. Admins can verify their password in Settings to view it.
+              </p>
               <L label="Terms">
                 <textarea
                   rows={2}

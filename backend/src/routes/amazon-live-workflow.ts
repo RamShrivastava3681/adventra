@@ -2,6 +2,7 @@
  * Live marketplace workflow routes. Uses the shared Amazon client (AMAZON_SHARED_CLIENT_ID) when set, otherwise the authenticated user, and the shared Hub workflow.
  */
 import { Router, Request, Response } from "express";
+import { requireProductEditor } from "../middleware/roles.js";
 import { authMiddleware } from "../middleware/auth.js";
 import { PipelineError } from "../services/marketplace-fulfilment.service.js";
 import { AmazonLiveWorkflowService as Live } from "../services/amazon-live-workflow.service.js";
@@ -30,7 +31,7 @@ router.get(`${base}/state`, authMiddleware, handle((req) => Live.getState(actorO
 router.post(`${base}/orders`, authMiddleware, handle((req) => Live.createOrder(req.body ?? {}, actorOf(req), amazonClientId(req))));
 router.post(`${base}/orders/import`, authMiddleware, handle((req) => Live.createOrder(req.body ?? {}, actorOf(req), amazonClientId(req))));
 router.post(`${base}/sku-mappings`, authMiddleware, handle((req) => Live.addSkuMapping(req.body ?? {}, actorOf(req), amazonClientId(req))));
-router.post(`${base}/stock`, authMiddleware, handle((req) => Live.addStock(req.body ?? {}, actorOf(req), amazonClientId(req))));
+router.post(`${base}/stock`, authMiddleware, requireProductEditor, handle((req) => Live.addStock(req.body ?? {}, actorOf(req), amazonClientId(req))));
 
 router.post(`${base}/orders/:orderNo/invoice`, authMiddleware, handle((req) => Live.receiveInvoice(req.params.orderNo, actorOf(req), amazonClientId(req))));
 router.post(`${base}/orders/:orderNo/pack`, authMiddleware, handle((req) => Live.markPacked(req.params.orderNo, actorOf(req), amazonClientId(req))));
@@ -61,6 +62,7 @@ router.post(`${base}/settlements/:id/reconcile`, authMiddleware, handle((req) =>
 router.post(
   `${base}/errors/:id/retry`,
   authMiddleware,
+  (req, res, next) => req.body?.addStock ? requireProductEditor(req, res, next) : next(),
   handle((req) => Live.retryFailedEvent(req.params.id, req.body ?? {}, actorOf(req), amazonClientId(req))),
 );
 

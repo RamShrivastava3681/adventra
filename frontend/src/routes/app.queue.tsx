@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, useEffect, useState } from "react";
 import api from "@/lib/api-client";
+import { PostingDialog, receiptStatus, refreshReceivables, type Posting } from "@/components/receivable-allocation";
 import { useAuth } from "@/lib/auth-context";
 import {
   PageHeader,
@@ -77,8 +78,9 @@ export function QueuePage({
   openInvoiceKind?: "sale" | "purchase";
   onOpenInvoiceHandled?: () => void;
 } = {}) {
-  const { isAdmin, isTreasury: isTreasuryRole, user } = useAuth();
-  const isTreasury = isTreasuryRole || isAdmin;
+  const { isAdmin, isSuperAdmin, isTreasury: isTreasuryRole, user } = useAuth();
+  const isTreasury = isTreasuryRole || isAdmin || isSuperAdmin;
+  const [posting, setPosting] = useState<Posting | null>(null);
   const qc = useQueryClient();
   const [treasuryTab, setTreasuryTab] = useState<
     "queue" | "receipts" | "supplier-payments" | "notes"
@@ -98,7 +100,7 @@ export function QueuePage({
     queryFn: async () => {
       const data = await api.invoices.list();
       return data
-        .filter((i: any) => ["approved", "funded", "advanced", "overdue"].includes(i.status))
+        .filter((i: any) => ["approved", "issued", "pending", "funded", "advanced", "overdue", "partially_paid"].includes(i.status) && (!i.marketplace || i.marketplace.verification === "finalized"))
         .sort((a: any, b: any) =>
           (a.dueDate ?? a.due_date ?? "9999").localeCompare(b.dueDate ?? b.due_date ?? "9999"),
         );
@@ -198,26 +200,12 @@ export function QueuePage({
       amount: number;
       due_date: string | null;
     }) => {
-      const short_payment = Math.max(0, +(amount - amount_received).toFixed(2));
-      const late_days = diffDaysUTC(due_date, receipt_date);
-      const patch: any = {
-        status: "paid",
-        paid_date: receipt_date,
-        amount_received,
-        receipt_date,
-        short_payment,
-        late_days,
-      };
-      await api.invoices.update(id, patch);
+      if (amount_received <= 0 || amount_received > amount) throw new Error("Enter a positive amount up to the invoice balance");
+      return api.invoices.recordPayment(id, { amountReceived: amount_received, receiptDate: receipt_date });
     },
-    onSuccess: (_d, vars) => {
-      qc.invalidateQueries({ queryKey: ["queue-sales"] });
-      qc.invalidateQueries({ queryKey: ["invoices"] });
-      const ld = diffDaysUTC(vars.due_date, vars.receipt_date);
-      const sp = Math.max(0, +(vars.amount - vars.amount_received).toFixed(2));
-      toast.success(
-        `Invoice closed · ${ld} late day${ld === 1 ? "" : "s"}${sp > 0 ? ` · short ${fmtMoney(sp)}` : ""}`,
-      );
+    onSuccess: (result) => {
+      refreshReceivables(qc);
+      toast.success(result?.status === "paid" ? "Invoice paid" : "Partial payment recorded");
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Failed"),
   });
@@ -330,7 +318,8 @@ export function QueuePage({
       );
     },
   });
-  const approvedNotes = (notesQ.data ?? []).filter((n: any) => n.status === "approved");
+  const approvedNotes = (notesQ.data ?? []).filter((n: any) => n.kind === "credit" ? Number(n.remaining_credit) > 0 :
+    n.status === "approved" && n.purchase_invoice_id && !(Number(n.applied_amount) >= Number(n.amount)));
 
   const receiptsQ = useQuery({
     queryKey: ["queue-receipts"],
@@ -344,6 +333,8 @@ export function QueuePage({
     },
   });
 
+  const submitted = (receiptsQ.data ?? []).filter((r: any) => r.status === "submitted");
+  const exceptions = (receiptsQ.data ?? []).filter((r: any) => r.status === "verified" && r.payment_id && Number(r.remaining) > 0);
   const supplierPaymentsQ = useQuery({
     queryKey: ["queue-supplier-payments"],
     queryFn: async () => {
@@ -389,11 +380,11 @@ export function QueuePage({
             invoice_number: s.invoice_number,
             party: partyMap[s.debtor_id] ?? "—",
             amount: Number(s.amount ?? s.grand_total ?? 0),
-            amount_paid: Number(s.amountReceived) || 0,
+            amount_paid: Number(s.amount_received ?? s.amountReceived) || 0,
             paid_date: s.paid_date ?? null,
             status: s.status,
             receipt_date: s.receipt_date ?? null,
-            amountReceived: s.amountReceived ?? null,
+            amountReceived: s.amount_received ?? s.amountReceived ?? null,
           });
         }
       }
@@ -422,23 +413,10 @@ export function QueuePage({
 
   const applyNote = useMutation({
     mutationFn: async (note: any) => {
-      const amount = Number(note.amount);
-      const signed = note.kind === "debit" ? amount : -amount; // debit increases invoice, credit decreases
-      if (note.invoiceId ?? note.invoice_id ?? note.invoice?.id) {
-        const invId = note.invoiceId ?? note.invoice_id ?? note.invoice?.id;
-        const currAmt = Number(note.invoice?.amount ?? 0);
-        const newAmount = Math.max(0, currAmt + signed);
-        await api.invoices.update(invId, { amount: newAmount });
-      } else if (note.purchaseInvoiceId ?? note.purchase_invoice_id ?? note.purchase?.id) {
-        const invId = note.purchaseInvoiceId ?? note.purchase_invoice_id ?? note.purchase?.id;
-        const currAmt = Number(note.purchase?.amount ?? 0);
-        const newAmount = Math.max(0, currAmt + signed);
-        await api.purchaseInvoices.update(invId, { amount: newAmount });
-      } else {
-        throw new Error("Note has no linked invoice — cannot apply");
-      }
-      const noteId = note.id;
-      await api.creditDebitNotes.update(noteId, { status: "applied" });
+      // Supplier notes use the purchase credit workflow. Customer credits
+      // use the atomic split allocation dialog, never a change to invoice value.
+      if (note.kind !== "debit" || !note.purchase_invoice_id) throw new Error("Choose a linked supplier debit note");
+      return api.purchaseInvoices.applyCredit(note.purchase_invoice_id, { noteId: note.id });
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["queue-notes"] });
@@ -473,8 +451,8 @@ export function QueuePage({
         amount,
         po_number: i.po_number ?? null,
         advance,
-        balance: storedAdv > 0 ? Math.max(0, amount) : Math.max(0, amount - advance),
-        amount_paid: 0,
+        balance: Math.max(0, amount - (storedAdv > 0 ? 0 : advance) - Number(i.amount_received || 0) - Number(i.credit_applied || 0)),
+        amount_paid: Number(i.amount_received || 0),
         due_date: i.due_date,
         issue_date: i.issue_date,
         status: i.status,
@@ -514,7 +492,9 @@ export function QueuePage({
     .sort((a, b) => (a.due_date ?? "9999").localeCompare(b.due_date ?? "9999"));
 
   const balanceToPay = rows.filter((r) => r.kind === "purchase").reduce((s, r) => s + r.balance, 0);
-  const balanceToReceive = rows.filter((r) => r.kind === "sale").reduce((s, r) => s + r.balance, 0);
+  const openCredit = side === "purchase" ? 0 : approvedNotes.reduce((total, n) => total + Number(n.remaining_credit ?? 0), 0);
+  const unallocatedCash = side === "purchase" ? 0 : exceptions.reduce((total, r) => total + Number(r.remaining), 0);
+  const balanceToReceive = rows.filter((r) => r.kind === "sale").reduce((s, r) => s + r.balance, 0) - openCredit - unallocatedCash;
   const advancesAppliedOut = rows
     .filter((r) => r.kind === "purchase")
     .reduce((s, r) => s + r.advance, 0);
@@ -547,7 +527,7 @@ export function QueuePage({
           </Card>
           <Card title="Customer balance expected">
             <div className="num text-3xl text-primary">{fmtMoney(balanceToReceive)}</div>
-            <div className="mt-1 text-xs text-muted-foreground">Net of advances against PO</div>
+            <div className="mt-1 text-xs text-muted-foreground">Includes {fmtMoney(openCredit)} unapplied credit and {fmtMoney(unallocatedCash)} unallocated receipts</div>
           </Card>
           <Card title="Advances applied (AR)">
             <div className="num text-3xl text-sem-success">{fmtMoney(advancesAppliedIn)}</div>
@@ -558,7 +538,7 @@ export function QueuePage({
         <div className="flex flex-wrap gap-2 border-b border-border pb-2">
           {[
             { key: "queue", label: "Funding queue", icon: Banknote },
-            { key: "receipts", label: "Receipts", icon: Receipt },
+            { key: "receipts", label: `Receipts${submitted.length ? ` · ${submitted.length} to verify` : ""}`, icon: Receipt },
             { key: "supplier-payments", label: "Supplier payments", icon: CreditCard },
             { key: "notes", label: "Credit / Debit notes", icon: FileText },
           ].map((tab) => {
@@ -841,13 +821,15 @@ export function QueuePage({
             onClose={() => setViewInv(null)}
             actions={{
               fund: {
-                label: viewInv.kind === "sale" ? "Fund" : "Mark paid",
+                label: viewInv.kind === "sale" ? "Record receipt" : "Mark paid",
                 onClick: () => {
                   const row = rows.find((r) => r.id === viewInv.raw?.id && r.kind === viewInv.kind);
                   if (!row) return;
                   setViewInv(null);
-                  if (row.kind === "sale") setCloseFor(row);
-                  else setPayFor(row);
+                  const proof = submitted.find((s) => s.invoice_id === row.id);
+                  if (row.kind !== "sale") setPayFor(row);
+                  else if (proof) setPosting({ kind: "verify", row: proof });
+                  else setCloseFor(row);
                 },
                 disabled: !isTreasury,
               },
@@ -887,11 +869,11 @@ export function QueuePage({
                       : n.purchase
                         ? `Purchase · ${n.purchase.invoice_number}`
                         : "Unlinked";
-                    const amt = Number(n.amount);
-                    const signed = n.kind === "debit" ? amt : -amt;
+                    const amt = n.kind === "credit" ? Number(n.remaining_credit) : Number(n.amount) - Number(n.applied_amount || 0);
+                    const signed = -amt;
                     const current = inv ? Number(inv.amount) : 0;
                     const after = Math.max(0, current + signed);
-                    const canApply = isTreasury && !!inv;
+                    const canApply = isTreasury && !!(inv || n.debtor_id);
                     return (
                       <tr key={n.id} className="border-b border-border/60 hover:bg-muted/30">
                         <td className="px-5 py-3">
@@ -917,17 +899,17 @@ export function QueuePage({
                           {inv ? fmtMoney(after) : "—"}
                         </td>
                         <td className="px-5 py-3 text-right">
-                          {!inv ? (
+                          {!inv && !n.debtor_id ? (
                             <span className="text-[10px] uppercase tracking-widest text-muted-foreground">
                               No linked invoice
                             </span>
                           ) : canApply ? (
                             <button
-                              onClick={() => applyNote.mutate(n)}
+                              onClick={() => n.kind === "credit" ? setPosting({ kind: "credit", row: n }) : applyNote.mutate(n)}
                               disabled={applyNote.isPending}
                               className="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-primary/50 px-2.5 py-1 text-xs text-primary hover:bg-primary/10 disabled:opacity-60"
                             >
-                              <Sparkles className="h-3 w-3" /> Apply to invoice
+                              <Sparkles className="h-3 w-3" /> {n.kind === "credit" ? "Apply credit" : "Apply to invoice"}
                             </button>
                           ) : (
                             <span className="inline-flex items-center gap-1 text-[10px] uppercase tracking-widest text-muted-foreground">
@@ -998,10 +980,45 @@ export function QueuePage({
         </Card>
         </div>
 
+        {posting && <PostingDialog posting={posting} onClose={() => setPosting(null)} />}
+        {isTreasury && (treasuryTab === "receipts" || treasuryTab === "queue") && (
+          <>
+            {submitted.length > 0 && (
+              <Card title={`Payment proofs to verify · ${submitted.length}`}>
+                <div className="divide-y">
+                  {submitted.map((r) => (
+                    <div key={r.id} className="flex flex-wrap items-center gap-3 py-3 text-sm">
+                      <div className="min-w-40 flex-1">
+                        <p className="font-medium">{r.invoice_number || r.proforma_number || "Customer payment"} · {r.utr || "No UTR"}</p>
+                        <p className="text-xs text-muted-foreground">Proof submitted · {r.submitted_by}</p>
+                      </div>
+                      <span className="num font-medium">{fmtMoney(r.amount)}</span>
+                      <button className="rounded-md border px-3 py-2 text-xs" onClick={() => setPosting({ kind: "reject", row: r })}>Reject proof</button>
+                      <button className="rounded-md bg-primary px-3 py-2 text-xs text-primary-foreground"
+                        onClick={() => setPosting({ kind: "verify", row: r })}>Verify proof</button>
+                    </div>
+                  ))}
+                </div>
+              </Card>
+            )}
+            {exceptions.length > 0 && (
+              <Card title={`Finance exceptions · ${exceptions.length}`}>
+                <p className="text-xs text-muted-foreground">Money already recorded. Allocate the remaining balance without creating another payment.</p>
+                {exceptions.map((r) => (
+                  <div key={r.id} className="flex flex-wrap items-center gap-3 border-b py-3 text-sm">
+                    <span className="flex-1">{r.utr || r.invoice_number} · {receiptStatus(r)}</span>
+                    <strong className="num text-sem-attention">{fmtMoney(r.remaining)} remaining</strong>
+                    <button className="rounded-md border px-3 py-2 text-xs" onClick={() => setPosting({ kind: "allocate", row: r })}>Allocate payment</button>
+                  </div>
+                ))}
+              </Card>
+            )}
+          </>
+        )}
         {treasuryTab === "receipts" && (
           <Card title="Customer receipts">
             <p className="mb-4 text-xs text-muted-foreground">
-              Verified money received from customers, including receipts imported from Tally XML.
+              Submitted proofs, rejected items and recorded payments. Proof amounts are not cash until verified.
             </p>
             {receiptsQ.isLoading ? (
               <TableSkeleton rows={4} cols={8} />
@@ -1033,16 +1050,19 @@ export function QueuePage({
                         <tr key={r.id} className="border-b border-border/60 hover:bg-muted/30">
                           <td className="px-5 py-3 text-sm">{date ? fmtDate(String(date)) : "—"}</td>
                           <td className="px-5 py-3 font-mono text-xs">
-                            {field(r, "invoice_number", "invoiceNumber") ?? "—"}
+                            {r.allocations?.length ? r.allocations.map((a: any) => `${a.invoice_number} · ${fmtMoney(a.amount)}`).join(", ") :
+                              field(r, "invoice_number", "proforma_number", "invoiceNumber") ?? "—"}
                           </td>
-                          <td className="px-5 py-3 text-right num">{fmtMoney(r.amount)}</td>
+                          <td className="px-5 py-3 text-right num">{fmtMoney(r.recorded_amount ?? r.amount)}</td>
                           <td className="px-5 py-3 font-mono text-xs">{field(r, "utr") ?? "—"}</td>
                           <td className="px-5 py-3">{field(r, "payment_mode", "paymentMode") ?? "—"}</td>
                           <td className="px-5 py-3 text-muted-foreground">
                             {field(r, "collection_account", "collectionAccount") ?? "—"}
                           </td>
                           <td className="px-5 py-3">
-                            <StatusPill status={field(r, "status") ?? "submitted"} />
+                            <span className="text-xs font-semibold">{receiptStatus(r)}</span>
+                            {r.payment_id && <div className="text-[10px] text-muted-foreground">Proof verified · Payment recorded</div>}
+                            {r.reject_reason && <div className="text-xs text-muted-foreground">{r.reject_reason}</div>}
                           </td>
                           <td className="px-5 py-3 text-xs text-muted-foreground">
                             {field(r, "submitted_by", "submittedBy") ?? "—"}
@@ -1055,6 +1075,7 @@ export function QueuePage({
                               }}
                               className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[10px] text-muted-foreground hover:border-primary hover:text-primary"
                               title="Download Tally XML import"
+                              disabled={r.status !== "verified" || Number(r.remaining) > 0 || !r.invoice_id}
                             >
                               <Download className="h-3 w-3" /> XML
                             </button>
@@ -1381,7 +1402,7 @@ function CloseSaleModal({
         className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-vault"
         onClick={(e) => e.stopPropagation()}
       >
-        <h3 className="mb-4 font-display text-lg">Close sales invoice {row.invoice_number}</h3>
+        <h3 className="mb-4 font-display text-lg">Record receipt · {row.invoice_number}</h3>
         <div className="space-y-3 text-sm">
           <div className="rounded-md border border-border bg-background/40 p-3 text-xs text-muted-foreground space-y-1">
             <div>
@@ -1449,7 +1470,7 @@ function CloseSaleModal({
             onClick={() => onSubmit({ amount_received: Number(amt), receipt_date: date })}
             className="rounded-[10px] bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground shadow-sm transition-all hover:-translate-y-px hover:shadow-md"
           >
-            Close invoice
+            Record receipt
           </button>
         </div>
       </div>

@@ -10,6 +10,8 @@ export type AppRole =
   | "checker"
   | "sales_rep"
   | "operations"
+  | "procurement"
+  | "warehouse"
   | "reporting_manager";
 
 export type AuthUser = {
@@ -32,6 +34,8 @@ type AuthState = {
   isClient: boolean;
   isSalesRep: boolean;
   isOperations: boolean;
+  canEditProducts: boolean;
+  canSyncChannels: boolean;
   isReportingManager: boolean;
   signOut: () => void;
   refreshRoles: () => Promise<void>;
@@ -99,6 +103,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const isSalesRep = roles.includes("sales_rep");
   const isOperations = roles.includes("operations");
   const isReportingManager = roles.includes("reporting_manager");
+  const canEditProducts = isAdmin || isSuperAdmin ||
+    roles.includes("procurement") || roles.includes("warehouse");
   const isClient =
     roles.includes("client") ||
     (!isAdmin &&
@@ -107,6 +113,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       !isChecker &&
       !isSalesRep &&
       !isOperations &&
+      !canEditProducts &&
       !isReportingManager);
 
   const value: AuthState = {
@@ -120,6 +127,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     isClient,
     isSalesRep,
     isOperations,
+    canEditProducts,
+    canSyncChannels: isOperations || isAdmin || isSuperAdmin,
     isReportingManager,
     signOut: () => {
       // Best-effort server-side logout (clears the httpOnly cookie).

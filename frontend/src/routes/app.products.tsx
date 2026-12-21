@@ -1,3 +1,4 @@
+import { recordViewSearch, useReportRecord } from "@/hooks/useReportRecord";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -27,6 +28,7 @@ const API_URL = import.meta.env.VITE_API_URL || "/api";
 
 export const Route = createFileRoute("/app/products")({
   component: ProductsPage,
+  validateSearch: recordViewSearch,
 });
 
 export type Product = {
@@ -151,8 +153,8 @@ const BARCODE_TYPES = ["", "EAN-13", "UPC-A", "EAN-8", "Code 128", "QR", "ITF-14
 const GST_RATES = ["", "0", "5", "12", "18", "28"];
 
 function ProductsPage() {
-  const { user, isSalesRep } = useAuth();
-  const canWrite = !isSalesRep && !!user;
+  const { user, canEditProducts: canWrite, isAdmin, isSuperAdmin } = useAuth();
+  const canArchive = isAdmin || isSuperAdmin;
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
@@ -187,6 +189,8 @@ function ProductsPage() {
       return data.sort((a, b) => a.sku?.localeCompare(b.sku ?? "") ?? 0);
     },
   });
+  useReportRecord("/app/products", productsQ.data, setDetailFor);
+
   const categoriesQ = useQuery({
     queryKey: ["sku-masters", "category"],
     queryFn: () => api.skuMasters.list("category"),
@@ -595,7 +599,7 @@ function ProductsPage() {
       qc.invalidateQueries({ queryKey: ["stock_movements_all"] });
       qc.invalidateQueries({ queryKey: ["movements-forecast"] });
       qc.invalidateQueries({ queryKey: ["forecast-variables"] });
-      toast.success("Product and its inventory entries deleted");
+      toast.success("Product archived. Stock history retained.");
       setDeleting(null);
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Failed"),
@@ -738,14 +742,14 @@ function ProductsPage() {
               onAddColour={(m) => setStageFor({ parent: m, level: "color" })}
               onAddSize={(c) => setStageFor({ parent: c, level: "size" })}
               onEditPrices={(p) => setPriceFor(p)}
-              onDelete={(p) => setDeleting(p)}
+              onDelete={canArchive ? setDeleting : undefined}
               pager={masterPage.pager}
             />
           </div>
         </Card>
       </div>
 
-      {priceFor && (
+      {canWrite && priceFor && (
         <PriceEditModal
           product={(productsQ.data ?? []).find((p) => p.id === priceFor.id) ?? priceFor}
           onClose={() => setPriceFor(null)}
@@ -757,7 +761,7 @@ function ProductsPage() {
           }}
         />
       )}
-      {editing && user && (
+      {canWrite && editing && user && (
         <ProductModal
           userId={user.id}
           product={(productsQ.data ?? []).find((p) => p.id === editing.id) ?? editing}
@@ -766,7 +770,7 @@ function ProductsPage() {
           onClose={() => setEditing(null)}
         />
       )}
-      {skuWizard && user && (
+      {canWrite && skuWizard && user && (
         <MasterSkuModal
           categories={(categoriesQ.data ?? []).filter((x: SkuMaster) => x.active)}
           genders={(gendersQ.data ?? []).filter((x: SkuMaster) => x.active)}
@@ -788,7 +792,7 @@ function ProductsPage() {
           onClose={() => setDetailFor(null)}
         />
       )}
-      {stageFor && user && stageFor.level === "color" && (
+      {canWrite && stageFor && user && stageFor.level === "color" && (
         <ColourVariantModal
           parent={stageFor.parent}
           colors={(colorsQ.data ?? []).filter((x: SkuMaster) => x.active)}
@@ -803,7 +807,7 @@ function ProductsPage() {
           onAddSize={(c) => setStageFor({ parent: c as unknown as Product, level: "size" })}
         />
       )}
-      {stageFor && user && stageFor.level === "size" && (
+      {canWrite && stageFor && user && stageFor.level === "size" && (
         <SellableSkuModal
           parent={stageFor.parent}
           masterSku={(productsQ.data ?? []).find((p) => p.id === stageFor.parent.parent_id)?.sku}
@@ -821,7 +825,7 @@ function ProductsPage() {
           }}
         />
       )}
-      {deleting && (
+      {canArchive && deleting && (
         <ConfirmProductDelete
           product={deleting}
           variantCount={(childrenByParent.get(deleting.id) ?? []).length}
@@ -965,7 +969,7 @@ function ProductDetailDrawer({
               <p className="text-[10px] uppercase tracking-widest text-muted-foreground">
                 Master SKU
               </p>
-              {editingSku ? (
+              {canWrite && editingSku ? (
                 <div className="mt-2 flex items-center justify-between">
                   <input
                     type="text"
@@ -1123,9 +1127,9 @@ function ConfirmProductDelete({
         className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-xl border border-border bg-card p-5"
         onClick={(e) => e.stopPropagation()}
       >
-        <h3 className="font-display text-lg">Delete {product.name}?</h3>
+        <h3 className="font-display text-lg">Archive {product.name}?</h3>
         <p className="mt-1 text-sm text-muted-foreground">
-          This permanently removes{" "}
+          This hides{" "}
           <span className="font-medium text-foreground">{product.sku}</span>
           {variantCount > 0 ? (
             <>
@@ -1136,11 +1140,11 @@ function ConfirmProductDelete({
               </span>
             </>
           ) : null}{" "}
-          from the catalogue, along with its{" "}
+          from the active catalogue. Its{" "}
           <span className="font-medium text-foreground">
             {movementCount} stock movement{movementCount === 1 ? "" : "s"}
           </span>{" "}
-          and forecast entries. Invoices, orders and receipts keep their records.
+          and forecast entries will be retained, along with invoices, orders and receipts.
         </p>
         <div className="mt-4 flex justify-end gap-2">
           <button
@@ -1155,7 +1159,7 @@ function ConfirmProductDelete({
             className="inline-flex items-center gap-2 rounded-md bg-destructive px-4 py-2 text-sm font-medium text-white transition hover:bg-destructive/90 disabled:opacity-60"
           >
             {pending && <Loader2 className="h-4 w-4 animate-spin" />}
-            Delete product
+            Archive product
           </button>
         </div>
       </div>
@@ -1661,6 +1665,7 @@ function ProductModal({
   onClose: () => void;
 }) {
   const qc = useQueryClient();
+  const { isAdmin, isSuperAdmin } = useAuth();
   const isEdit = !!product;
   const legacyStatus =
     product?.status === "discontinued" ? "inactive" : (product?.status ?? "active");
@@ -1758,7 +1763,7 @@ function ProductModal({
         hsn_code: f.hsn_code.trim() || null,
         gst_rate: numOrNull(f.gst_rate),
         image_url: f.image_url || null,
-        status: f.status,
+        ...((isAdmin || isSuperAdmin) && { status: f.status }),
       };
       if (isEdit && product) {
         await api.products.update(product.id, payload);
@@ -1844,6 +1849,7 @@ function ProductModal({
               <L label="Status">
                 <select
                   className="inp"
+                  disabled={!isAdmin && !isSuperAdmin}
                   value={f.status}
                   onChange={(e) => setF({ ...f, status: e.target.value })}
                 >

@@ -6,7 +6,8 @@
  *                 delivery exceptions, buyer cancellation requests
  * warehouse       order approval, combined pick & pack, cancellation reversal, return receipt and inspection
  * dispatch        Easy Ship pickup scheduling and confirmation
- * treasury        invoice verification, Credit Note review (Finance). Amazon's payment is recorded in Bulk Payments.
+ * checker         independent credit note review
+ * treasury        invoice verification (Finance). Amazon's payment is recorded in Bulk Payments.
  *
  * Each document type carries at most one open task, so tasks of different departments for
  * the same order use different document types and can stay open side by side.
@@ -15,7 +16,7 @@ import { config } from "../config.js";
 import * as WorkflowTask from "../models/workflow-task.js";
 import { easyShipRank, PACKED_WORKFLOW_STATES, type GoodsSalesOrder } from "../models/goods-sales-order.js";
 
-export type Department = "ecommerce" | "warehouse" | "dispatch" | "treasury";
+export type Department = "ecommerce" | "warehouse" | "dispatch" | "treasury" | "checker";
 
 interface WantedTask {
   stage: string;

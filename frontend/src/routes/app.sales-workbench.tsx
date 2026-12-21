@@ -61,6 +61,8 @@ type SalesInvoiceSummary = {
   status?: string | null;
   amount?: number | null;
   grand_total?: number | null;
+  amount_received?: number | null;
+  credit_applied?: number | null;
   due_date?: string | null;
 };
 type SalesProformaSummary = {
@@ -197,12 +199,13 @@ function ClientAgeingPanel({
     >();
 
     for (const invoice of invoices) {
-      if (["paid", "rejected", "cancelled"].includes(String(invoice.status ?? "").toLowerCase()))
+      if (["paid", "rejected", "cancelled", "draft"].includes(String(invoice.status ?? "").toLowerCase()))
         continue;
       const customerId = invoice.debtor_id ?? "unassigned";
       const customer =
         customerNames.get(customerId) ?? invoice.debtor?.name ?? "Unassigned customer";
-      const amount = Number(invoice.amount ?? invoice.grand_total ?? 0);
+      const amount = Math.max(0, Number(invoice.amount ?? invoice.grand_total ?? 0)
+        - Number(invoice.amount_received ?? 0) - Number(invoice.credit_applied ?? 0));
       const dueDate = invoice.due_date ? new Date(invoice.due_date) : null;
       const overdueDays =
         dueDate && !Number.isNaN(dueDate.getTime())
@@ -612,6 +615,7 @@ function SalesWorkbenchPage() {
     () => (ordersQuery.data ?? []) as SalesOrderSummary[],
     [ordersQuery.data],
   );
+  const creditQuery = useQuery({ queryKey: ["credit-debit-notes"], queryFn: () => api.creditDebitNotes.list() });
   const salesInvoices = useMemo(
     () => (invoicesQuery.data ?? []) as SalesInvoiceSummary[],
     [invoicesQuery.data],
@@ -630,11 +634,13 @@ function SalesWorkbenchPage() {
   const summary = useMemo(() => {
     const activeOrders = salesOrders.filter(
       (order) =>
-        !["cancelled", "rejected", "completed"].includes(String(order.status ?? "").toLowerCase()),
+        // Same definition as the Command Centre: fully dispatched orders are no longer open.
+        !["cancelled", "rejected", "completed", "fully_dispatched"].includes(String(order.status ?? "").toLowerCase()),
     );
     const openInvoices = salesInvoices.filter(
       (invoice) =>
-        !["paid", "rejected", "cancelled"].includes(String(invoice.status ?? "").toLowerCase()),
+        // Drafts are not yet receivable (matches Command Centre and Ageing).
+        !["paid", "rejected", "cancelled", "draft"].includes(String(invoice.status ?? "").toLowerCase()),
     );
     return {
       activeOrders: activeOrders.length,
@@ -645,13 +651,16 @@ function SalesWorkbenchPage() {
       ),
       openInvoices: openInvoices.length,
       invoiceValue: openInvoices.reduce(
-        (total, invoice) => total + Number(invoice.amount ?? invoice.grand_total ?? 0),
+        // Outstanding = what is still owed, not the invoice amount.
+        (total, invoice) =>
+          total +
+          Math.max(0, Number(invoice.amount ?? invoice.grand_total ?? 0) - Number(invoice.amount_received ?? 0) - Number(invoice.credit_applied ?? 0)),
         0,
-      ),
+      ) - (creditQuery.data ?? []).reduce((total, note) => total + Number(note.remaining_credit ?? 0), 0),
       customers: customers.length,
       proformas: salesProformas.length,
     };
-  }, [customers.length, salesInvoices, salesOrders, salesProformas]);
+  }, [customers.length, salesInvoices, salesOrders, salesProformas, creditQuery.data]);
 
   const loading =
     ordersQuery.isLoading ||
@@ -666,7 +675,7 @@ function SalesWorkbenchPage() {
       <PageHeader
         eyebrow="Sales"
         title="Sales Workbench"
-        description={`Manage customers, orders, invoices, and proformas from one workspace.${isSalesRep ? " Your records are scoped to your account." : ""}`}
+        description="Manage customers, orders, invoices, and proformas from one workspace."
         icon={<ShoppingBag className="h-5 w-5" />}
         actions={
           user && !isSalesRep ? (

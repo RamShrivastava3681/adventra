@@ -46,6 +46,7 @@ interface InvoiceInfo {
   invoice_number: string;
   amount: number;
   amount_received: number | null;
+  credit_applied?: number;
   issue_date: string;
   due_date: string | null;
   status: string;
@@ -74,6 +75,7 @@ interface CreditNoteInfo {
 
 interface PaymentHistoryRecord {
   id: string;
+  proof_id?: string;
   debtor_id: string;
   debtor_name: string;
   amount: number;
@@ -119,7 +121,7 @@ function fmtDateShort(d: string | null | undefined): string {
 }
 
 function outstanding(inv: InvoiceInfo): number {
-  return inv.amount_received != null ? Math.max(0, inv.amount - inv.amount_received) : inv.amount;
+  return Math.max(0, inv.amount - (inv.amount_received ?? 0) - (inv.credit_applied ?? 0));
 }
 
 function outstandingPurchase(inv: PurchaseInvoiceInfo): number {
@@ -345,6 +347,7 @@ export function BulkPaymentsPage() {
           invoice_number: i.invoice_number,
           amount: Number(i.amount),
           amount_received: i.amount_received != null ? Number(i.amount_received) : null,
+          credit_applied: Number(i.credit_applied ?? 0),
           issue_date: i.issue_date,
           due_date: i.due_date,
           status: i.status,
@@ -387,26 +390,15 @@ export function BulkPaymentsPage() {
   }, [openInvoices]);
 
   // ── Fetch credit notes ──
-  // Credit notes match the party by name, so wait until the party list has loaded: a page opened
-  // with ?debtorId= (e.g. from the Amazon dashboard) would otherwise cache "no credit" for the party.
-  const creditPartyName = isSupplier
-    ? (suppliersQ.data ?? []).find((s) => s.id === selectedSupplierId)?.name
-    : (debtorsQ.data ?? []).find((d) => d.id === selectedDebtorId)?.name;
+  // Match on the customer ID, never a possibly shared display name.
   const creditNotesQ = useQuery({
-    queryKey: ["bulk-payment-credits", isSupplier ? selectedSupplierId : selectedDebtorId, isSupplier, creditPartyName ?? null],
-    enabled: !!creditPartyName,
+    queryKey: ["bulk-payment-credits", selectedDebtorId, isSupplier],
+    enabled: !isSupplier && !!selectedDebtorId,
     queryFn: async (): Promise<{ total: number; notes: CreditNoteInfo[] }> => {
-      const partyName = creditPartyName;
-      if (!partyName) return { total: 0, notes: [] };
-
       const allNotes = await api.creditDebitNotes.list() ?? [];
       const matching = allNotes
-        .filter((n: any) =>
-          n.kind === "credit"
-          && n.status === "approved"
-          && n.counterparty?.toLowerCase() === partyName.toLowerCase()
-        )
-        .map((n: any) => ({ id: n.id, note_number: n.note_number, amount: Number(n.amount), date: n.note_date, status: n.status }));
+        .filter((n: any) => n.debtor_id === selectedDebtorId && n.kind === "credit" && n.remaining_credit > 0)
+        .map((n: any) => ({ id: n.id, note_number: n.note_number, amount: Number(n.remaining_credit), date: n.note_date, status: n.status }));
       return { total: matching.reduce((s: number, n: CreditNoteInfo) => s + n.amount, 0), notes: matching };
     },
   });
@@ -1402,7 +1394,7 @@ function HistoryRow({ payment, canWrite, onReversed }: { payment: PaymentHistory
         <td className="px-5 py-3 text-right font-mono text-xs text-muted-foreground">{payment.invoices_closed}</td>
         <td className="px-5 py-3 text-right font-mono text-xs text-muted-foreground">{payment.credit_note_ids.length || "—"}</td>
         <td className="px-5 py-3 text-center">
-          {canWrite ? (
+          {canWrite && !payment.proof_id ? (
             <button
               onClick={() => setConfirmOpen(true)}
               className="inline-flex items-center gap-1 rounded-md border border-destructive/30 px-2.5 py-1 text-[10px] font-medium text-destructive transition-all hover:bg-destructive/10 hover:border-destructive/50"
@@ -1472,7 +1464,7 @@ function LedgerView({ ledger, loading }: { ledger?: PartyLedger; loading: boolea
   return (
     <div className="mt-3 space-y-3">
       <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-5">
-        {[["Invoiced", t.invoiced], ["Received", t.received], ["Credit notes", t.creditNotes], ["Balance", t.balance], ["Outstanding on invoices", t.outstandingOnInvoices]].map(([label, value]) => (
+        {[["Invoiced", t.invoiced], ["Received", t.received], ["Credit notes", t.creditNotes], ["Refunds", t.refunds ?? 0], ["Balance", t.balance], ["Outstanding on invoices", t.outstandingOnInvoices]].map(([label, value]) => (
           <div key={label as string} className="rounded-lg border border-border p-2">
             <div className="uppercase tracking-widest text-muted-foreground">{label}</div>
             <div className="mt-0.5 font-mono text-sm font-semibold">{fmtMoney(value as number)}</div>

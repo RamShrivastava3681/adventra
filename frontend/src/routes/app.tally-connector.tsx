@@ -1,3 +1,4 @@
+import { useAuth } from "@/lib/auth-context";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
@@ -1844,8 +1845,9 @@ const IMPORT_OPTIONS: { value: ImportType; label: string; desc: string }[] = [
 
 function ReverseImportTab() {
   const [xmlText, setXmlText] = useState("");
-  const [createMissingMasters, setCreateMissingMasters] = useState(true);
-  const [importType, setImportType] = useState<ImportType>("all");
+  const { canEditProducts } = useAuth();
+  const [createMissingMasters, setCreateMissingMasters] = useState(canEditProducts);
+  const [importType, setImportType] = useState<ImportType>(canEditProducts ? "all" : "transactions");
   const [stagedResult, setStagedResult] = useState<any | null>(null);
   const [importResult, setImportResult] = useState<any | null>(null);
   const [ewbFetching, setEwbFetching] = useState<Set<string>>(new Set());
@@ -1942,7 +1944,7 @@ function ReverseImportTab() {
             Import type
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-            {IMPORT_OPTIONS.map((opt) => (
+            {IMPORT_OPTIONS.filter((opt) => canEditProducts || ["transactions", "ewaybill"].includes(opt.value)).map((opt) => (
               <button
                 key={opt.value}
                 type="button"
@@ -1985,7 +1987,7 @@ function ReverseImportTab() {
             onChange={(e) => setXmlText(e.target.value)}
           />
 
-          {importType !== "ewaybill" && (
+          {canEditProducts && importType !== "ewaybill" && (
             <label className="flex items-center gap-2 text-sm">
               <input
                 type="checkbox"

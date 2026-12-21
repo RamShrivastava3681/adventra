@@ -37,6 +37,10 @@ export interface BulkPayment {
   closedInvoices: BulkPaymentClosedInvoice[];
   partialInvoices: BulkPaymentPartialInvoice[];
   creditNoteIds: string[];
+  /** Non-cash reductions posted with this payment, not included in cash allocations. */
+  creditAllocations?: { noteId: string; invoiceId: string; amount: number }[];
+  proofId?: string;
+  allocationStatus?: "unallocated" | "partially_allocated" | "fully_allocated";
   mode: BulkPaymentMode;
   /** Bank UTR / voucher reference, when supplied (Tally imports store this). */
   reference?: string | null;

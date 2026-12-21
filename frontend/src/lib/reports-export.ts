@@ -93,6 +93,7 @@ export function exportExcelReport(
   columns: ReportColumn[],
   rows: ExportRow[],
 ) {
+  if (rows.length === 0) throw new Error("Nothing to export for the current filters");
   const head = headingRows(heading, columns.length);
   const aoa: any[][] = [...head.rows];
   aoa.push([]);

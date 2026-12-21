@@ -495,7 +495,7 @@ export function AmazonDashboardPage() {
     const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
     return { tab: params.get("tab") === "easy-ship" ? "easy-ship" : "overview", order: params.get("order") };
   }, []);
-  const { user } = useAuth();
+  const { user, canSyncChannels } = useAuth();
   const clientId = user?.id || "";
   const queryClient = useQueryClient();
   const [bannerDismissed, setBannerDismissed] = useState(false);
@@ -839,8 +839,13 @@ export function AmazonDashboardPage() {
       }
       setSyncing(true);
       pollRef.current = setInterval(async () => {
-        await queryClient.refetchQueries({ queryKey: ["amazon-sync-status", clientId] });
-        const latest = syncStatusQuery.data ?? [];
+        const poll = await syncStatusQuery.refetch();
+        if (poll.isError) {
+          stopPolling();
+          toast.error("Unable to read Amazon sync status");
+          return;
+        }
+        const latest = poll.data ?? [];
         const syncingMod = latest.some((s) => s.status === "Synchronizing");
         if (import.meta.env.DEV || process.env.AMAZON_DEBUG === "true") {
           console.debug(
@@ -856,12 +861,7 @@ export function AmazonDashboardPage() {
           queryClient.invalidateQueries({ queryKey: ["amazon-returns", clientId] });
           queryClient.invalidateQueries({ queryKey: ["amazon-invoices", clientId] });
           queryClient.invalidateQueries({ queryKey: ["amazon-application-status", clientId] });
-          const failed = latest.some(
-            (s: any) =>
-              s.status === "Failed" ||
-              s.status === "AuthenticationError" ||
-              s.status === "AccessRestricted",
-          );
+          const failed = latest.some((s) => !["Synchronized", "Connected", "EMPTY"].includes(s.status));
           const allDone = latest.length > 0 && !syncingMod;
           if (import.meta.env.DEV || process.env.AMAZON_DEBUG === "true") {
             console.debug(
@@ -924,21 +924,9 @@ export function AmazonDashboardPage() {
   const hasInventory = inventory.length > 0;
   const hasListings = listings.length > 0;
 
-  // A module failure older than the latest successful sync is stale (e.g. left over from a
-  // run before a config fix) and shouldn't flag the whole dashboard.
-  const latestSuccessAt = Math.max(
-    0,
-    ...syncStatuses
-      .filter((s) => s.status === "Synchronized" || s.status === "EMPTY")
-      .map((s) => (s.lastSync ? new Date(s.lastSync).getTime() : 0)),
-  );
-  const anyFailed = syncStatuses.some(
-    (s) =>
-      (s.status === "Failed" ||
-        s.status === "AuthenticationError" ||
-        s.status === "AccessRestricted" ||
-        s.status === "NotConfigured") &&
-      (s.lastSync ? new Date(s.lastSync).getTime() : 0) >= latestSuccessAt,
+  // Stored orders alone are not evidence of a current, healthy SP-API connection.
+  const anyFailed = appSummary?.hasFailed || appSummary?.hasAccessRestricted || syncStatuses.some(
+    (s) => ["Failed", "AuthenticationError", "AccessRestricted"].includes(s.status),
   );
   const appReviewPending = Boolean(
     appState &&
@@ -954,19 +942,32 @@ export function AmazonDashboardPage() {
       (s) => s.status === "Synchronized" || s.status === "EMPTY" || s.status === "Connected",
     );
 
-  const syncStatusText = syncing
-    ? "Syncing"
-    : anyFailed
-      ? hasOrders
-        ? "Partial Sync"
-        : "Sync Error"
-      : allSyncedOrEmpty || hasOrders
-        ? "Connected"
-        : syncStatuses.length === 0
-          ? "Not Configured"
-          : appReviewPending
-            ? "Review Pending"
-            : "Connected";
+  const syncInProgress = syncing || syncMutation.isPending ||
+    syncStatuses.some((s) => s.status === "Synchronizing") ||
+    appModules.some((m) => m.status === "IN_PROGRESS");
+  const partial = appModules.some((m) => m.status === "PARTIAL") ||
+    syncStatuses.some((s) => /partial/i.test(s.status));
+  const hasData = hasOrders || hasInventory || hasListings || returns.length > 0 || invoices.length > 0;
+  const verifiedLive = allSyncedOrEmpty && !partial && !anyFailed &&
+    appState?.overallClassification === "APPLICATION_APPROVED" &&
+    appState.productionClientAvailable && appState.sellerAuthorizationStatus === "authorized" &&
+    appSummary?.allModulesSuccess && appModules.length > 0 &&
+    appModules.every((m) => m.status === "SUCCESS" || m.status === "EMPTY") &&
+    !!appState.lastSuccessfulSync;
+
+  function connectionLabel() {
+    if (syncInProgress) return "Syncing";
+    if (syncStatusQuery.isLoading || applicationStatusQuery.isLoading) return "Checking status";
+    if (syncStatusQuery.isError || applicationStatusQuery.isError) return "Status unavailable";
+    if (verifiedLive) return "Connected";
+    if (partial || (hasData && anyFailed)) return "Partial Sync";
+    if (appReviewPending || appSummary?.hasReviewPending) return "Review Pending";
+    if (anyFailed) return "Sync Error";
+    if (hasData) return "Stored data";
+    return "Not Connected";
+  }
+  const syncStatusText = connectionLabel();
+  const canTriggerSync = canSyncChannels && !syncInProgress;
 
   const latestSyncDate = useMemo(() => {
     const times = syncStatuses
@@ -1013,7 +1014,8 @@ export function AmazonDashboardPage() {
                 </Badge>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                Live SP-API integration · Adventra Sports (Amazon.in)
+                {syncStatusText === "Connected" ? "Live SP-API" : "Amazon SP-API"}
+                {hasData && syncStatusText !== "Connected" ? " · Stored records" : ""} · Adventra Sports (Amazon.in)
               </p>
             </div>
 
@@ -1021,7 +1023,8 @@ export function AmazonDashboardPage() {
               <Button
                 size="sm"
                 onClick={() => syncMutation.mutate({ module: "all" })}
-                disabled={syncing}
+                disabled={!canTriggerSync}
+                title={!canSyncChannels ? "Only operations and admins can sync channels" : undefined}
                 className="text-xs h-8 px-3.5"
               >
                 <SyncIcon className={cn("w-3.5 h-3.5 mr-1.5", syncing && "animate-spin")} />
@@ -1482,7 +1485,7 @@ export function AmazonDashboardPage() {
                   syncStatuses.find((s) => s.module === "invoices") ??
                   appModules.find((m) => m.module === "invoices")
                 }
-                onSyncInvoices={() => syncMutation.mutate({ module: "invoices" })}
+                onSyncInvoices={canTriggerSync ? () => syncMutation.mutate({ module: "invoices" }) : undefined}
                 syncing={syncing}
                 onViewInvoice={setOpenInvoice}
               />
@@ -1506,7 +1509,7 @@ export function AmazonDashboardPage() {
                 appState={appState}
                 appModules={appModules}
                 appSummary={appSummary}
-                onRetryAll={() => syncMutation.mutate({ module: "all" })}
+                onRetryAll={canTriggerSync ? () => syncMutation.mutate({ module: "all" }) : undefined}
               />
             </TabsContent>
           </Tabs>
@@ -2705,7 +2708,7 @@ function InvoicesSection({
   invoices: AmazonInvoice[];
   loading: boolean;
   invoiceSyncStatus?: SyncStatusItem | AmazonModuleHealth;
-  onSyncInvoices: () => void;
+  onSyncInvoices?: () => void;
   syncing: boolean;
   onViewInvoice: (inv: AmazonInvoice) => void;
 }) {
@@ -2777,7 +2780,7 @@ function InvoicesSection({
               )}
             </div>
           </div>
-          <Button size="sm" variant="outline" onClick={onSyncInvoices} disabled={syncing}>
+          <Button size="sm" variant="outline" onClick={onSyncInvoices} disabled={!onSyncInvoices || syncing}>
             <SyncIcon className={cn("w-3.5 h-3.5 mr-1.5", syncing && "animate-spin")} />
             Retry Sync
           </Button>
@@ -2834,7 +2837,7 @@ function InvoicesSection({
               <SelectItem value="b2c">B2C</SelectItem>
             </SelectContent>
           </Select>
-          <Button size="sm" onClick={onSyncInvoices} disabled={syncing} className="h-8 text-xs">
+          <Button size="sm" onClick={onSyncInvoices} disabled={!onSyncInvoices || syncing} className="h-8 text-xs">
             <SyncIcon className={cn("w-3.5 h-3.5 mr-1.5", syncing && "animate-spin")} />
             {syncing ? "Syncing…" : "Sync Invoices"}
           </Button>
@@ -3213,7 +3216,7 @@ function ApiHealthSection({
   appState?: AmazonApplicationState;
   appModules?: AmazonModuleHealth[];
   appSummary?: AmazonApplicationHealth["summary"];
-  onRetryAll: () => void;
+  onRetryAll?: () => void;
 }) {
   const modules = ["orders", "order-items", "inventory", "listings", "returns", "invoices"];
   const reviewPending = Boolean(
@@ -3380,7 +3383,7 @@ function ApiHealthSection({
           <h2 className="font-bold text-slate-900 dark:text-slate-100">
             API Synchronization Health
           </h2>
-          <Button size="sm" variant="outline" onClick={onRetryAll}>
+          <Button size="sm" variant="outline" onClick={onRetryAll} disabled={!onRetryAll}>
             Retry All Modules
           </Button>
         </div>

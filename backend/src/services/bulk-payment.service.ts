@@ -15,6 +15,8 @@ import * as db from "../dynamodb.js";
 import * as Invoice from "../models/invoice.js";
 import * as PurchaseInvoice from "../models/purchase-invoice.js";
 import * as CDNote from "../models/credit-debit-note.js";
+import { auditWrite } from "../models/audit-log.js";
+import { allocatedNote } from "./customer-credit.service.js";
 import * as BulkPayment from "../models/bulk-payment.js";
 import { round2 } from "../lib/gst.js";
 import { applyInvoicePayment } from "./marketplace-invoice.service.js";
@@ -22,14 +24,14 @@ import { applyInvoicePayment } from "./marketplace-invoice.service.js";
 export class BulkPaymentError extends Error {}
 
 /** Sales invoices bulk payments may touch — mirrors the funding queue. */
-export const AR_ELIGIBLE = new Set(["approved", "funded", "advanced", "overdue", "partially_paid"]);
+export const AR_ELIGIBLE = new Set(["issued", "pending", "approved", "funded", "advanced", "overdue", "partially_paid"]);
 
 /** True when an invoice can receive a customer payment. Marketplace (IN-) invoices need Finance's finalization first. */
 export function isPayableSalesInvoice(inv: Invoice.Invoice): boolean {
   if (inv.marketplace) {
     return inv.marketplace.verification === "finalized" && ["pending", "overdue", "partially_paid"].includes(inv.status);
   }
-  return AR_ELIGIBLE.has(inv.status);
+  return AR_ELIGIBLE.has(inv.status) && Invoice.balanceOutstanding(inv) > 0;
 }
 
 export function computeLateDays(dueDate: string | null, closeDate: string): number {
@@ -85,15 +87,6 @@ function partlyPaidInvoicePatch(inv: Invoice.Invoice, amount: number, date: stri
 /** DynamoDB allows at most 100 records in one transaction. */
 const MAX_TRANSACTION_ITEMS = 100;
 
-/** Check a credit note can be settled with this payment; returns the note when it can. */
-async function settleableCreditNote(noteId: string): Promise<{ note?: CDNote.CreditDebitNote; error?: string }> {
-  const note = await CDNote.get(noteId);
-  if (!note) return { error: "Credit note not found" };
-  if (note.kind !== "credit") return { error: "Only credit notes can be settled as credit" };
-  if (note.status !== "approved") return { error: `Credit note status is "${note.status}", must be approved` };
-  return { note };
-}
-
 /** Read the manual allocations: one positive amount per selected invoice, never above its outstanding balance. */
 function readAllocations(input: CustomerPaymentInput, open: Invoice.Invoice[], available: number) {
   const byId = new Map(open.map((inv) => [inv.id, inv]));
@@ -140,15 +133,24 @@ export async function processCustomerPayment(input: CustomerPaymentInput) {
   let availableAmount = input.amount;
   const consumedOld: BulkPayment.BulkPayment[] = [];
   if (input.useBalance) {
-    const prev = (await BulkPayment.list(input.scope)).filter((p) => p.debtorId === input.debtorId && Number(p.remaining) > 0);
+    const prev = (await BulkPayment.list(input.scope)).filter((p) => p.debtorId === input.debtorId && !p.proofId && Number(p.remaining) > 0);
     consumedOld.push(...prev);
     availableAmount += prev.reduce((s, p) => s + Number(p.remaining), 0);
   }
 
-  // Approved credit notes applied with this payment add to what can be allocated (as the page shows).
-  for (const noteId of input.settleCreditNoteIds ?? []) {
+  // Resolve the debtor by ID. A credit never becomes a carried cash balance.
+  const credits: { note: CDNote.CreditDebitNote; left: number; allocations: CDNote.CreditAllocation[] }[] = [];
+  const noteIds = input.settleCreditNoteIds ?? [];
+  if (new Set(noteIds).size !== noteIds.length) throw new BulkPaymentError("Duplicate credit note");
+  for (const noteId of noteIds) {
     const note = await CDNote.get(noteId);
-    if (note?.kind === "credit" && note.status === "approved") availableAmount += Number(note.amount) || 0;
+    const debtorId = note?.debtorId || (note?.invoiceId && (await Invoice.get(note.invoiceId))?.debtorId);
+    if (!note || debtorId !== input.debtorId || !CDNote.availableCredit(note)) {
+      throw new BulkPaymentError("Use available customer credit for this party only");
+    }
+    const left = CDNote.availableCredit(note);
+    availableAmount += left;
+    credits.push({ note, left, allocations: [] });
   }
   availableAmount = round2(availableAmount);
 
@@ -219,26 +221,41 @@ export async function processCustomerPayment(input: CustomerPaymentInput) {
     }
   }
 
-  // ── 4. Credit notes ──
-  const settledCredits: string[] = [];
-  const creditNotes: CDNote.CreditDebitNote[] = [];
-  const creditErrors: Array<{ id: string; error: string }> = [];
-  for (const noteId of input.settleCreditNoteIds ?? []) {
-    const r = await settleableCreditNote(noteId);
-    if (r.note) { settledCredits.push(noteId); creditNotes.push(r.note); }
-    else creditErrors.push({ id: noteId, error: r.error ?? "Failed to settle" });
-  }
-
-  // ── 5. Save everything in one transaction: payment record, invoices, used balances, credit notes ──
-  // Either all of it is saved or none of it, so a failed save can simply be retried.
+  // Split each approved allocation into credit and cash. Only fresh money and
+  // previous cash are eligible for carry-forward, not unused credit notes.
   const now = db.nowISO();
+  const creditErrors: Array<{ id: string; error: string }> = [];
   const record = BulkPayment.build({
     clientId: input.clientId, debtorId: input.debtorId, amount: input.amount, paymentDate: input.paymentDate,
-    remaining: round2(Math.max(0, remaining)), invoicesClosed: closed.length,
-    closedInvoices: closed.map((c) => ({ id: c.id, invoiceNumber: c.invoiceNumber, amount: c.amount })),
-    partialInvoices: partiallyPaid.map((p) => ({ id: p.id, invoiceNumber: p.invoiceNumber, amountPaid: p.amountPaid })),
-    creditNoteIds: settledCredits, mode: input.mode, reference, source: "bulk_payment",
+    remaining: 0, invoicesClosed: closed.length, closedInvoices: [], partialInvoices: [],
+    creditNoteIds: [], mode: input.mode, reference, source: "bulk_payment",
   }, now);
+  for (const entry of invoicePatches.values()) {
+    const { inv, patch } = entry;
+    let cash = entry.amount;
+    for (const credit of credits) {
+      const amount = round2(Math.min(cash, credit.left));
+      if (amount <= 0) continue;
+      credit.allocations.push({ invoiceId: inv.id, invoiceNumber: inv.invoiceNumber, amount,
+        appliedBy: input.clientId, appliedAt: now, paymentId: record.id });
+      credit.left = round2(credit.left - amount);
+      cash = round2(cash - amount);
+    }
+    if (cash < entry.amount) {
+      patch.creditApplied = round2((inv.creditApplied || 0) + entry.amount - cash);
+      patch.amountReceived = cash ? round2((inv.amountReceived || 0) + cash) : inv.amountReceived;
+      if (!cash) patch.receiptDate = inv.receiptDate;
+      entry.amount = cash;
+    }
+    if (!cash) continue;
+    if (patch.status === "paid") record.closedInvoices.push({ id: inv.id, invoiceNumber: inv.invoiceNumber, amount: cash });
+    else record.partialInvoices.push({ id: inv.id, invoiceNumber: inv.invoiceNumber, amountPaid: cash });
+  }
+  record.remaining = round2(Math.max(0, remaining - credits.reduce((s, c) => s + c.left, 0)));
+  const usedCredits = credits.filter((credit) => credit.allocations.length);
+  const settledCredits = record.creditNoteIds = usedCredits.map(({ note }) => note.id);
+  if (usedCredits.length) record.creditAllocations = usedCredits.flatMap(({ note, allocations }) =>
+    allocations.map(({ invoiceId, amount }) => ({ noteId: note.id, invoiceId, amount })));
   const writes: Parameters<typeof db.transactReplacements>[0] = [{ item: record, expected: null }];
   if (reference) {
     writes.push({ item: { pk: BulkPayment.referenceKey(input.debtorId, reference), sk: BulkPayment.referenceKey(input.debtorId, reference),
@@ -250,14 +267,18 @@ export async function processCustomerPayment(input: CustomerPaymentInput) {
     if (!current || current.updatedAt !== inv.updatedAt) {
       throw new BulkPaymentError(`Invoice ${inv.invoiceNumber} changed while this payment was being recorded. Nothing was saved; refresh and try again.`);
     }
-    writes.push({ expected: { updatedAt: current.updatedAt }, item: { ...current, ...patch, updatedAt: now,
-      paymentRefs: [...(current.paymentRefs ?? []), { paymentId: record.id, date: input.paymentDate, amount, reference }] } });
+    writes.push({ expected: db.versionOf(current), item: {
+      ...current, ...patch, updatedAt: db.nextVersion(current.updatedAt),
+      ...(amount > 0 && { paymentRefs: [...(current.paymentRefs ?? []), { paymentId: record.id, date: input.paymentDate, amount, reference }] }),
+    } });
   }
   for (const old of consumedOld) {
     writes.push({ expected: { updatedAt: old.updatedAt }, item: { ...old, remaining: 0, updatedAt: now } });
   }
-  for (const note of creditNotes) {
-    writes.push({ expected: { updatedAt: note.updatedAt }, item: { ...note, status: "applied", updatedAt: now } });
+  for (const { note, allocations } of usedCredits) {
+    const item = allocatedNote(note, allocations, db.nextVersion(note.updatedAt));
+    writes.push({ item, expected: db.versionOf(note) }, auditWrite({ userId: input.clientId, email: input.actor },
+      "credit_note.applied", note.id, { entityRef: note.noteNumber, paymentId: record.id, allocations, appliedAmount: item.appliedAmount }, now));
   }
   if (writes.length > MAX_TRANSACTION_ITEMS) {
     throw new BulkPaymentError(`This payment touches ${writes.length} records; record it in parts of at most ${MAX_TRANSACTION_ITEMS - 10} invoices.`);
@@ -284,13 +305,57 @@ export async function processCustomerPayment(input: CustomerPaymentInput) {
 /** Undo a bulk payment: invoices return to their earlier balance, credit notes become available again. */
 export async function reverseBulkPayment(paymentId: string, actor: string) {
   const payment = await BulkPayment.get(paymentId);
-  if (!payment) throw new BulkPaymentError("Payment record not found");
+  if (!payment || payment.entityType !== "BulkPayment") throw new BulkPaymentError("Payment record not found");
+  if (payment.proofId) throw new BulkPaymentError("This receipt is linked to verified proof. It cannot be removed from payment history.");
   const isSupplierPayment = payment.debtorId.startsWith("supplier_") || payment.debtorId.startsWith("vendor_");
   const today = db.todayDate();
   const reversedInvoices: string[] = [];
   const reversalErrors: Array<{ id: string; error: string }> = [];
   const restoredCreditNotes: string[] = [];
   const creditNoteErrors: Array<{ id: string; error: string }> = [];
+
+  // Mixed settlements have independent cash and credit histories. Restore only
+  // this payment's own allocations in one commit, leaving later credits intact.
+  if (payment.creditAllocations?.length) {
+    const writes: Parameters<typeof db.transactReplacements>[0] = [];
+    const cash = new Map([...(payment.closedInvoices ?? []).map((i) => [i.id, i.amount] as const),
+      ...(payment.partialInvoices ?? []).map((i) => [i.id, i.amountPaid] as const)]);
+    const credits = new Map<string, number>();
+    for (const line of payment.creditAllocations) {
+      credits.set(line.invoiceId, round2((credits.get(line.invoiceId) || 0) + line.amount));
+    }
+    for (const id of new Set([...cash.keys(), ...credits.keys()])) {
+      const inv = await Invoice.get(id);
+      if (!inv) throw new BulkPaymentError("Linked invoice no longer exists");
+      const received = round2((inv.amountReceived || 0) - (cash.get(id) || 0));
+      const creditApplied = round2((inv.creditApplied || 0) - (credits.get(id) || 0));
+      if (received < 0 || creditApplied < 0) throw new BulkPaymentError("Allocation history no longer matches the invoice");
+      const status = received || creditApplied ? "partially_paid" : inv.dueDate < today ? "overdue" : inv.marketplace ? "pending" : "approved";
+      writes.push({ item: { ...inv, amountReceived: received || null, creditApplied, status, paidDate: null,
+        paymentRefs: (inv.paymentRefs ?? []).filter((ref) => ref.paymentId !== payment.id), updatedAt: db.nextVersion(inv.updatedAt) },
+        expected: db.versionOf(inv) });
+      reversedInvoices.push(id);
+    }
+    for (const id of payment.creditNoteIds) {
+      const note = await CDNote.get(id);
+      if (!note || note.status !== "applied") throw new BulkPaymentError("Review subsequent credit activity before reversing this payment");
+      const allocations = (note.allocations ?? []).filter((a) => a.paymentId !== payment.id);
+      const last = allocations.at(-1);
+      const appliedAmount = round2(allocations.reduce((sum, a) => sum + a.amount, 0));
+      writes.push({ item: { ...note, allocations, appliedAmount, status: appliedAmount ? "applied" : "approved",
+        appliedInvoiceId: last?.invoiceId ?? null, appliedInvoiceNumber: last?.invoiceNumber ?? null,
+        appliedAt: last?.appliedAt ?? null, updatedAt: db.nextVersion(note.updatedAt) }, expected: db.versionOf(note) });
+      restoredCreditNotes.push(id);
+    }
+    // Move the retained payment out of both active indexes as well as the entity scan.
+    writes.push({ item: { ...payment, entityType: "ReversedBulkPayment", gsi2pk: "ReversedBulkPayment",
+      gsi1sk: `ReversedBulkPayment#${payment.createdAt}`, reversedBy: actor, updatedAt: db.nextVersion(payment.updatedAt) },
+      expected: { updatedAt: payment.updatedAt, entityType: "BulkPayment" } },
+      auditWrite({ userId: actor }, "credit_note.allocation_reversed", payment.id, { restoredCreditNotes, reversedInvoices }));
+    if (!await db.transactReplacements(writes)) throw new BulkPaymentError("Settlement changed. Refresh before reversing.");
+    if (payment.reference) await db.deleteItem(BulkPayment.referenceKey(payment.debtorId, payment.reference));
+    return { success: true, paymentId, reversedInvoices, reversalErrors, restoredCreditNotes, creditNoteErrors };
+  }
 
   const reverseOne = async (id: string, paidAmount: number): Promise<{ ok: boolean; error?: string }> => {
     if (isSupplierPayment) {
@@ -308,7 +373,7 @@ export async function reverseBulkPayment(paymentId: string, actor: string) {
     if (left <= 0) {
       const overdue = inv.dueDate != null && inv.dueDate < today;
       // A finalized marketplace invoice returns to Issued; other invoices to their funding-queue status.
-      const status = overdue ? "overdue" : inv.marketplace ? "pending" : "approved";
+      const status = inv.creditApplied ? "partially_paid" : overdue ? "overdue" : inv.marketplace ? "pending" : "approved";
       await Invoice.update(id, { status, amountReceived: null, paidDate: null, receiptDate: null, lateDays: null, paymentRefs });
     } else {
       await Invoice.update(id, { status: "partially_paid", amountReceived: left, paidDate: null, paymentRefs });
@@ -342,7 +407,7 @@ export async function reverseBulkPayment(paymentId: string, actor: string) {
   return { success: true, paymentId: payment.id, reversedInvoices, reversalErrors, restoredCreditNotes, creditNoteErrors };
 }
 
-const LEDGER_INVOICE_STATES = new Set(["pending", "approved", "funded", "advanced", "overdue", "partially_paid", "paid"]);
+const LEDGER_INVOICE_STATES = new Set(["issued", "pending", "approved", "funded", "advanced", "overdue", "partially_paid", "paid"]);
 
 /**
  * Party ledger of a customer: invoices raised (debit), receipts and credit notes (credit) and the
@@ -353,7 +418,7 @@ export async function partyLedger(debtorId: string, scope?: string) {
   const own = invoices.filter((inv) => inv.debtorId === debtorId && LEDGER_INVOICE_STATES.has(inv.status) &&
     (!inv.marketplace || inv.marketplace.verification === "finalized"));
   const ownIds = new Set(own.map((inv) => inv.id));
-  type Entry = { date: string; type: "invoice" | "payment" | "receipt" | "credit_note"; reference: string; detail: string;
+  type Entry = { date: string; type: "invoice" | "payment" | "receipt" | "credit_note" | "refund"; reference: string; detail: string;
     debit: number; credit: number; documentId: string; allocations?: { invoiceNumber: string; amount: number }[] };
   const entries: Entry[] = [];
   const bulkByInvoice = new Map<string, number>();
@@ -362,7 +427,7 @@ export async function partyLedger(debtorId: string, scope?: string) {
       detail: `Invoice${inv.marketplace ? ` · Amazon order ${inv.marketplace.orderId}` : ""} · due ${inv.dueDate ?? "—"}`,
       debit: round2(Number(inv.amount) || 0), credit: 0 });
   }
-  for (const p of payments.filter((pay) => pay.debtorId === debtorId)) {
+  for (const p of payments.filter((pay) => pay.debtorId === debtorId && pay.source !== "proforma_advance")) {
     const allocations = [...(p.closedInvoices ?? []).map((c) => ({ invoiceNumber: c.invoiceNumber, amount: c.amount, id: c.id })),
       ...(p.partialInvoices ?? []).map((c) => ({ invoiceNumber: c.invoiceNumber, amount: c.amountPaid, id: c.id }))];
     for (const a of allocations) bulkByInvoice.set(a.id, round2((bulkByInvoice.get(a.id) ?? 0) + a.amount));
@@ -379,11 +444,18 @@ export async function partyLedger(debtorId: string, scope?: string) {
         detail: "Receipt recorded on the invoice", debit: 0, credit: other, allocations: [{ invoiceNumber: inv.invoiceNumber, amount: other }] });
     }
   }
-  for (const note of notes.filter((n) => n.kind === "credit" && n.invoiceId && ownIds.has(n.invoiceId) && ["approved", "applied", "refunded"].includes(n.status))) {
-    entries.push({ date: note.noteDate, type: "credit_note", reference: note.noteNumber, documentId: note.id,
-      detail: note.reason ?? "Credit note", debit: 0, credit: round2(Number(note.amount) || 0) });
+  for (const note of notes.filter((n) => n.kind === "credit" && (n.debtorId === debtorId || (!n.debtorId && n.invoiceId && ownIds.has(n.invoiceId))) &&
+    ["approved", "applied", "refunded"].includes(n.status))) {
+    entries.push({ date: note.approvedAt?.slice(0, 10) || note.noteDate, type: "credit_note", reference: note.noteNumber, documentId: note.id,
+      detail: note.reason ?? "Credit note", debit: 0, credit: round2(Number(note.amount) || 0),
+      allocations: note.allocations?.map(({ invoiceNumber, amount }) => ({ invoiceNumber, amount })) });
+    if (note.status === "refunded" && (note.refund || note.marketplaceLinks?.refundReference)) {
+      entries.push({ date: note.refund?.refundedAt.slice(0, 10) ?? note.updatedAt.slice(0, 10), type: "refund",
+        reference: note.refund?.reference ?? note.marketplaceLinks!.refundReference, documentId: note.id,
+        detail: `Refund of ${note.noteNumber}`, debit: note.refund?.amount ?? note.amount, credit: 0 });
+    }
   }
-  const order = { invoice: 0, credit_note: 1, receipt: 2, payment: 3 };
+  const order = { invoice: 0, credit_note: 1, receipt: 2, payment: 3, refund: 4 };
   entries.sort((a, b) => a.date.localeCompare(b.date) || order[a.type] - order[b.type]);
   let balance = 0;
   const rows = entries.map((entry) => {
@@ -395,7 +467,8 @@ export async function partyLedger(debtorId: string, scope?: string) {
   return {
     debtorId, entries: rows,
     totals: {
-      invoiced: round2(rows.reduce((s, r) => s + r.debit, 0)),
+      invoiced: round2(rows.filter((r) => r.type === "invoice").reduce((s, r) => s + r.debit, 0)),
+      refunds: round2(rows.filter((r) => r.type === "refund").reduce((s, r) => s + r.debit, 0)),
       received: round2(rows.filter((r) => r.type !== "credit_note").reduce((s, r) => s + r.credit, 0)),
       creditNotes: round2(rows.filter((r) => r.type === "credit_note").reduce((s, r) => s + r.credit, 0)),
       balance,

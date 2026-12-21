@@ -1,5 +1,6 @@
 import { v4 as uuid } from "uuid";
 import * as db from "../dynamodb.js";
+import { auditWrite, type WorkflowActor } from "./audit-log.js";
 
 export interface Product {
   pk: string;
@@ -73,6 +74,8 @@ export interface Product {
   gstRate: number | null;
   imageUrl: string | null;
   status: string;
+  archivedAt?: string;
+  archivedBy?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -89,7 +92,35 @@ export async function get(id: string) {
   return db.getItem(`PRODUCT#${id}`) as Promise<Product | null>;
 }
 
-export async function create(data: Partial<Product> & { clientId: string; name: string }) {
+const systemActor = { userId: "system:catalogue" };
+const internalFields = new Set(["pk", "sk", "gsi1pk", "gsi1sk", "gsi2pk", "gsi2sk", "clientId",
+  "entityType", "id", "createdAt", "updatedAt", "isDemoData", "tenantId"]);
+
+function productWrites(current: Product | null, item: Product, actor: WorkflowActor, reason?: string) {
+  const changes = Object.keys(item).filter((key) => !internalFields.has(key)).flatMap((field) => {
+    const key = field as keyof Product;
+    const oldValue = current?.[key] ?? null;
+    const newValue = item[key] ?? null;
+    if (newValue === oldValue) return [];
+    // Embedded images are too large to duplicate inside the audit log.
+    const printable = (value: unknown) =>
+      typeof value === "string" && value.startsWith("data:image/") ? `[embedded image, ${value.length} chars]` : value;
+    return [{ field, oldValue: printable(oldValue), newValue: printable(newValue) }];
+  });
+  const action = !current ? "product.created" : item.archivedAt ? "product.archived" : "product.updated";
+  return [
+    { item, expected: current ? { updatedAt: current.updatedAt } : null },
+    auditWrite(actor, action, item.id, {
+      entityType: "product", entityRef: item.sku, sku: item.sku, changes,
+      reason: typeof reason === "string" ? reason.trim() || null : null,
+    }, item.updatedAt),
+  ];
+}
+
+export async function create(
+  data: Partial<Product> & { clientId: string; name: string },
+  actor: WorkflowActor = systemActor, reason?: string,
+) {
   const id = uuid();
   const now = db.nowISO();
   const sku = data.sku || `SKU-${id.slice(0, 8).toUpperCase()}`;
@@ -154,12 +185,15 @@ export async function create(data: Partial<Product> & { clientId: string; name: 
     createdAt: now,
     updatedAt: now,
   };
-  await db.putItem(item);
+  if (!await db.transactReplacements(productWrites(null, item, actor, reason))) {
+    throw new Error("Product was not saved. Please retry.");
+  }
   return item;
 }
 
-export async function update(id: string, updates: Partial<Product>) {
-  const current = await get(id);
+export async function update(id: string, updates: Partial<Product>, actor: WorkflowActor = systemActor, reason?: string) {
+  const current = await db.getItem(`PRODUCT#${id}`, undefined, true) as Product | null;
+  if (current?.archivedAt) throw new Error("Archived products cannot be edited");
   if (!current) throw new Error("Product not found");
   if (updates.sku !== undefined && String(updates.sku).toUpperCase() !== current.sku.toUpperCase()) {
     // Shared database: uniqueness is checked across the whole catalogue.
@@ -173,12 +207,32 @@ export async function update(id: string, updates: Partial<Product>) {
   for (const key of allowed) {
     if ((updates as any)[key] !== undefined) patch[key] = (updates as any)[key];
   }
-  patch.updatedAt = db.nowISO();
-  return db.updateItem(`PRODUCT#${id}`, `PRODUCT#${id}`, patch);
+  if (Object.entries(patch).every(([key, value]) => current[key as keyof Product] === value)) return current;
+  const item = { ...current, ...patch, updatedAt: db.nextVersion(current.updatedAt) };
+  if (!await db.transactReplacements(productWrites(current, item, actor, reason))) {
+    throw new Error("Product changed. Reload before editing.");
+  }
+  return item;
 }
 
-export async function remove(id: string) {
-  return db.deleteItem(`PRODUCT#${id}`);
+/** Retain all document, stock and forecast references. Never delete the ledger. */
+export async function archive(root: Product, actor: WorkflowActor, reason: string) {
+  const catalogue = await list();
+  const tree = new Map([[root.id, root]]);
+  for (const id of tree.keys()) {
+    for (const child of catalogue) {
+      if (child.parentId === id && !tree.has(child.id)) tree.set(child.id, child);
+    }
+  }
+  const products = [...tree.values()].filter((p) => !p.archivedAt);
+  if (!products.length) return 0;
+  if (products.length > 50) throw new Error("Archive the colour groups separately first (50 SKUs per transaction)");
+  const now = db.nowISO();
+  const writes = products.flatMap((p) => productWrites(p, {
+    ...p, status: "inactive", archivedAt: now, archivedBy: actor.userId ?? "system", updatedAt: now,
+  }, actor, reason));
+  if (!await db.transactReplacements(writes)) throw new Error("Catalogue changed. Reload before archiving.");
+  return products.length;
 }
 
 /** Slugify a single variant attribute (colour / size) for SKU building. */
@@ -277,9 +331,10 @@ export async function bulkCreateSizeVariants(
     /** Optional per-size master ids, aligned with `sizes`. */
     sizeMasterIds?: Array<string | null> | null;
   },
+  actor: WorkflowActor = systemActor,
 ): Promise<BulkVariantResult> {
   const parent = await get(colourProductId);
-  if (!parent) throw new Error("Colour SKU not found");
+  if (!parent || parent.archivedAt) throw new Error("Active colour SKU not found");
   const parentIsColour =
     parent.skuLevel === "color" || (!parent.size?.trim() && !!parent.color?.trim());
   if (!parentIsColour && parent.skuLevel === "variant") {
@@ -324,7 +379,7 @@ export async function bulkCreateSizeVariants(
       hsnCode: parent.hsnCode,
       gstRate: parent.gstRate,
       status: "active",
-    });
+    }, actor, "Bulk size variants");
     created.push(item);
   }
   return { created, skipped };

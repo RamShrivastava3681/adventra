@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import api from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
 import { PageHeader, Card } from "@/components/ledger-ui";
@@ -11,7 +11,9 @@ export const Route = createFileRoute("/app/settings")({
 });
 
 function SettingsPage() {
-  const { user, isAdmin, refreshAuth } = useAuth();
+  const { user, isAdmin, isSuperAdmin, isClient, refreshAuth } = useAuth();
+  // Bank details live on the invoice template, which only the account owner or an admin may change.
+  const canEditBank = isAdmin || isSuperAdmin || isClient;
   const [profile, setProfile] = useState({ company_name: "", contact_name: "", company_address: "" });
   const [bank, setBank] = useState({
     bank_holder: "",
@@ -21,9 +23,14 @@ function SettingsPage() {
     bank_branch: "",
   });
   const [loading, setLoading] = useState(false);
+  const [bankReady, setBankReady] = useState(false);
+  const [accountReplacement, setAccountReplacement] = useState("");
 
   useEffect(() => {
     if (!user) return;
+    let active = true;
+    setBankReady(false);
+    setAccountReplacement("");
     api.auth
       .me()
       .then((data: any) => {
@@ -38,16 +45,18 @@ function SettingsPage() {
     api.invoiceTemplates
       .get()
       .then((data: any) => {
-        if (data)
-          setBank({
-            bank_holder: data.bank_holder ?? "",
-            bank_name: data.bank_name ?? "",
-            bank_ac_no: data.bank_ac_no ?? "",
-            bank_ifsc: data.bank_ifsc ?? "",
-            bank_branch: data.bank_branch ?? "",
+        if (!active) return;
+        setBankReady(true);
+        setBank({
+            bank_holder: data?.bank_holder ?? "",
+            bank_name: data?.bank_name ?? "",
+            bank_ac_no: data?.bank_ac_no ?? "",
+            bank_ifsc: data?.bank_ifsc ?? "",
+            bank_branch: data?.bank_branch ?? "",
           });
       })
-      .catch(() => {});
+      .catch(() => { if (active) toast.error("Bank details could not be loaded"); });
+    return () => { active = false; };
   }, [user]);
 
   const save = async () => {
@@ -61,25 +70,29 @@ function SettingsPage() {
       // Keep the invoice template in sync so the company details are used
       // everywhere (sales order PDFs read the profile first, invoice previews
       // read the template).
-      try {
-        await api.invoiceTemplates.update({
+      if (canEditBank && bankReady) try {
+        const updated = await api.invoiceTemplates.update({
           company_name: profile.company_name,
           company_address: profile.company_address,
           bank_holder: bank.bank_holder || null,
           bank_name: bank.bank_name || null,
-          bank_ac_no: bank.bank_ac_no || null,
+          ...(accountReplacement ? { bank_ac_no: accountReplacement } : {}),
           bank_ifsc: bank.bank_ifsc || null,
           bank_branch: bank.bank_branch || null,
         });
-      } catch {
-        toast.error("Profile saved, but template sync failed — open Invoice template and save again");
+        setAccountReplacement("");
+        setBank((current) => ({ ...current, bank_ac_no: updated?.bank_ac_no ?? "" }));
+      } catch (error) {
+        toast.error(error instanceof Error ? `Profile saved. Bank details not saved: ${error.message}` : "Bank details not saved");
+        return;
       }
       refreshAuth();
       toast.success("Profile saved");
     } catch (e: any) {
       toast.error(e.message ?? "Failed");
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   return (
@@ -124,11 +137,19 @@ function SettingsPage() {
           </div>
         </Card>
 
+        {bankReady && !canEditBank && (
+          <Card title="Company bank details">
+            <p>Account number: {bank.bank_ac_no || "Not configured"}</p>
+          </Card>
+        )}
+        {bankReady && canEditBank && (
         <Card title="Company bank details">
           <div className="space-y-3">
             <p className="-mt-1 text-xs text-muted-foreground">
-              Printed as the bank table on sales order PDFs. Saved to the invoice template.
+              Only the last four digits are shown. Approved invoices use the saved account number.
             </p>
+            <p className="text-sm">Account number: {bank.bank_ac_no || "Not configured"}</p>
+            {(isAdmin || isSuperAdmin) && <BankReveal key={`${user?.id}-${bank.bank_ac_no}`} />}
             <L label="A/c holder's name">
               <input
                 className="inp"
@@ -144,12 +165,10 @@ function SettingsPage() {
               />
             </L>
             <div className="grid gap-3 md:grid-cols-2">
-              <L label="A/c no.">
-                <input
-                  className="inp"
-                  value={bank.bank_ac_no}
-                  onChange={(e) => setBank({ ...bank, bank_ac_no: e.target.value })}
-                />
+              <L label="Replace account number">
+                <input type="password" inputMode="numeric" autoComplete="new-password" className="inp"
+                  placeholder={bank.bank_ac_no || "New account number"} value={accountReplacement}
+                  onChange={(e) => setAccountReplacement(e.target.value)} />
               </L>
               <L label="IFSC code">
                 <input
@@ -175,6 +194,7 @@ function SettingsPage() {
             </button>
           </div>
         </Card>
+        )}
 
         <Card title="Access level">
           <div className="flex items-start gap-3">
@@ -203,5 +223,66 @@ function L({ label, children }: { label: string; children: React.ReactNode }) {
       </span>
       {children}
     </label>
+  );
+}
+
+/** Sensitive output is short lived and never placed in a query cache or the form being saved. */
+function BankReveal() {
+  const [prompt, setPrompt] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [revealed, setRevealed] = useState<string | null>(null);
+  const generation = useRef(0);
+  const hide = () => {
+    generation.current++;
+    setRevealed(null);
+    setPrompt(false);
+    setBusy(false);
+  };
+  useEffect(() => {
+    const onBlur = () => hide();
+    window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onBlur);
+    return () => {
+      generation.current++;
+      window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onBlur);
+    };
+  }, []);
+  useEffect(() => {
+    if (!revealed) return;
+    const timer = window.setTimeout(hide, 30_000);
+    return () => window.clearTimeout(timer);
+  }, [revealed]);
+  if (revealed) return (
+    <div className="space-y-1 break-words rounded border p-3 text-sm print:hidden">
+      <div className="whitespace-pre-line">{revealed}</div>
+      <button type="button" className="text-primary" onClick={hide}>Hide now · auto-hides in 30 seconds</button>
+    </div>
+  );
+  if (!prompt) return <button type="button" className="text-sm text-primary" onClick={() => setPrompt(true)}>Reveal bank details</button>;
+  return (
+    <form className="flex flex-wrap items-center gap-2 text-sm" onSubmit={async (event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const password = String(new FormData(form).get("password") || "");
+      form.reset();
+      const request = ++generation.current;
+      setBusy(true);
+      try {
+        const result = await api.invoiceTemplates.revealBank(password);
+        if (generation.current !== request) return;
+        setRevealed(result.bank_ac_no || result.bank_details || "No account configured");
+        setPrompt(false);
+      } catch {
+        if (generation.current === request) toast.error("Could not reveal account. Check your password and access.");
+      } finally {
+        if (generation.current === request) setBusy(false);
+      }
+    }}>
+      <input className="inp" required name="password" type="password" autoComplete="current-password"
+        aria-label="Administrator password" placeholder="Confirm your password" />
+      <button className="text-primary" disabled={busy}>Verify and reveal</button>
+      <button type="button" onClick={hide}>Cancel</button>
+    </form>
   );
 }

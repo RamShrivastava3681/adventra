@@ -129,8 +129,10 @@ Known roles (from `src/models/user.ts`):
 |---|---|
 | `client` | Default role for new signups |
 | `sales_rep` | Sales activities (leads, opportunities, activities) |
-| `operations` | Warehouse/dispatch operations; warehouse sign-off |
-| `checker` | Two-checker PO approval, sales-order review, invoice verification |
+| `operations` | Warehouse/dispatch operations and sign-off. Catalogue editing requires an additional Procurement or Warehouse role. |
+| `procurement` | Catalogue creation and editing; supplier invoice recording and approval |
+| `warehouse` | Catalogue creation and editing, including SKU, tax and warehouse fields |
+| `checker` | Two-checker PO approval, sales-order review and independent credit note approval |
 | `treasury` | Payment recording, funding proformas |
 | `reporting_manager` | Team management, view-as, sales-order review |
 | `factor_admin` | Full platform access; admin screens |
