@@ -332,12 +332,12 @@ describe("Voucher Serializers", () => {
     expect(res.xml).toContain("<AMOUNT>33042.37</AMOUNT>");
     expect(res.xml).toContain("<AMOUNT>737.14</AMOUNT>");
     expect(res.xml).toContain("<AMOUNT>9684.91</AMOUNT>");
-    expect(res.xml).toContain("<LEDGERNAME>Rounding Adjustment</LEDGERNAME>");
+    expect(res.xml).toContain("<LEDGERNAME>Round Off</LEDGERNAME>");
     expect(res.xml).toContain("<AMOUNT>0.02</AMOUNT>");
     expect(res.xml).toContain("<AMOUNT>-78970.00</AMOUNT>");
   });
 
-  it("exports ADV-26/27-SI-013 intra-state CGST + SGST with grouped per-rate amounts and ₹0.01 Rounding Adjustment", () => {
+  it("exports ADV-26/27-SI-013 intra-state CGST + SGST with grouped per-rate amounts and ₹0.01 Round Off", () => {
     const delhiConfig = {
       ...mockConfig,
       homeState: "Delhi",
@@ -376,7 +376,7 @@ describe("Voucher Serializers", () => {
     });
     expect(res.xml).toContain("<AMOUNT>368.57</AMOUNT>");
     expect(res.xml).toContain("<AMOUNT>4842.46</AMOUNT>");
-    expect(res.xml).toContain("<LEDGERNAME>Rounding Adjustment</LEDGERNAME>");
+    expect(res.xml).toContain("<LEDGERNAME>Round Off</LEDGERNAME>");
     expect(res.xml).toContain("<AMOUNT>0.01</AMOUNT>");
     expect(res.xml).toContain("<AMOUNT>-78970.00</AMOUNT>");
   });

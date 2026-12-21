@@ -226,12 +226,12 @@ export function serializeSalesVoucher(inv: any, ctx: SalesBuildContext) {
     }
   }
 
-  // Separate Rounding Adjustment ledger entry for the difference between
+  // Separate Round Off ledger entry for the difference between
   // per-line GST sum and grouped per-rate GST sum (e.g. ₹0.01 / ₹0.02).
   const roundingAdjustment = round2(gstTotal - groupedGstTotal);
   if (Math.abs(roundingAdjustment) >= 0.005) {
     b.add({
-      ledger: "Rounding Adjustment",
+      ledger: "Round Off",
       amount: roundingAdjustment,
       positive: roundingAdjustment < 0,
     });

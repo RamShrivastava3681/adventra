@@ -8433,7 +8433,7 @@ ${freight > 0 ? `
             </ACCOUNTINGENTRIES.LIST>` : ""}
 ${calc.totals.groupedRoundOffAdjustment !== 0 ? `
             <ACCOUNTINGENTRIES.LIST>
-              <LEDGERNAME>Rounding Adjustment</LEDGERNAME>
+              <LEDGERNAME>Round Off</LEDGERNAME>
               <AMOUNT>${calc.totals.groupedRoundOffAdjustment.toFixed(2)}</AMOUNT>
             </ACCOUNTINGENTRIES.LIST>` : ""}
             <ACCOUNTINGENTRIES.LIST>

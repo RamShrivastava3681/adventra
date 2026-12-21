@@ -12,7 +12,7 @@
  *
  * Rounding: CGST and SGST are rounded per line to 2 dp. Totals are sums of
  * rounded line values. Any residual one-paisa difference is exposed as a
- * named "Rounding Adjustment" field included in the grand total.
+ * named "Round Off" field included in the grand total.
  */
 import {
   round2,
