@@ -289,7 +289,7 @@ describe("Voucher Serializers", () => {
     expect(res.xml).toContain("<AMOUNT>454.05</AMOUNT>");
     expect(res.xml).not.toContain("<LEDGERNAME>CGST Output</LEDGERNAME>");
     expect(res.xml).not.toContain("<LEDGERNAME>SGST Output</LEDGERNAME>");
-    expect(res.xml).toContain("<STOCKITEMNAME>Men Running Shoes Lightweight Navy Black 36 - 5%</STOCKITEMNAME>");
+    expect(res.xml).toContain("<STOCKITEMNAME>Men Running Shoes Lightweight Navy Black 36</STOCKITEMNAME>");
     expect(res.xml).toContain("<AMOUNT>9080.95</AMOUNT>");
     expect(res.xml).toContain("<LEDGERNAME>Sales Account</LEDGERNAME>");
     expect(res.xml).toContain("<GSTRATEDUTYHEAD>IGST</GSTRATEDUTYHEAD>");
@@ -341,8 +341,7 @@ describe("Voucher Serializers", () => {
     });
 
     expect(res.errors).toHaveLength(0);
-    expect(res.xml).toContain("<STOCKITEMNAME>Jacket - 5%</STOCKITEMNAME>");
-    expect(res.xml).toContain("<STOCKITEMNAME>Jacket - 18%</STOCKITEMNAME>");
+    expect(res.xml).toContain("<STOCKITEMNAME>Jacket</STOCKITEMNAME>");
     expect(res.xml).toContain("<RATE>2285.7100/pics</RATE>");
     expect(res.xml).toContain("<INCLVATRATE>2400.0000/pics</INCLVATRATE>");
     expect(res.xml).toContain("<GSTRATE>2.50</GSTRATE>");

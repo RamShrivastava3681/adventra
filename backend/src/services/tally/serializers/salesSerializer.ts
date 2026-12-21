@@ -168,13 +168,13 @@ export function serializeSalesVoucher(inv: any, ctx: SalesBuildContext) {
     byRate.set(rateValue, bucket);
 
     const product = ctx.productsById.get(line.productId);
-    // Tally item is keyed by SKU + GST rate so the same physical product sold
-    // at two different GST rates exports as two separate items (e.g.
-    // "Jacket - 5%" and "Jacket - 18%") and is not re-slabbed by the master.
+    // Keep the Tally item name the same for the same SKU; the per-line GST
+    // rate is overridden in RATEDETAILS below so Tally does not re-slab a
+    // shared item master rate onto every line.
     const sku = String(
       line.sku || product?.sku || product?.name || line.name || "Item",
     ).replace(/\s+/g, " ").trim();
-    const stockItem = `${sku} - ${rateValue}%`;
+    const stockItem = sku;
     if (!product) {
       errors.push(`Referenced master missing — stock item "${sku}".`);
     } else if (!sku || sku === "Item") {
