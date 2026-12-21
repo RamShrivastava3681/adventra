@@ -180,6 +180,14 @@ export function serializePurchaseVoucher(pi: any, ctx: PurchaseBuildContext) {
     tag("PERSISTEDVIEW", "Invoice Voucher View"),
     tag("VCHENTRYMODE", "Item Invoice"),
     tag("ISINVOICE", "Yes"),
+    tag(
+      "VCHGSTSTATUSISINCLUDED",
+      lineMode === "inclusive" ? "Yes" : "No",
+    ),
+    tag(
+      "VCHGSTSTATUSISUNCERTAIN",
+      lineMode === "inclusive" ? "No" : "Yes",
+    ),
     tag("REFERENCE", pi.invoiceNumber),
     tag("NARRATION", `WhizUnik Ref: ${pi.invoiceNumber}${pi.poNumber ? ` | PO: ${pi.poNumber}` : ""}`),
     tag("PARTYLEDGERNAME", party || "UNKNOWN"),

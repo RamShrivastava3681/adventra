@@ -86,6 +86,11 @@ export function serializeSalesVoucher(inv: any, ctx: SalesBuildContext) {
   if (!/^\d{6}$/.test(config.dispatchFromPincode || "")) {
     errors.push("Dispatch-from PIN code must be a valid 6-digit PIN.");
   }
+  const lineMode = ctx.detectLineMode(lines, {
+    taxable: inv.subtotal,
+    gst: inv.gstTotal,
+    grandTotal: inv.grandTotal ?? inv.amount,
+  });
 
   const b = new ctx.VoucherBuilder();
   let taxableTotal = 0;
@@ -318,6 +323,14 @@ export function serializeSalesVoucher(inv: any, ctx: SalesBuildContext) {
     tag("VCHENTRYMODE", "Item Invoice"),
     tag("ISINVOICE", "Yes"),
     tag("VCHGSTSTATUSISAPPLICABLE", "Yes"),
+    tag(
+      "VCHGSTSTATUSISINCLUDED",
+      lineMode === "inclusive" ? "Yes" : "No",
+    ),
+    tag(
+      "VCHGSTSTATUSISUNCERTAIN",
+      lineMode === "inclusive" ? "No" : "Yes",
+    ),
     config.gstin ? tag("CMPGSTIN", config.gstin) : "",
     config.gstRegistrationType
       ? tag("CMPGSTREGISTRATIONTYPE", config.gstRegistrationType)
