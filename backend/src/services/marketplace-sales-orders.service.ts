@@ -32,6 +32,8 @@ import * as Product from "../models/product.js";
 import { applyAmazonTerminalState } from "./marketplace-warehouse.service.js";
 import { applyEasyShipStatus, flagCancellationRequest, handleAmazonCancellation } from "./amazon-easy-ship.service.js";
 import { syncOrderTasks } from "./marketplace-action-center.js";
+import { nextTimestamp, orderTimeline } from "./marketplace-order-store.js";
+import { sharedAmazonClientId } from "../lib/amazon-client.js";
 import { clearOrderException, raiseOrderException } from "./marketplace-exceptions.js";
 import { followFlipkartShipment, liveFlipkartReader, shipmentStatus,
   type FlipkartReader, type FlipkartShipmentState } from "./flipkart-order-flow.service.js";
@@ -108,6 +110,8 @@ interface SalesOrderRef {
   addressSaved?: boolean;
   easyShipStatus?: string | null;
   cancelRequested?: boolean;
+  /** Account the Sales Order is known to belong to (set once all Amazon data is under one shared account). */
+  account?: string;
   pk: string;
   sk: string;
   entityType: "MarketplaceSalesOrderRef";
@@ -325,6 +329,31 @@ async function fillAddress(salesOrderId: string, order: ChannelOrder): Promise<b
   return true;
 }
 
+/**
+ * With one shared Amazon account, an order that an earlier per-user sync saved under another user's
+ * account moves to the shared one, where the warehouses and stock are. An order that already has
+ * reserved or dispatched stock, or an invoice, stays where those records are. Returns false then.
+ */
+async function moveToSharedAccount(salesOrderId: string, clientId: string): Promise<boolean> {
+  const so = await GoodsSO.get(salesOrderId);
+  if (!so || so.clientId === clientId) return true;
+  if (so.marketplaceHold || so.marketplaceDispatch || so.marketplaceInvoice || so.demo) return false;
+  const at = nextTimestamp(so.updatedAt);
+  // A warehouse chosen earlier belongs to the old account.
+  const moved: GoodsSO.GoodsSalesOrder = { ...so, clientId, gsi1pk: `CLIENT#${clientId}`, dispatchLocation: null, updatedAt: at };
+  // The saved Amazon item records must name the same account, or the warehouse check refuses them.
+  const items = (await db.queryAllByPk(`MARKETPLACE_AMAZON_ORDER_ITEM#${so.externalOrderId}`, { consistentRead: true }))
+    .filter((item) => item.clientId && item.clientId !== clientId);
+  for (const item of items) await db.updateItem(item.pk, item.sk, { clientId, gsi1pk: `CLIENT#${clientId}` });
+  const saved = await db.transactReplacements([
+    { item: moved, expected: { clientId: so.clientId, updatedAt: so.updatedAt } },
+    orderTimeline(moved, at, "Moved to the shared Amazon account, so it uses that account's warehouses and stock."),
+  ]);
+  if (!saved) throw new Error("Order changed during sync; retry");
+  if (moved.status === "warehouse_pending") await syncOrderTasks(moved);
+  return true;
+}
+
 // ── Core: sync one channel's orders into Sales Orders ────────────────────────
 
 export async function syncChannelOrders(
@@ -352,6 +381,17 @@ export async function syncChannelOrders(
     const hash = linesHash({ lines: usableLines });
     const ref = refs.get(id);
     const money = channel === "Amazon" ? orderCharges(usableLines) : null;
+
+    if (channel === "Amazon" && ref?.salesOrderId && sharedAmazonClientId() === clientId && ref.account !== clientId) {
+      try {
+        if (await moveToSharedAccount(ref.salesOrderId, clientId)) {
+          await db.updateItem(refPk(channel), id, { account: clientId });
+          ref.account = clientId;
+        }
+      } catch (err: any) {
+        if (result.errors.length < 20) result.errors.push(`${channel} ${id} account: ${err?.message || err}`);
+      }
+    }
 
     // Marketplaces often send the address after the order itself.
     if (ref?.salesOrderId && order.address && !ref.addressSaved) {
