@@ -33,6 +33,7 @@ import { Route as AppDashboardRouteImport } from './app.dashboard'
 import { Route as AppDebtorsRouteImport } from './app.debtors'
 import { Route as AppDispatchesRouteImport } from './app.dispatches'
 import { Route as AppExpensesRouteImport } from './app.expenses'
+import { Route as AppFinanceDispatchesRouteImport } from './app.finance-dispatches'
 import { Route as AppFinanceInvoicesRouteImport } from './app.finance-invoices'
 import { Route as AppFinanceProformasRouteImport } from './app.finance-proformas'
 import { Route as AppFinancePurchasesRouteImport } from './app.finance-purchases'
@@ -199,6 +200,11 @@ const AppDispatchesRoute = AppDispatchesRouteImport.update({
 const AppExpensesRoute = AppExpensesRouteImport.update({
   id: '/expenses',
   path: '/expenses',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppFinanceDispatchesRoute = AppFinanceDispatchesRouteImport.update({
+  id: '/finance-dispatches',
+  path: '/finance-dispatches',
   getParentRoute: () => AppRoute,
 } as any)
 const AppFinanceInvoicesRoute = AppFinanceInvoicesRouteImport.update({
@@ -452,6 +458,7 @@ export interface FileRoutesByFullPath {
   '/app/debtors': typeof AppDebtorsRoute
   '/app/dispatches': typeof AppDispatchesRoute
   '/app/expenses': typeof AppExpensesRoute
+  '/app/finance-dispatches': typeof AppFinanceDispatchesRoute
   '/app/finance-invoices': typeof AppFinanceInvoicesRoute
   '/app/finance-proformas': typeof AppFinanceProformasRoute
   '/app/finance-purchases': typeof AppFinancePurchasesRoute
@@ -523,6 +530,7 @@ export interface FileRoutesByTo {
   '/app/debtors': typeof AppDebtorsRoute
   '/app/dispatches': typeof AppDispatchesRoute
   '/app/expenses': typeof AppExpensesRoute
+  '/app/finance-dispatches': typeof AppFinanceDispatchesRoute
   '/app/finance-invoices': typeof AppFinanceInvoicesRoute
   '/app/finance-proformas': typeof AppFinanceProformasRoute
   '/app/finance-purchases': typeof AppFinancePurchasesRoute
@@ -594,6 +602,7 @@ export interface FileRoutesById {
   '/app/debtors': typeof AppDebtorsRoute
   '/app/dispatches': typeof AppDispatchesRoute
   '/app/expenses': typeof AppExpensesRoute
+  '/app/finance-dispatches': typeof AppFinanceDispatchesRoute
   '/app/finance-invoices': typeof AppFinanceInvoicesRoute
   '/app/finance-proformas': typeof AppFinanceProformasRoute
   '/app/finance-purchases': typeof AppFinancePurchasesRoute
@@ -667,6 +676,7 @@ export interface FileRouteTypes {
     | '/app/debtors'
     | '/app/dispatches'
     | '/app/expenses'
+    | '/app/finance-dispatches'
     | '/app/finance-invoices'
     | '/app/finance-proformas'
     | '/app/finance-purchases'
@@ -738,6 +748,7 @@ export interface FileRouteTypes {
     | '/app/debtors'
     | '/app/dispatches'
     | '/app/expenses'
+    | '/app/finance-dispatches'
     | '/app/finance-invoices'
     | '/app/finance-proformas'
     | '/app/finance-purchases'
@@ -808,6 +819,7 @@ export interface FileRouteTypes {
     | '/app/debtors'
     | '/app/dispatches'
     | '/app/expenses'
+    | '/app/finance-dispatches'
     | '/app/finance-invoices'
     | '/app/finance-proformas'
     | '/app/finance-purchases'
@@ -1031,6 +1043,13 @@ declare module '@tanstack/react-router' {
       path: '/expenses'
       fullPath: '/app/expenses'
       preLoaderRoute: typeof AppExpensesRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/app/finance-dispatches': {
+      id: '/app/finance-dispatches'
+      path: '/finance-dispatches'
+      fullPath: '/app/finance-dispatches'
+      preLoaderRoute: typeof AppFinanceDispatchesRouteImport
       parentRoute: typeof AppRoute
     }
     '/app/finance-invoices': {
@@ -1387,6 +1406,7 @@ interface AppRouteChildren {
   AppDebtorsRoute: typeof AppDebtorsRoute
   AppDispatchesRoute: typeof AppDispatchesRoute
   AppExpensesRoute: typeof AppExpensesRoute
+  AppFinanceDispatchesRoute: typeof AppFinanceDispatchesRoute
   AppFinanceInvoicesRoute: typeof AppFinanceInvoicesRoute
   AppFinanceProformasRoute: typeof AppFinanceProformasRoute
   AppFinancePurchasesRoute: typeof AppFinancePurchasesRoute
@@ -1452,6 +1472,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppDebtorsRoute: AppDebtorsRoute,
   AppDispatchesRoute: AppDispatchesRoute,
   AppExpensesRoute: AppExpensesRoute,
+  AppFinanceDispatchesRoute: AppFinanceDispatchesRoute,
   AppFinanceInvoicesRoute: AppFinanceInvoicesRoute,
   AppFinanceProformasRoute: AppFinanceProformasRoute,
   AppFinancePurchasesRoute: AppFinancePurchasesRoute,

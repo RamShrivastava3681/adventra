@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import api from "@/lib/api-client";
 import { Card, fmtMoney, fmtDate, StatusPill } from "@/components/ledger-ui";
@@ -12,6 +13,14 @@ import { toast } from "sonner";
  * Transporter/upload details saved on the Awaiting Pickup handoff and the
  * E-Way Bill recorded on the invoice (IRN + EWB flow) are both visible here.
  */
+export const Route = createFileRoute("/app/finance-dispatches")({
+  component: FinanceDispatchOrdersPage,
+});
+
+function FinanceDispatchOrdersPage() {
+  return <FinanceDispatchOrdersPanel />;
+}
+
 export function FinanceDispatchOrdersPanel({
   openDispatch,
   onOpenHandled,

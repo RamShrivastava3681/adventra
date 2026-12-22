@@ -4,6 +4,7 @@ import { useContext, useEffect, useMemo, useState } from "react";
 import api, { type MarketplacePackingAction, type MarketplacePickList } from "@/lib/api-client";
 import { stageLabel } from "@/components/amazon-easy-ship";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui";
 import { useAuth } from "@/lib/auth-context";
 import {
   Card,
@@ -189,6 +190,17 @@ const MANUAL_REASONS: { label: string; direction: "in" | "out" }[] = [
   { label: "Supplier return", direction: "out" },
 ];
 
+function SectionCard({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="overflow-hidden rounded-[10px] border border-border bg-white dark:bg-card">
+      <div className="flex items-center justify-between gap-2 border-b border-border bg-[#e8f0f8] px-4 py-2.5 dark:bg-surface-active">
+        <h4 className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">{title}</h4>
+      </div>
+      <div className="p-4">{children}</div>
+    </section>
+  );
+}
+
 export function WarehousePage() {
   const { user, isAdmin, isOperations } = useAuth();
   const canWrite = isAdmin || isOperations;
@@ -244,6 +256,63 @@ export function WarehousePage() {
     queryKey: ["wh-inventory-products"],
     queryFn: () => api.products.list(),
     enabled: tab === "inventory",
+  });
+
+  const mappingProductsQ = useQuery({
+    queryKey: ["wh-mapping-products"],
+    queryFn: () => api.products.list(),
+  });
+
+  // ── SKU mapping popup (pending SOs) ──
+  const [skuMapOpen, setSkuMapOpen] = useState(false);
+  const [skuMapOrder, setSkuMapOrder] = useState<{ id: string; soNumber: string; missingSkus: string[] } | null>(null);
+  const [createSkuOrder, setCreateSkuOrder] = useState<{ id: string; soNumber: string; channelSku: string } | null>(null);
+  const [newSkuName, setNewSkuName] = useState("");
+  const [newSkuQty, setNewSkuQty] = useState("1");
+  const [selectedProductForSku, setSelectedProductForSku] = useState<Record<string, string>>({});
+
+  const createMapping = useMutation({
+    mutationFn: ({ channelSku, whizunikSku }: { channelSku: string; whizunikSku: string }) =>
+      api.amazonSkuMappings.create({ channelSku, whizunikSku }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["wh_sales_orders"] });
+      qc.invalidateQueries({ queryKey: ["amazon-sku-mappings-list"] });
+      setSkuMapOpen(false);
+      setSkuMapOrder(null);
+      setSelectedProductForSku({});
+      toast.success("SKU mapped. Order will be re-evaluated on next sync.");
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Mapping failed"),
+  });
+
+  const createProductAndStock = useMutation({
+    mutationFn: async ({ sku, name, qty }: { sku: string; name: string; qty: number }) => {
+      const product = await api.products.create({ sku, name: name || sku });
+      await api.stockMovements.manual({
+        productId: product.id,
+        quantity: qty,
+        direction: "in",
+        reason: "SKU created from pending SO",
+        notes: "Created via warehouse SKU mapping popup",
+      });
+      return product;
+    },
+    onSuccess: async (product) => {
+      qc.invalidateQueries({ queryKey: ["wh_sales_orders"] });
+      qc.invalidateQueries({ queryKey: ["wh-mapping-products"] });
+      qc.invalidateQueries({ queryKey: ["stock-summary"] });
+      if (createSkuOrder) {
+        await createMapping.mutateAsync({
+          channelSku: createSkuOrder.channelSku,
+          whizunikSku: product.sku,
+        });
+      }
+      setCreateSkuOrder(null);
+      setNewSkuName("");
+      setNewSkuQty("1");
+      toast.success("SKU created with stock and mapped.");
+    },
+    onError: (err) => toast.error(err instanceof Error ? err.message : "Failed to create SKU"),
   });
 
   // ── Manual stock entry tab ──
@@ -941,7 +1010,7 @@ export function WarehousePage() {
                   const wh = o.warehouse_status ?? "pending";
                   const canDecide = canWrite && o.status === "warehouse_pending" && !o.channel;
                   const missingSkus = o.channel && o.status === "warehouse_pending"
-                    ? o.lines.filter((line) => !line.product_id).map((line) => line.sku) : [];
+                    ? o.lines.filter((line) => !line.product_id && line.sku).map((line) => line.sku!) : [];
                   const locations = (locationsQ.data ?? []).filter((loc) => loc.client_id === o.client_id && loc.status === "active" && loc.location_type !== "transit");
                   const selected = reservationLocations[o.id] ?? o.dispatch_location ?? "";
                   return (
@@ -978,7 +1047,18 @@ export function WarehousePage() {
                           <div className="text-xs text-muted-foreground">
                             {missingSkus.length ? <>
                               SKU mapping required: {missingSkus.join(", ")}
-                              {LIVE_FLOW_CHANNELS.includes(o.channel) && <a className="ml-1 underline" href="/app/amazon-sku-mappings">Map SKUs</a>}
+                              {LIVE_FLOW_CHANNELS.includes(o.channel) && (
+                                <button
+                                  type="button"
+                                  className="ml-1 underline text-xs text-primary hover:text-primary/80"
+                                  onClick={() => {
+                                    setSkuMapOrder({ id: o.id, soNumber: o.so_number, missingSkus });
+                                    setSkuMapOpen(true);
+                                  }}
+                                >
+                                  Map SKUs
+                                </button>
+                              )}
                             </> : !LIVE_FLOW_CHANNELS.includes(o.channel) && !o.demo ? "Marketplace reservation not enabled" :
                               !o.demo && /\b(FBA|MCF)\b/i.test(o.reference_no ?? "") ? "Fulfilled by Amazon — no local reservation" : <>
                                 {o.workflow_status === "awaiting_stock" && <p>Awaiting stock: {o.warehouse_notes}</p>}
