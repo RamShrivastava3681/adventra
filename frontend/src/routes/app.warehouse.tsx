@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useMemo, useState } from "react";
 import api, { type MarketplacePackingAction, type MarketplacePickList } from "@/lib/api-client";
@@ -222,6 +222,7 @@ function SectionCard({ title, children }: { title: string; children: React.React
 
 export function WarehousePage() {
   const { user, isAdmin, isOperations } = useAuth();
+  const navigate = useNavigate();
   const canWrite = isAdmin || isOperations;
   const qc = useQueryClient();
   const [tab, setTab] = useState<Tab>("overview");
@@ -276,63 +277,6 @@ export function WarehousePage() {
     queryKey: ["wh-inventory-products"],
     queryFn: () => api.products.list(),
     enabled: tab === "inventory",
-  });
-
-  const mappingProductsQ = useQuery({
-    queryKey: ["wh-mapping-products"],
-    queryFn: () => api.products.list(),
-  });
-
-  // ── SKU mapping popup (pending SOs) ──
-  const [skuMapOpen, setSkuMapOpen] = useState(false);
-  const [skuMapOrder, setSkuMapOrder] = useState<{ id: string; soNumber: string; missingSkus: string[] } | null>(null);
-  const [createSkuOrder, setCreateSkuOrder] = useState<{ id: string; soNumber: string; channelSku: string } | null>(null);
-  const [newSkuName, setNewSkuName] = useState("");
-  const [newSkuQty, setNewSkuQty] = useState("1");
-  const [selectedProductForSku, setSelectedProductForSku] = useState<Record<string, string>>({});
-
-  const createMapping = useMutation({
-    mutationFn: ({ channelSku, whizunikSku }: { channelSku: string; whizunikSku: string }) =>
-      api.amazonSkuMappings.create({ channelSku, whizunikSku }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["wh_sales_orders"] });
-      qc.invalidateQueries({ queryKey: ["amazon-sku-mappings-list"] });
-      setSkuMapOpen(false);
-      setSkuMapOrder(null);
-      setSelectedProductForSku({});
-      toast.success("SKU mapped. Order will be re-evaluated on next sync.");
-    },
-    onError: (err) => toast.error(err instanceof Error ? err.message : "Mapping failed"),
-  });
-
-  const createProductAndStock = useMutation({
-    mutationFn: async ({ sku, name, qty }: { sku: string; name: string; qty: number }) => {
-      const product = await api.products.create({ sku, name: name || sku });
-      await api.stockMovements.manual({
-        productId: product.id,
-        quantity: qty,
-        direction: "in",
-        reason: "SKU created from pending SO",
-        notes: "Created via warehouse SKU mapping popup",
-      });
-      return product;
-    },
-    onSuccess: async (product) => {
-      qc.invalidateQueries({ queryKey: ["wh_sales_orders"] });
-      qc.invalidateQueries({ queryKey: ["wh-mapping-products"] });
-      qc.invalidateQueries({ queryKey: ["stock-summary"] });
-      if (createSkuOrder) {
-        await createMapping.mutateAsync({
-          channelSku: createSkuOrder.channelSku,
-          whizunikSku: product.sku,
-        });
-      }
-      setCreateSkuOrder(null);
-      setNewSkuName("");
-      setNewSkuQty("1");
-      toast.success("SKU created with stock and mapped.");
-    },
-    onError: (err) => toast.error(err instanceof Error ? err.message : "Failed to create SKU"),
   });
 
   // ── Manual stock entry tab ──
@@ -1096,8 +1040,18 @@ export function WarehousePage() {
                                   type="button"
                                   className="ml-1 underline text-xs text-primary hover:text-primary/80"
                                   onClick={() => {
-                                    setSkuMapOrder({ id: o.id, soNumber: o.so_number, missingSkus });
-                                    setSkuMapOpen(true);
+                                    const search: any = {
+                                      skus: missingSkus.join(","),
+                                      names: missingSkus
+                                        .map((s) => {
+                                          const line = o.lines.find((l) => String(l.sku ?? "") === String(s));
+                                          return line?.name ?? s;
+                                        })
+                                        .join(","),
+                                      orderId: o.id,
+                                      soNumber: o.so_number,
+                                    };
+                                    navigate({ to: "/app/amazon-sku-mappings", search } as any);
                                   }}
                                 >
                                   Map SKUs

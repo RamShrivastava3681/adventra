@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -47,6 +47,7 @@ import {
   FileCheck2,
   PieChart,
   Scale,
+  CheckCircle2,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -82,6 +83,7 @@ import {
   StatusPill,
   TableContainer,
 } from "@/components/ui";
+import { SearchableSelect } from "@/components/ui/searchable-select";
 import { cn } from "@/lib/utils";
 import api from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
@@ -150,6 +152,96 @@ export function AmazonSkuMappingsPage() {
     queryFn: () => api.amazonSkuMappings.list(),
     enabled: !!clientId,
   });
+
+  // ── Pending SKUs redirected from the warehouse pending-sales-orders page ──
+  const navigate = useNavigate();
+  const urlParams = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
+  const pendingSkus = (urlParams.get("skus") ?? "").split(",").filter(Boolean);
+  const pendingNames = (urlParams.get("names") ?? "").split(",");
+  const pendingOrderId = urlParams.get("orderId") ?? "";
+  const pendingSoNumber = urlParams.get("soNumber") ?? "";
+  const pending = pendingSkus.map((sku, i) => ({ sku, name: pendingNames[i] ?? sku }));
+
+  const [mapSelection, setMapSelection] = useState<Record<string, string>>({});
+  const [createQty, setCreateQty] = useState<Record<string, string>>({});
+  const [creating, setCreating] = useState<Set<string>>(new Set());
+  const [mapping, setMapping] = useState<Set<string>>(new Set());
+  const [done, setDone] = useState<Set<string>>(new Set());
+
+  const { data: allProducts = [], isLoading: productsLoading } = useQuery({
+    queryKey: ["amazon-sku-mapping-products"],
+    queryFn: () => api.products.list(),
+  });
+
+  const productOptions = useMemo(() => {
+    return (allProducts as any[])
+      .map((p) => ({ value: p.sku ?? "", label: p.sku ?? "", hint: p.name ?? "" }))
+      .filter((o) => o.value);
+  }, [allProducts]);
+
+  const mappingDefaults = (channelSku: string, whizunikSku: string, productName: string) => ({
+    channelSku,
+    listingId: "",
+    whizunikSku,
+    colour: null,
+    size: null,
+    productName,
+    variant: "",
+    warehouse: "WH-AMAZON-FBA",
+    mrp: 0,
+    sellingPrice: 0,
+    hsn: "",
+    gstRate: 5,
+    status: "Pending" as const,
+    safetyStock: 0,
+  });
+
+  const handleMapExisting = async (sku: string) => {
+    const whizunikSku = mapSelection[sku];
+    if (!whizunikSku) { toast.error("Select a product from the inventory list."); return; }
+    const item = pending.find((p) => p.sku === sku);
+    const productName = ((allProducts as any[]).find((p) => String(p.sku) === String(whizunikSku))?.name) ?? item?.name ?? sku;
+    setMapping((prev) => new Set([...prev, sku]));
+    try {
+      await api.amazonSkuMappings.create(mappingDefaults(sku, whizunikSku, productName));
+      await qc.invalidateQueries({ queryKey: ["amazon-sku-mappings-list"] });
+      setDone((prev) => new Set([...prev, sku]));
+      setMapSelection({ ...mapSelection, [sku]: "" });
+      toast.success(`${sku} mapped to ${whizunikSku}.`);
+    } catch (err: any) {
+      toast.error(err?.message ?? "Mapping failed");
+    } finally {
+      setMapping((prev) => { const n = new Set(prev); n.delete(sku); return n; });
+    }
+  };
+
+  const handleCreateNew = async (sku: string) => {
+    const item = pending.find((p) => p.sku === sku);
+    const name = item?.name ?? sku;
+    const qty = Number(createQty[sku] || "1") || 1;
+    setCreating((prev) => new Set([...prev, sku]));
+    try {
+      const product = await api.products.create({ sku, name });
+      await api.stockMovements.manual({
+        productId: product.id,
+        quantity: qty,
+        direction: "in",
+        reason: "SKU created from pending SO",
+        notes: `Created via Amazon SKU mapping page for order ${pendingSoNumber}`,
+      });
+      await api.amazonSkuMappings.create(mappingDefaults(sku, product.sku ?? sku, name));
+      await qc.invalidateQueries({ queryKey: ["amazon-sku-mappings-list"] });
+      setDone((prev) => new Set([...prev, sku]));
+      setCreateQty({ ...createQty, [sku]: "1" });
+      toast.success(`${sku} created with ${qty} stock and mapped.`);
+    } catch (err: any) {
+      toast.error(err?.message ?? "Failed to create SKU with stock");
+    } finally {
+      setCreating((prev) => { const n = new Set(prev); n.delete(sku); return n; });
+    }
+  };
+
+  const allMapped = pending.length > 0 && pending.every((p) => done.has(p.sku));
 
   const [showMapModal, setShowMapModal] = useState(false);
   const [formMode, setFormMode] = useState<"create" | "edit">("create");
@@ -294,6 +386,100 @@ export function AmazonSkuMappingsPage() {
       </header>
 
       <div className="space-y-4">
+        {pendingOrderId && pending.length > 0 && (
+          <section className="rounded-lg border border-border bg-white dark:bg-slate-900 p-4 sm:p-6 shadow-xs">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-lg font-semibold">Pending order SKUs to map</h2>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void navigate({ to: "/app/warehouse", search: { tab: "orders" } } as any)}
+              >
+                Back to pending orders
+              </Button>
+            </div>
+            <p className="text-sm text-muted-foreground mb-4">
+              Order <span className="font-mono">{pendingSoNumber}</span> ({pendingOrderId}) — map each Amazon SKU to a WhizUnik master SKU, or create it with opening stock.
+            </p>
+            <div className="space-y-3">
+              {pending.map((item) => {
+                const isDone = done.has(item.sku);
+                if (isDone) {
+                  return (
+                    <div key={item.sku} className="flex items-center gap-2 text-sm text-sem-success animate-pulse">
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span className="font-mono">{item.sku}</span>
+                      <span className="text-muted-foreground">{item.name}</span>
+                      <span className="ml-auto text-[10px] uppercase font-bold">Mapped</span>
+                    </div>
+                  );
+                }
+                return (
+                  <div key={item.sku} className="border rounded-lg p-3 bg-white dark:bg-slate-900">
+                    <div className="flex items-center gap-2 mb-3">
+                      <span className="font-mono text-xs text-muted-foreground">{item.sku}</span>
+                      <span className="text-xs text-muted-foreground">{item.name}</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <Label htmlFor={`map-${item.sku}`} className="text-[10px] uppercase text-muted-foreground block mb-1">
+                          Map to existing product
+                        </Label>
+                        <SearchableSelect
+                          value={mapSelection[item.sku] ?? ""}
+                          onChange={(v) => setMapSelection({ ...mapSelection, [item.sku]: v })}
+                          options={productOptions}
+                          placeholder="Select product…"
+                          fullLabel
+                          className="w-full"
+                        />
+                        <Button
+                          id={`map-btn-${item.sku}`}
+                          size="sm"
+                          disabled={!mapSelection[item.sku] || mapping.has(item.sku)}
+                          onClick={() => handleMapExisting(item.sku)}
+                        >
+                          {mapping.has(item.sku) ? "Mapping…" : "Map"}
+                        </Button>
+                      </div>
+                      <div>
+                        <Label htmlFor={`create-qty-${item.sku}`} className="text-[10px] uppercase text-muted-foreground block mb-1">
+                          Create new + opening stock
+                        </Label>
+                        <div className="flex items-center gap-2">
+                          <Input
+                            id={`create-qty-${item.sku}`}
+                            type="number"
+                            value={createQty[item.sku] ?? "1"}
+                            onChange={(e) => setCreateQty({ ...createQty, [item.sku]: e.target.value })}
+                            placeholder="1"
+                            className="h-9 w-20"
+                          />
+                          <Button
+                            id={`create-btn-${item.sku}`}
+                            size="sm"
+                            disabled={creating.has(item.sku)}
+                            onClick={() => handleCreateNew(item.sku)}
+                          >
+                            {creating.has(item.sku) ? "Creating…" : "Create with stock"}
+                          </Button>
+                        </div>
+                        <p className="text-[10px] text-muted-foreground mt-1">
+                          Uses SKU <span className="font-mono">{item.sku}</span> and the Amazon item name "{item.name}".
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            {allMapped && (
+              <p className="mt-3 text-sm text-sem-success font-medium">
+                All pending SKUs for order {pendingSoNumber} are mapped.
+              </p>
+            )}
+          </section>
+        )}
         {/* Mapping Table */}
         {mappings && mappings.length > 0 ? (
           <div className="overflow-x-auto rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs">
