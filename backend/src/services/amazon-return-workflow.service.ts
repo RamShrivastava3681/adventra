@@ -282,7 +282,7 @@ export interface InspectionLine { lineNo: number; acceptedQty: number; damagedQt
  * damaged units to quarantine, rejected units nowhere. An accepted return then gets its
  * Credit Note; a return with no accepted unit is closed without one.
  */
-export async function inspectReturn(returnId: string, input: { lines: InspectionLine[]; note?: string | null }, actor: string) {
+export async function inspectReturn(returnId: string, input: { lines: InspectionLine[]; note?: string | null; creditDamaged?: boolean }, actor: string) {
   const first = await Returns.get(returnId, true);
   if (!first) throw new MarketplaceConflict("Return request not found");
   if (first.inspectedAt) return { request: await settleReturn(returnId, actor), changed: false };
@@ -337,12 +337,14 @@ export async function inspectReturn(returnId: string, input: { lines: Inspection
     const damaged = lines.reduce((sum, line) => sum + line.damagedQty, 0);
     const rejected = lines.reduce((sum, line) => sum + line.rejectedQty, 0);
     const summary = `${accepted} accepted to ${ret.locationName}, ${damaged} damaged to ${quarantine.name}, ${rejected} rejected`;
-    const steps: Step[] = accepted > 0
+    const creditDamaged = input.creditDamaged === true;
+    const credits = accepted > 0 || (creditDamaged && damaged > 0);
+    const steps: Step[] = credits
       ? [{ status: "ACCEPTED", note: summary }]
       : [{ status: "REJECTED", note: `${summary}. No inventory credit and no Credit Note.` }, { status: "COMPLETED", note: "Closed without a Credit Note" }];
     const request: MarketplaceReturnRequest = { ...ret, lines, updatedAt: now, inspectedAt: now, inspectedBy: actor,
-      inspectionNote: text(input.note), movementIds: movements.map((movement) => movement.id),
-      completedAt: accepted > 0 ? null : now, ...withSteps(ret, now, actor, steps) };
+      inspectionNote: text(input.note), ...(creditDamaged ? { creditDamaged } : {}), movementIds: movements.map((movement) => movement.id),
+      completedAt: credits ? null : now, ...withSteps(ret, now, actor, steps) };
     committed = await db.transactReplacements([
       { item: request, expected: { updatedAt: ret.updatedAt } },
       { item: { pk: ledgerPk(ret.clientId), sk: ret.salesOrderId, entityType: "MarketplaceReturnLedger", clientId: ret.clientId,
@@ -373,7 +375,8 @@ export async function settleReturn(returnId: string, actor: string): Promise<Mar
   const ret = await Returns.get(returnId, true);
   if (!ret) throw new MarketplaceConflict("Return request not found");
   if (ret.status !== "ACCEPTED") return ret;
-  const lines = ret.lines.filter((line) => line.acceptedQty > 0).map((line) => ({ lineNo: line.lineNo, quantity: line.acceptedQty }));
+  const lines = ret.lines.map((line) => ({ lineNo: line.lineNo, quantity: line.acceptedQty + (ret.creditDamaged ? line.damagedQty : 0) }))
+    .filter((line) => line.quantity > 0);
   const result = await createMarketplaceCreditNote({ salesOrderId: ret.salesOrderId, sourceKey: `return:${ret.id}`, kind: "return",
     reason: `Return ${ret.returnNumber} received and accepted after inspection`, lines, returnId: ret.id, returnNumber: ret.returnNumber, actor });
   if (!result.note) {

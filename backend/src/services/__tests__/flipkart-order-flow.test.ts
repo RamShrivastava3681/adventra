@@ -487,3 +487,44 @@ describe("Flipkart label and Ready to Dispatch from WhizUnik (like Easy Ship)", 
     expect(soFor("OD1").flipkart.status).toBe("PACKED");
   });
 });
+
+describe("Returns tab: generate credit note (Flipkart)", () => {
+  const credit = async () => import("../marketplace-return-credit.service.js");
+  const ref = (orderItemId: string) => ({ channel: "Flipkart" as const, orderId: "OD1", orderItemId });
+
+  it("credits the Flipkart invoice, and the later returns sync does not open a second Return Request", async () => {
+    const { product } = await warehouse();
+    await mapSku();
+    await handedOver();
+    await flipkart("OD1", "S1", [blue("SHIPPED")]);
+    await sync();
+    const { generateReturnCreditNote, previewReturnCredit } = await credit();
+    expect(await generateReturnCreditNote(ref("I1"), { lines: [{ lineNo: 1, goodQty: 1, damagedQty: 1 }] }, "ops"))
+      .toMatchObject({ amount: 1120, movedStock: true });
+    expect(all("CreditDebitNote")).toMatchObject([{ status: "pending", counterparty: "Flipkart India", marketplaceLinks: { orderItemIds: ["I1"] } }]);
+    expect(all("StockMovement").filter((m) => m.dispatchType === "customer_return" && m.productId === product.id)).toHaveLength(2);
+    flipkartData.returns = [{ returnId: "R-55", orderItemId: "I1", orderId: "OD1", source: "customer_return", status: "requested",
+      reason: "SIZE_ISSUE", subReason: null, trackingId: "RTN-1", quantity: 2, createdDate: "2026-12-20" }];
+    await flipkart("OD1", "S1", [blue("RETURN_REQUESTED")]);
+    await sync();
+    expect(all("MarketplaceReturnRequest")).toHaveLength(1);
+    expect((await previewReturnCredit(ref("I1"))).blocked).toMatch(/already/);
+  });
+
+  it("credits only the returned item, on the right shipment of a split order", async () => {
+    await warehouse();
+    await mapSku();
+    await flipkart("OD1", "S1", [blue("DELIVERED", 1), { id: "I2", sku: "FK/BLUE/9", qty: 1, price: 700, status: "DELIVERED" }]);
+    await flipkart("OD1", "S2", [{ id: "I3", sku: "FK/BLUE/9", qty: 1, price: 900, status: "RETURNED" }]);
+    await sync();
+    const { generateReturnCreditNote, previewReturnCredit } = await credit();
+    const preview = await previewReturnCredit(ref("I3"));
+    expect(preview).toMatchObject({ movesStock: false, blocked: null, lines: [{ lineNo: 1, maxQty: 1, unitPrice: 900 }] });
+    expect(await generateReturnCreditNote(ref("I3"), { lines: [{ lineNo: 1, goodQty: 1, damagedQty: 0, gstRate: 12 }] }, "ops")).toMatchObject({ amount: 900 });
+    const second = await previewReturnCredit(ref("I2"));
+    expect(second.lines).toMatchObject([{ lineNo: 2, maxQty: 1, unitPrice: 700 }]);
+    await expect(generateReturnCreditNote(ref("I2"), { lines: [{ lineNo: 1, goodQty: 1, damagedQty: 0, gstRate: 12 }] }, "ops")).rejects.toThrow(/lines of this order only/);
+    await generateReturnCreditNote(ref("I2"), { lines: [{ lineNo: 2, goodQty: 0, damagedQty: 1, gstRate: 12 }] }, "ops");
+    expect(all("CreditDebitNote").map((n) => [n.amount, n.marketplaceLinks.orderItemIds]).sort()).toEqual([[700, ["I2"]], [900, ["I3"]]]);
+  });
+});

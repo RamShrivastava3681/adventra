@@ -11,7 +11,9 @@ export const RETURN_STATUSES = [
 export type ReturnWorkflowStatus = (typeof RETURN_STATUSES)[number];
 
 /** What told WhizUnik about the return. */
-export type ReturnSource = "amazon_return_report" | "easy_ship_rto" | "cancellation_after_dispatch" | "flipkart_customer_return" | "flipkart_courier_return";
+export type ReturnSource = "amazon_return_report" | "easy_ship_rto" | "cancellation_after_dispatch" | "flipkart_customer_return" | "flipkart_courier_return"
+  /** Entered by an employee with "Generate credit note" on the Returns tab. */
+  | "returns_tab";
 
 export interface ReturnLine {
   /** Line number on the Sales Order and its invoice (1-based). */
@@ -64,6 +66,8 @@ export interface MarketplaceReturnRequest {
   inspectedAt: string | null;
   inspectedBy: string | null;
   inspectionNote: string | null;
+  /** The Credit Note also covers damaged units (entered on the Returns tab). */
+  creditDamaged?: boolean;
   creditNoteId: string | null;
   creditNoteNumber: string | null;
   creditNoteAmount: number | null;

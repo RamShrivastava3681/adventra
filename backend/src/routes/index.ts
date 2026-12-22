@@ -11494,7 +11494,10 @@ async function changeNote(req: Request, res: Response) {
     const next = req.method === "DELETE" ? "cancelled" : action ? actions[action] : status === "void" ? "cancelled" : status;
     if (!next) return res.status(400).json({ error: "Choose a valid note action" });
     let updated: CDNote.CreditDebitNote;
-    if (note.source === "marketplace_easy_ship") {
+    if (note.source === "marketplace_easy_ship" && note.marketplaceLinks?.standalone && next === "rejected") {
+      const { rejectStandaloneNote } = await import("../services/marketplace-return-credit.service.js");
+      updated = await rejectStandaloneNote(note, req.user!, String(reason ?? notes ?? "").trim());
+    } else if (note.source === "marketplace_easy_ship") {
       if (next !== "approved") return res.status(409).json({ error: "Use the marketplace return workflow for this note" });
       const { reviewCreditNote } = await import("../services/amazon-return-workflow.service.js");
       updated = (await reviewCreditNote(note.id, req.user!.email, req.user!)).note;

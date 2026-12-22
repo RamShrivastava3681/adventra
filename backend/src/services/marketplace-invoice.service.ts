@@ -510,7 +510,9 @@ export async function createMarketplaceCreditNote(request: CreditRequest): Promi
       source: CREDIT_NOTE_SOURCE,
       marketplaceLinks: { channel: so.channel ?? "Amazon", kind: request.kind, sourceKey: request.sourceKey, amazonOrderId: so.externalOrderId,
         salesOrderId: so.id, salesOrderNumber: so.soNumber, invoiceId: invoice.id, invoiceRecordId: invoice.id,
-        invoiceNumber: invoice.invoiceNumber, returnId: request.returnId ?? null, returnNumber: request.returnNumber ?? null },
+        invoiceNumber: invoice.invoiceNumber, returnId: request.returnId ?? null, returnNumber: request.returnNumber ?? null,
+        // Flipkart lists returns per order item, so the note names the items it credits.
+        orderItemIds: so.flipkart?.itemIds?.length ? request.lines.map((line) => so.flipkart!.itemIds[line.lineNo - 1]).filter(Boolean) : null },
     }, id, now);
     const committed = await db.transactReplacements([
       { item: { pk: creditGuardPk(so.clientId), sk: request.sourceKey, entityType: "MarketplaceCreditNoteRef", clientId: so.clientId,
