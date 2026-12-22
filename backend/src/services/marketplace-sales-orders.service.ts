@@ -259,7 +259,7 @@ function skuLinks(lines: GoodsSO.GoodsSalesOrderLine[]) {
 }
 
 /** Refresh just catalogue fields. Never reconstruct a multi-line order from its header. */
-async function refreshAmazonLinks(so: GoodsSO.GoodsSalesOrder, products: ProductIndex) {
+export async function refreshAmazonLinks(so: GoodsSO.GoodsSalesOrder, products: ProductIndex) {
   const market = (so.channel === "Flipkart" ? "Flipkart" : "Amazon") as MarketplaceChannel;
   if (so.status !== "warehouse_pending" || so.warehouseStatus === "approved" || so.stockStatus === "reserved") {
     return { changed: false, links: [] };

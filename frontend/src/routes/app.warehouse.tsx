@@ -240,6 +240,15 @@ export function WarehousePage() {
     queryKey: ["wh_sales_orders"],
     queryFn: () => api.goodsSalesOrders.list(),
   });
+  // Re-fetch pending orders when returning to this tab (e.g. back from the SKU
+  // mapping page) so a just-mapped SKU no longer shows "Map SKUs".
+  useEffect(() => {
+    const onFocus = () => {
+      if (tab === "orders") ordersQ.refetch();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [tab, ordersQ]);
   const [reservationLocations, setReservationLocations] = useState<Record<string, string>>({});
   const [pendingSource, setPendingSource] = useState<OrderSource>("all");
   const [pendingSearch, setPendingSearch] = useState("");

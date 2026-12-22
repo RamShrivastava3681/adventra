@@ -831,7 +831,8 @@ describe("marketplace orders → Sales Orders", () => {
 
     await mapSku("SELLER-B", "SHOE-B");
     expect((await Mapping.getMappings(CLIENT))).toHaveLength(1);
-    expect((await sync())[0]).toMatchObject({ updated: 1, created: 0, failed: 0 });
+    // Mapping a SKU re-links pending orders immediately, so the sync finds nothing new.
+    expect((await sync())[0]).toMatchObject({ updated: 0, created: 0, failed: 0 });
     const ready = soFor(id);
     expect(ready).toMatchObject({ id: original.id, status: "warehouse_pending", workflowStatus: "warehouse_pending",
       grandTotal: 450, stockStatus: "pending", reservedAt: null });
@@ -865,7 +866,8 @@ describe("marketplace orders → Sales Orders", () => {
     await db.updateItem(approved.pk, approved.sk, { status: "confirmed", warehouseStatus: "approved", stockStatus: "reserved" });
     const shipped = soFor("SHIPPED");
     await mapSku("SELL-1", "CAT-1");
-    expect((await sync())[0]).toMatchObject({ updated: 1, failed: 0 });
+    // Mapping a SKU re-links pending orders immediately, so the sync finds nothing new.
+    expect((await sync())[0]).toMatchObject({ updated: 0, failed: 0 });
     expect(soFor("OLD").lines[0]).toMatchObject({ marketplaceSku: "SELL-1", productId: p.id });
     expect(soFor("APPROVED").lines).toEqual(approved.lines);
     expect(soFor("SHIPPED")).toEqual(shipped);
