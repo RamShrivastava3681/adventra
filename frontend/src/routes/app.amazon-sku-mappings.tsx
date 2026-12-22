@@ -219,9 +219,11 @@ export function AmazonSkuMappingsPage() {
     const item = pending.find((p) => p.sku === sku);
     const name = item?.name ?? sku;
     const qty = Number(createQty[sku] || "1") || 1;
+    // Backend requires a non-empty HSN code when creating a product; default it
+    // so the warehouse can create a master SKU straight from the pending SO.
     setCreating((prev) => new Set([...prev, sku]));
     try {
-      const product = await api.products.create({ sku, name });
+      const product = await api.products.create({ sku, name, hsnCode: "999999" });
       await api.stockMovements.manual({
         productId: product.id,
         quantity: qty,
