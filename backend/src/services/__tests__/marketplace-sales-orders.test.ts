@@ -899,3 +899,80 @@ describe("marketplace orders → Sales Orders", () => {
     expect(SO.enabledChannels("none")).toEqual([]);
   });
 });
+
+describe("one shared Amazon account", () => {
+  const OTHER = "user-2";
+  const before = config.amazon.sharedClientId;
+  afterEach(() => { Object.assign(config.amazon, { sharedClientId: before }); });
+  const sync = () => SO.syncMarketplaceSalesOrders(CLIENT, ["Amazon"]);
+  const share = (id: string | null) => Object.assign(config.amazon, { sharedClientId: id });
+
+  /** The main account's Amazon order whose Sales Order was first saved by another user's sync. */
+  async function savedByOther(orderId: string, status = "Pending") {
+    const order = await amazonOrder(orderId, status, "BLUE");
+    await amazonItem(orderId, "1", "BLUE", 1, 500);
+    await sync();
+    const so = soFor(orderId);
+    await db.updateItem(so.pk, so.sk, { clientId: OTHER, gsi1pk: `CLIENT#${OTHER}` });
+    await db.updateItem(`MARKETPLACE_AMAZON_ORDER_ITEM#${orderId}`, `MARKETPLACE_AMAZON_ORDER_ITEM#${orderId}#1`, { clientId: OTHER });
+    return { id: so.id as string, order };
+  }
+  async function stock() {
+    const location = await Location.create({ clientId: CLIENT, name: "Central" });
+    const product = await Product.create({ clientId: CLIENT, name: "Blue shoe", sku: "BLUE" });
+    await Movement.create({ clientId: CLIENT, productId: product.id, itemName: product.name, direction: "in", quantity: 5,
+      status: "confirmed", destinationLocationId: location.id });
+    return { location, product };
+  }
+
+  it("moves an order saved under another user, which can then reserve the main warehouse's stock", async () => {
+    share(null);
+    const { location, product } = await stock();
+    const { id } = await savedByOther("AMZ-1");
+    await savedByOther("AMZ-2", "Shipped");
+    await expect(approveMarketplaceOrder(id, location.id, "ops")).rejects.toThrow(/belonging to this order's account/);
+    share(CLIENT);
+    expect((await sync())[0].errors).toEqual([]);
+    expect(salesOrders()).toHaveLength(2);
+    expect(soFor("AMZ-1")).toMatchObject({ id, clientId: CLIENT, gsi1pk: `CLIENT#${CLIENT}`, status: "warehouse_pending", workflowStatus: "warehouse_pending" });
+    expect(soFor("AMZ-2")).toMatchObject({ clientId: CLIENT, status: "fully_dispatched" });
+    const { order } = await approveMarketplaceOrder(id, location.id, "ops");
+    expect(order).toMatchObject({ workflowStatus: "stock_reserved", dispatchLocation: location.id });
+    expect((await availableStockByProduct(CLIENT, location.id)).available.get(product.id)).toBe(4);
+    // Later syncs leave it alone.
+    const saved = { ...soFor("AMZ-1") };
+    await sync();
+    expect(soFor("AMZ-1")).toEqual(saved);
+  });
+
+  it("changes nothing while no shared account is set", async () => {
+    share(null);
+    await stock();
+    await savedByOther("AMZ-1");
+    await sync();
+    expect(soFor("AMZ-1").clientId).toBe(OTHER);
+  });
+
+  it("does not move an order with reserved stock or an invoice", async () => {
+    share(null);
+    await stock();
+    const held = await savedByOther("AMZ-1");
+    const invoiced = await savedByOther("AMZ-2");
+    const key = (id: string) => { const so = salesOrders().find((row) => row.id === id); return [so.pk, so.sk] as const; };
+    await db.updateItem(...key(held.id), { marketplaceHold: "held" });
+    await db.updateItem(...key(invoiced.id), { marketplaceInvoice: { id: "i", number: "IN-1", status: "generated" } });
+    share(CLIENT);
+    await sync();
+    expect(["AMZ-1", "AMZ-2"].map((id) => soFor(id).clientId)).toEqual([OTHER, OTHER]);
+  });
+
+  it("follows a cancellation of an order that was saved under another user", async () => {
+    share(null);
+    await stock();
+    const { order } = await savedByOther("AMZ-1");
+    await AmazonOrder.update(order.id, { amazonOrderStatus: "Cancelled" as any });
+    share(CLIENT);
+    expect((await sync())[0]).toMatchObject({ failed: 0, errors: [] });
+    expect(soFor("AMZ-1")).toMatchObject({ clientId: CLIENT, status: "cancelled" });
+  });
+});
