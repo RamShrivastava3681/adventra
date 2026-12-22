@@ -643,6 +643,83 @@ describe("Amazon warehouse approval", () => {
   });
 });
 
+describe("marketplace order value and address", () => {
+  const sync = () => SO.syncMarketplaceSalesOrders(CLIENT, ["Amazon"]);
+  const itemTax = async (orderId: string, itemId: string, fields: Record<string, number>) =>
+    db.updateItem(`MARKETPLACE_AMAZON_ORDER_ITEM#${orderId}`, `MARKETPLACE_AMAZON_ORDER_ITEM#${orderId}#${itemId}`, fields);
+  const refOf = (id: string) => [...fake.table.values()].find((i: any) => i.entityType === "MarketplaceSalesOrderRef" && i.externalOrderId === id) as any;
+  /** The state left by the pricing bug: priced lines on the ref, zero on the Sales Order. */
+  async function zeroOut(id: string) {
+    const so = soFor(id);
+    await db.updateItem(so.pk, so.sk, { grandTotal: 0, subtotal: 0, lines: so.lines.map((l: any) => ({ ...l, unitPrice: 0, enteredPrice: 0, lineTotal: 0 })) });
+    await db.updateItem(refOf(id).pk, id, { pricing: 1 });
+  }
+
+  it("adds the GST Amazon reports on top of the price", async () => {
+    await amazonOrder("GST", "Pending", "A", 2202.54);
+    await amazonItem("GST", "1", "A", 1, 2202.54);
+    await itemTax("GST", "1", { productTax: 396.46 });
+    await sync();
+    expect(soFor("GST").grandTotal).toBe(2599);
+    expect(soFor("GST").lines[0].unitPrice).toBe(2599);
+  });
+
+  it("knows when the tax is on top and when it is already inside", () => {
+    expect(SO.gstOnTopFactor(1899.05, 94.95) * 1899.05).toBeCloseTo(1994, 2);
+    expect(SO.gstOnTopFactor(2599, 396.46)).toBe(1); // 18% already inside 2599
+    expect(SO.gstOnTopFactor(1994, 94.95)).toBe(1); // 5% already inside 1994
+    expect(SO.gstOnTopFactor(500, 0)).toBe(1);
+    // Discounted line: tax is charged on the price after the discount.
+    expect(SO.gstOnTopFactor(1000 - 100, 162)).toBeCloseTo(1.18, 6);
+  });
+
+  it("repairs open and shipped orders saved at zero, once, and keeps their status", async () => {
+    for (const [id, status] of [["Z-OPEN", "Pending"], ["Z-SHIP", "Shipped"]]) {
+      await amazonOrder(id, status, "A", 500);
+      await amazonItem(id, "1", "A", 1, 500);
+    }
+    await sync();
+    await zeroOut("Z-OPEN");
+    await zeroOut("Z-SHIP");
+    expect((await sync())[0]).toMatchObject({ updated: 2, failed: 0 });
+    expect(soFor("Z-OPEN")).toMatchObject({ grandTotal: 500, status: "warehouse_pending" });
+    expect(soFor("Z-SHIP")).toMatchObject({ grandTotal: 500, status: "fully_dispatched" });
+    expect(soFor("Z-SHIP").lines[0]).toMatchObject({ dispatchedQty: 1, unitPrice: 500, lineTotal: 500 });
+    expect((await sync())[0]).toMatchObject({ updated: 0, failed: 0 });
+  });
+
+  it("never re-prices an order that has a value or an invoice once work has started", async () => {
+    await amazonOrder("WORKED", "Shipped", "A", 500);
+    await amazonItem("WORKED", "1", "A", 1, 500);
+    await amazonOrder("INVOICED", "Shipped", "A", 500);
+    await amazonItem("INVOICED", "1", "A", 1, 500);
+    await sync();
+    const worked = soFor("WORKED");
+    await db.updateItem(worked.pk, worked.sk, { grandTotal: 450 });
+    await db.updateItem(refOf("WORKED").pk, "WORKED", { pricing: 1 });
+    await zeroOut("INVOICED");
+    await db.updateItem(soFor("INVOICED").pk, soFor("INVOICED").sk, { marketplaceInvoice: { id: "i", number: "IN-1", status: "finalized" } });
+    expect((await sync())[0]).toMatchObject({ updated: 0, failed: 0 });
+    expect(soFor("WORKED").grandTotal).toBe(450);
+    expect(soFor("INVOICED").grandTotal).toBe(0);
+  });
+
+  it("fills the address when the marketplace sends it later, and keeps one entered by hand", async () => {
+    const empty = { addressLine1: "", addressLine2: null, city: "", state: "", postalCode: "", country: "" } as any;
+    const full = { ...empty, city: "Pune", state: "Maharashtra", postalCode: "411001" };
+    const a = await amazonOrder("ADDR", "Pending");
+    const b = await amazonOrder("HAND", "Pending");
+    for (const o of [a, b]) await AmazonOrder.update(o.id, { deliveryAddress: empty });
+    await sync();
+    expect(soFor("ADDR").deliveryAddress).toBeNull();
+    await db.updateItem(soFor("HAND").pk, soFor("HAND").sk, { deliveryAddress: "Typed by hand" });
+    for (const o of [a, b]) await AmazonOrder.update(o.id, { deliveryAddress: full });
+    await sync();
+    expect(soFor("ADDR")).toMatchObject({ deliveryAddress: "Pune, Maharashtra, 411001", city: "Pune", state: "Maharashtra" });
+    expect(soFor("HAND")).toMatchObject({ deliveryAddress: "Typed by hand", city: "Pune" });
+  });
+});
+
 describe("marketplace orders → Sales Orders", () => {
   it("creates one Sales Order per Amazon order and none twice", async () => {
     await amazonOrder("402-1111111-0000001", "Pending");

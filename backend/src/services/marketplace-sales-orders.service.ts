@@ -72,6 +72,8 @@ export interface ChannelOrder {
   city: string | null;
   stateName: string | null;
   lines: ChannelOrderLine[];
+  /** Amazon: lines come from the item records, not from the order header (which carries no tax). */
+  itemLines?: boolean;
 }
 
 export interface SalesOrderSyncResult {
@@ -100,6 +102,10 @@ interface SalesOrderRef {
   /** Flipkart: a follow-up step could not finish (e.g. no invoice on Flipkart yet); the next sync retries it. */
   followPending?: boolean;
   itemsSyncedAt?: string | null;
+  /** Price rules the Sales Order was last checked against (see PRICING_VERSION). */
+  pricing?: number;
+  /** The marketplace address is on the Sales Order. */
+  addressSaved?: boolean;
   easyShipStatus?: string | null;
   cancelRequested?: boolean;
   pk: string;
@@ -115,6 +121,12 @@ interface SalesOrderRef {
   createdAt: string;
   updatedAt: string;
 }
+
+/**
+ * Raise this to have the next sync check the prices of every mirrored order once.
+ * 2: Amazon prices include GST; orders saved at 0 between 21 and 22 Dec 2026 are repaired.
+ */
+const PRICING_VERSION = 2;
 
 const refPk = (channel: MarketplaceChannel) => `MARKETPLACE_SO_REF#${channel}`;
 
@@ -150,6 +162,17 @@ export function linesHash(order: Pick<ChannelOrder, "lines">): string {
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
+
+const GST_SLABS = [5, 12, 18, 28, 40];
+
+/**
+ * What to multiply an Amazon amount by to include its GST. Amazon India reports ItemPrice without
+ * GST and the tax separately (2202.54 + 396.46 = 2599.00). 1 when the tax is not on top of the amount.
+ */
+export function gstOnTopFactor(amount: number, tax: number): number {
+  if (!(amount > 0) || !(tax > 0)) return 1;
+  return GST_SLABS.some((rate) => Math.abs(tax - (amount * rate) / 100) <= 0.05) ? 1 + tax / amount : 1;
+}
 
 /** Order-level charges reported by the marketplace; freight is shipping net of its discount. */
 export function orderCharges(lines: ChannelOrderLine[]) {
@@ -265,6 +288,43 @@ async function refreshAmazonLinks(so: GoodsSO.GoodsSalesOrder, products: Product
   return { changed, links: skuLinks(lines) };
 }
 
+/**
+ * Put the marketplace price on an order saved without a value. Only prices and totals change:
+ * status, stock and dispatched quantities stay. An order with a value or an invoice is left alone.
+ */
+async function repairZeroValue(so: GoodsSO.GoodsSalesOrder, fresh: GoodsSO.GoodsSalesOrderLine[], freight?: number): Promise<boolean> {
+  if (Number(so.grandTotal) > 0 || so.marketplaceInvoice) return false;
+  const left = [...fresh];
+  const lines = so.lines.map((line) => {
+    const sku = GoodsSO.amazonSellerSku(line);
+    const at = left.findIndex((f) => f.marketplaceSku === sku && f.orderedQty === Number(line.orderedQty));
+    if (at < 0) return line;
+    const [match] = left.splice(at, 1);
+    return { ...line, unitPrice: match.unitPrice, enteredPrice: match.unitPrice, priceMode: "INCLUSIVE" as const, discountPct: match.discountPct };
+  });
+  const totals = GoodsSO.computeTotals(lines, freight ?? so.freight);
+  if (!(totals.grandTotal > 0)) return false;
+  const saved = await db.updateItemIf(so.pk, so.sk, { lines: GoodsSO.computeLineTotals(lines), ...totals, updatedAt: db.nowISO() },
+    "updatedAt = :seen", { ":seen": so.updatedAt });
+  if (!saved) throw new Error("Order changed during sync; retry");
+  return true;
+}
+
+/** Fill the address of a Sales Order that has none; one entered in WhizUnik is never replaced. */
+async function fillAddress(salesOrderId: string, order: ChannelOrder): Promise<boolean> {
+  const so = await GoodsSO.get(salesOrderId);
+  if (!so) return false;
+  const patch: Record<string, unknown> = {};
+  if (!so.deliveryAddress && order.address) patch.deliveryAddress = order.address;
+  if (!so.billingAddress && order.address) patch.billingAddress = order.address;
+  if (!so.city && order.city) patch.city = order.city;
+  if (!so.state && order.stateName) patch.state = order.stateName;
+  if (!Object.keys(patch).length) return false;
+  const saved = await db.updateItemIf(so.pk, so.sk, { ...patch, updatedAt: db.nowISO() }, "updatedAt = :seen", { ":seen": so.updatedAt });
+  if (!saved) throw new Error("Order changed during sync; retry");
+  return true;
+}
+
 // ── Core: sync one channel's orders into Sales Orders ────────────────────────
 
 export async function syncChannelOrders(
@@ -292,6 +352,18 @@ export async function syncChannelOrders(
     const hash = linesHash({ lines: usableLines });
     const ref = refs.get(id);
     const money = channel === "Amazon" ? orderCharges(usableLines) : null;
+
+    // Marketplaces often send the address after the order itself.
+    if (ref?.salesOrderId && order.address && !ref.addressSaved) {
+      try {
+        const filled = await fillAddress(ref.salesOrderId, order);
+        await db.updateItem(refPk(channel), id, { addressSaved: true });
+        ref.addressSaved = true;
+        if (filled) result.updated += 1;
+      } catch (err: any) {
+        if (result.errors.length < 20) result.errors.push(`${channel} ${id} address: ${err?.message || err}`);
+      }
+    }
 
     // Easy Ship shipment tracking follows Amazon's own shipment status. It runs before the
     // order-status handling so a pickup reported by Amazon is never mistaken for a stock-out.
@@ -398,6 +470,7 @@ export async function syncChannelOrders(
           });
         }
         const links: Partial<SalesOrderRef> = isLive(channel) && order.state === "open" ? { skuLinks: skuLinks(so.lines) } : {};
+        Object.assign(links, { pricing: PRICING_VERSION, addressSaved: !!order.address });
         if (order.itemsSyncedAt) Object.assign(links, { itemsSyncedAt: order.itemsSyncedAt });
         // A Flipkart order that enters WhizUnik while open is followed through Flipkart's statuses from now on.
         if (order.flipkart) Object.assign(links, { flow: order.state === "open", flipkartStatus: order.flipkart.status });
@@ -412,7 +485,20 @@ export async function syncChannelOrders(
 
       // Existing Sales Order: follow the marketplace when its status or lines change.
       const stateChanged = ref.state !== order.state;
-      const linesChanged = usableLines.length > 0 && ref.contentHash !== hash;
+      let linesChanged = usableLines.length > 0 && ref.contentHash !== hash;
+      if (ref.pricing !== PRICING_VERSION) {
+        const priced = usableLines.some((l) => Number(l.unitPrice) > 0) && (channel !== "Amazon" || !!order.itemLines);
+        const so = priced ? await GoodsSO.get(ref.salesOrderId) : null;
+        if (so && ["draft", "warehouse_pending"].includes(so.status) && order.state === "open") {
+          // Nobody has worked on it: rebuild the lines below, unless the value is already right.
+          const total = GoodsSO.computeTotals(buildSoLines({ ...order, lines: usableLines }, index), money?.freight ?? so.freight).grandTotal;
+          if (Number(so.grandTotal) !== total) linesChanged = true;
+        } else if (so && await repairZeroValue(so, buildSoLines({ ...order, lines: usableLines }, index), money?.freight)) {
+          result.updated += 1;
+        }
+        // An open order still to be rebuilt is marked only once that is saved.
+        if (!linesChanged) await db.updateItem(refPk(channel), id, { pricing: PRICING_VERSION });
+      }
       if (!stateChanged && !linesChanged) {
         if (order.itemsSyncedAt && usableLines.length && ref.itemsSyncedAt !== order.itemsSyncedAt) {
           await db.updateItem(refPk(channel), id, { itemsSyncedAt: order.itemsSyncedAt });
@@ -484,6 +570,7 @@ export async function syncChannelOrders(
       await db.updateItem(refPk(channel), id, {
         state: order.state,
         contentHash: usableLines.length ? hash : ref.contentHash,
+        pricing: PRICING_VERSION,
         ...(order.itemsSyncedAt && usableLines.length ? { itemsSyncedAt: order.itemsSyncedAt } : {}),
         ...(isLive(channel) && order.state === "open" ? { skuLinks: skuLinks(patch.lines ?? so.lines) } : {}),
         updatedAt: now(),
@@ -636,9 +723,18 @@ export async function amazonOrderLines(amazonOrderId: string): Promise<ChannelOr
     const qty = Number(i.quantity) || 0;
     if (!sku || qty <= 0) continue;
     const key = keyed.length ? String(i.orderItemId) : sku;
-    bySku.set(key, { sku, name: i.productName || sku, quantity: qty, unitPrice: Number(i.unitPrice) || 0,
-      discount: Number(i.promotionDiscount) || 0, shipping: Number(i.shippingPrice) || 0,
-      shippingDiscount: Number(i.shippingDiscount) || 0, tax: Number(i.productTax) || 0, shippingTax: Number(i.shippingTax) || 0 });
+    const price = Number(i.unitPrice) || 0;
+    const discount = Number(i.promotionDiscount) || 0;
+    const shipping = Number(i.shippingPrice) || 0;
+    const shippingDiscount = Number(i.shippingDiscount) || 0;
+    const tax = Number(i.productTax) || 0;
+    const shippingTax = Number(i.shippingTax) || 0;
+    // Sales Order prices include GST, so add it where Amazon reports it on top.
+    const gst = gstOnTopFactor(price * qty - discount, tax);
+    const shippingGst = gstOnTopFactor(shipping - shippingDiscount, shippingTax);
+    bySku.set(key, { sku, name: i.productName || sku, quantity: qty, unitPrice: round2(price * gst),
+      discount: round2(discount * gst), shipping: round2(shipping * shippingGst),
+      shippingDiscount: round2(shippingDiscount * shippingGst), tax, shippingTax });
   }
   return [...bySku.values()];
 }
@@ -757,11 +853,11 @@ async function withAmazonLines(orders: ChannelOrder[]): Promise<ChannelOrder[]> 
   for (const o of orders) {
     const ref = refs.get(o.externalOrderId);
     const needsLines =
-      (!ref || !ref.salesOrderId) ? o.state !== "cancelled" : ref.state !== o.state ||
+      (!ref || !ref.salesOrderId) ? o.state !== "cancelled" : ref.state !== o.state || ref.pricing !== PRICING_VERSION ||
         (o.state === "open" && !!o.itemsSyncedAt && o.itemsSyncedAt !== ref.itemsSyncedAt);
     if (needsLines) {
       const lines = await amazonOrderLines(o.externalOrderId);
-      out.push(lines.length ? { ...o, lines } : o);
+      out.push(lines.length ? { ...o, lines, itemLines: true } : o);
     } else {
       out.push(ref ? { ...o, lines: [] } : o);
     }
