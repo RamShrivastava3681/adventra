@@ -2598,6 +2598,8 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
       const PH = 841.89;
       const CW = PW - M * 2;
       const BOT = PH - M;
+      const FOOTER_RESERVED_HEIGHT = 170;
+      const CONTENT_BOTTOM = PH - FOOTER_RESERVED_HEIGHT;
       const doc = new PDFDocument({ size: "A4", margins: { top: M, bottom: M, left: M, right: M } });
       const chunks: Buffer[] = [];
       doc.on("data", (c: Buffer) => chunks.push(c));
@@ -2608,10 +2610,15 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
       const FB = "Helvetica-Bold";
       const PAD = 3;
       let y = M;
+      let totalPages = 1;
+      let currentPageHasBody = true;
+      let finalSectionDrawn = false;
 
       const need = (h: number) => {
         if (y + h > BOT) {
           doc.addPage();
+          totalPages++;
+          currentPageHasBody = false;
           y = M;
         }
       };
@@ -2641,9 +2648,32 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
         return doc.heightOfString(text, { width: Math.max(1, w - PAD * 2) });
       };
 
-      // ── Title + e-Invoice label ──────────────────────────────────────────
-      // Purchase proformas reuse this template with a "PROFORMA INVOICE"
-      // title (and no e-Invoice tag — proformas are never e-invoiced).
+      /** Height reserved for the complete final summary (totals · HSN · words · bank · declaration · sign-off). */
+      const estimateFinalSectionHeight = (): number => {
+        const wordsW = Math.round(CW * 0.72);
+        const bankW = Math.round(CW * 0.5);
+        const remW = CW - bankW;
+        const bankLineCount = data.bank ? 5 : 0;
+        const declText = (data.declaration ?? []).join("\n");
+        let h = 0;
+        let rowCount = 1;
+        if (data.freight > 0) rowCount++;
+        rowCount += data.taxRows.length;
+        if (data.roundOff !== 0) rowCount++;
+        h += rowCount * 14;
+        h += 15;
+        h += Math.max(30, Math.ceil(wrapH(data.amountWords, wordsW, 7.5) + 22));
+        h += 16;
+        h += data.hsnRows.length * 16;
+        h += 16;
+        if (Math.abs(data.roundOff) >= 0.005) h += 16;
+        h += Math.max(14, Math.ceil(wrapH(`Tax Amount (in words) : ${data.taxWords}`, CW, 7.5) + 6));
+        h += Math.max(72, Math.ceil(wrapH(declText, remW, 7) + 30), 14 + bankLineCount * 12);
+        h += 44 + 12 + 12;
+        return h;
+      };
+
+      // ── Title + e-Invoice label (page 1 only) ────────────────────────────
       const docTitle = data.docTitle || "TAX INVOICE";
       const isProformaTitle = docTitle !== "TAX INVOICE";
       cell(M, y, CW, 18, docTitle, { font: FB, size: 11, align: "center" });
@@ -2714,7 +2744,6 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
       if (data.placeOfSupply) leftRow(`Place of Supply : ${data.placeOfSupply}`);
       const leftH = ly - y0;
 
-      // Right ref grid
       let ry = y0;
       const refRow = (label: string, value: string | null, h = 13, valueFont?: string) => {
         const lw = Math.round(RW * 0.52);
@@ -2746,6 +2775,7 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
       doc.rect(M, y0, CW, blockH).strokeColor(TALLY.ink).lineWidth(0.75).stroke();
       doc.moveTo(M + LW, y0).lineTo(M + LW, y0 + blockH).strokeColor(TALLY.ink).lineWidth(0.5).stroke();
       y = y0 + blockH;
+      currentPageHasBody = true;
 
       // ── Item table ───────────────────────────────────────────────────────
       const C = { sno: 26, desc: 0, hsn: 55, qty: 48, rateIncl: 66, rate: 58, gstRate: 42, per: 28, amt: 70 };
@@ -2760,8 +2790,7 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
         return x;
       };
       const HEAD_H = 30;
-      const drawInvHead = () => {
-        need(HEAD_H);
+      const drawInvHead = (ty: number): number => {
         const heads: Array<[keyof typeof C, string]> = [
           ["sno", "Sl No."], ["desc", "Description of Goods"], ["hsn", "HSN/SAC"],
           ["qty", "Quantity"], ["rateIncl", "Tax-inclusive selling rate"], ["rate", "Taxable rate"],
@@ -2769,18 +2798,43 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
           ["per", "per"], ["amt", "Taxable Amount"],
         ];
         for (const [k, t] of heads) {
-          cell(colX(k), y, C[k], HEAD_H, t, { font: FB, size: 7, align: "center" });
+          cell(colX(k), ty, C[k], HEAD_H, t, { font: FB, size: 7, align: "center" });
         }
-        y += HEAD_H;
+        return ty + HEAD_H;
       };
-      drawInvHead();
+
+      /** Repeated page header (company name, invoice no/date, buyer name + table headings). */
+      const drawRepeatedHeader = (ty: number): number => {
+        currentPageHasBody = true;
+        doc.font(FB).fontSize(9).fillColor(TALLY.ink);
+        doc.text(data.seller.name || "", M, ty, { width: CW });
+        let ny = ty + 13;
+        doc.font(FB).fontSize(9).fillColor(TALLY.ink);
+        doc.text("TAX INVOICE", M, ny, { width: CW, align: "right" });
+        ny += 11;
+        doc.font(F).fontSize(7.5).fillColor(TALLY.ink);
+        doc.text(`Invoice No. ${data.number} · Dated ${data.date}`, M, ny, { width: CW, align: "right" });
+        ny += 12;
+        doc.font(FB).fontSize(8).fillColor(TALLY.ink);
+        doc.text("Buyer (Bill to):", M, ny, { width: CW * 0.34 });
+        doc.font(F).fontSize(7.5).fillColor(TALLY.ink);
+        doc.text(data.buyer.name || "", M + CW * 0.34 + 6, ny, { width: CW * 0.66 - 6 });
+        ny += 15;
+        doc.moveTo(M, ny).lineTo(PW - M, ny).strokeColor(TALLY.ink).lineWidth(0.5).stroke();
+        ny += 8;
+        return drawInvHead(ny);
+      };
+
+      y = drawInvHead(y);
       data.lines.forEach((l, idx) => {
         const rowH = Math.max(15, Math.ceil(wrapH(l.description, C.desc, 7.5, FB) + 6));
-        if (y + rowH > BOT) {
+        if (y + rowH > CONTENT_BOTTOM) {
           doc.addPage();
-          y = M;
-          drawInvHead();
+          totalPages++;
+          currentPageHasBody = false;
+          y = drawRepeatedHeader(M);
         }
+        currentPageHasBody = true;
         const fill = idx % 2 === 1 ? TALLY.altRow : TALLY.white;
         const qtyText = `${tallyNum(l.quantity)} ${l.unit}`;
         const row: Array<[keyof typeof C, string, "left" | "center" | "right", string?]> = [
@@ -2800,10 +2854,19 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
         y += rowH;
       });
 
-      // Subtotal + tax rows + round off
+      // ── Final summary (kept together on the last page) ───────────────────
+      const finalH = estimateFinalSectionHeight() + 12;
+      if (y + finalH > CONTENT_BOTTOM) {
+        doc.addPage();
+        totalPages++;
+        currentPageHasBody = false;
+        y = drawRepeatedHeader(M);
+      }
+      currentPageHasBody = true;
+      finalSectionDrawn = true;
+
       const sumRow = (label: string, value: string) => {
         const h = 14;
-        need(h);
         const spanW = CW - C.amt;
         cell(M, y, spanW, h, label, { size: 8, align: "center" });
         cell(M + spanW, y, C.amt, h, value, { size: 8, align: "right" });
@@ -2816,10 +2879,8 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
       }
       if (data.roundOff !== 0) sumRow("Round Off", tallyNum(data.roundOff));
 
-      // Total row
       {
         const h = 15;
-        need(h);
         const labelW = C.sno + C.desc + C.hsn;
         const qtyW = C.qty + C.rateIncl + C.rate + C.per;
         cell(M, y, labelW, h, "Total", { font: FB, size: 8, align: "right", fill: TALLY.headGray });
@@ -2828,11 +2889,9 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
         y += h;
       }
 
-      // ── Amount in words + E&OE ───────────────────────────────────────────
       {
         const wordsW = Math.round(CW * 0.72);
         const h = Math.max(30, Math.ceil(wrapH(data.amountWords, wordsW, 7.5) + 22));
-        need(h);
         cell(M, y, wordsW, h, "", {});
         doc.font(F).fontSize(7).fillColor(TALLY.ink).text("Amount Chargeable (in words)", M + PAD, y + 2, { width: wordsW - PAD * 2 });
         doc.font(FB).fontSize(7.5).text(data.amountWords, M + PAD, y + 12, { width: wordsW - PAD * 2 });
@@ -2840,7 +2899,6 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
         y += h;
       }
 
-      // ── HSN tax table ────────────────────────────────────────────────────
       {
         const columns = data.taxType === "intra_state"
           ? [
@@ -2863,7 +2921,6 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
         const baseWidth = columns.reduce((sum, [, , width]) => sum + width, 0);
         const widths = columns.map(([, , width]) => (width / baseWidth) * CW);
         const h = 16;
-        need(h);
         let hx = M;
         for (let i = 0; i < columns.length; i++) {
           cell(hx, y, widths[i], h, columns[i][1], { font: FB, size: 6.5, align: "center" });
@@ -2875,7 +2932,6 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
             ? [r.hsn, tallyNum(r.taxable), `${r.rate}%`, `${r.cgstRate}%`, tallyNum(r.cgstAmount), `${r.sgstRate}%`, tallyNum(r.sgstAmount), tallyNum(r.total)]
             : [r.hsn, tallyNum(r.taxable), `${r.rate}%`, `${r.igstRate}%`, tallyNum(r.igstAmount)];
         for (const r of data.hsnRows) {
-          need(h);
           hx = M;
           const values = rowValues(r);
           for (let i = 0; i < columns.length; i++) {
@@ -2884,7 +2940,6 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
           }
           y += h;
         }
-        need(h);
         const taxTotals = {
           cgst: data.__calc.totals.cgstTotal,
           sgst: data.__calc.totals.sgstTotal,
@@ -2894,7 +2949,7 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
           taxTotals.cgst + taxTotals.sgst + taxTotals.igst,
         );
         const totalValues = data.taxType === "intra_state"
-          ? ["Total", tallyNum(data.hsnTotalTaxable), "", "", tallyNum(taxTotals.cgst), "", tallyNum(taxTotals.sgst),tallyNum(groupedTaxTotal)]
+          ? ["Total", tallyNum(data.hsnTotalTaxable), "", "", tallyNum(taxTotals.cgst), "", tallyNum(taxTotals.sgst), tallyNum(groupedTaxTotal)]
           : ["Total", tallyNum(data.hsnTotalTaxable), "", "", tallyNum(taxTotals.igst)];
         hx = M;
         for (let i = 0; i < columns.length; i++) {
@@ -2903,7 +2958,6 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
         }
         y += h;
         if (Math.abs(data.roundOff) >= 0.005) {
-          need(h);
           hx = M;
           const roundOffValues: string[] = columns.map((_, i) =>
             i === 0 ? "Round Off" : i === columns.length - 1 ? tallyNum(data.roundOff) : "",
@@ -2915,22 +2969,19 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
           y += h;
         }
       }
-      // ── Tax amount in words ──────────────────────────────────────────────
+
       {
         const h = Math.max(14, Math.ceil(wrapH(`Tax Amount (in words) : ${data.taxWords}`, CW, 7.5) + 6));
-        need(h);
         cell(M, y, CW, h, `Tax Amount (in words) : ${data.taxWords}`, { font: FB, size: 7.5 });
         y += h;
       }
 
-      // ── Declaration (left) + Bank (right) ────────────────────────────────
       {
         const bankW = Math.round(CW * 0.5);
         const remW = CW - bankW;
-        const declText = data.declaration.join("\n");
+        const declText = (data.declaration ?? []).join("\n");
         const bankLineCount = data.bank ? 5 : 0;
         const h = Math.max(72, Math.ceil(wrapH(declText, remW, 7) + 30), 14 + bankLineCount * 12);
-        need(h);
         const yB = y;
         cell(M, y, remW, h, "", {});
         doc.font(F).fontSize(7).fillColor(TALLY.ink).text("Declaration", M + PAD, y + 2, { width: remW - PAD * 2 });
@@ -2957,20 +3008,16 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
         y = yB + h;
       }
 
-      // ── Sign-off ─────────────────────────────────────────────────────────
       {
         const h = 44;
-        need(h);
         cell(M, y, CW, h, "", {});
         doc.font(FB).fontSize(7.5).text(`for ${sel.name}`, M + PAD, y + 2, { width: CW - PAD * 2, align: "right" });
         doc.font(F).fontSize(7.5).text("Authorised Signatory", M + PAD, y + h - 12, { width: CW - PAD * 2, align: "right" });
         y += h;
         const jh = 12;
-        need(jh);
         if (data.jurisdiction) cell(M, y, CW, jh, `SUBJECT TO ${data.jurisdiction} JURISDICTION`, { size: 7.5, align: "center" });
         else cell(M, y, CW, jh, "", {});
         y += jh;
-        need(12);
         cell(
           M,
           y,
@@ -2988,7 +3035,10 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
       if (data.ewb) {
         const e = data.ewb;
         doc.addPage();
+        totalPages++;
+        currentPageHasBody = false;
         y = M;
+        currentPageHasBody = true;
         cell(M, y, CW, 18, "e-Way Bill", { font: FB, size: 11, align: "center" });
         doc.font(FB).fontSize(8).text("e-Way Bill", M, y + 3, { width: CW, align: "right" });
         y += 18;
@@ -3067,7 +3117,10 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
             const rh = Math.max(14, Math.ceil(wrapH(gl.name, GC.name, 7.5) + 6));
             if (y + rh > BOT) {
               doc.addPage();
+              totalPages++;
+              currentPageHasBody = false;
               y = M;
+              currentPageHasBody = true;
             }
             cell(gx("hsn"), y, GC.hsn, rh, gl.hsn, { size: 7.5 });
             cell(gx("name"), y, GC.name, rh, gl.name, { size: 7.5 });
@@ -3111,6 +3164,34 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
           doc.font(FB).fontSize(7.5).text(e.cewbNo, M + (CW / 3) * 2 + PAD + 92, y + 2);
           y += h;
         }
+      }
+
+      // ── Validation ───────────────────────────────────────────────────────
+      if (totalPages < 1) {
+        throw new Error("Invoice PDF has no pages");
+      }
+      if (!currentPageHasBody) {
+        throw new Error("Invoice contains an empty footer-only page");
+      }
+      if (!finalSectionDrawn) {
+        throw new Error("Final invoice summary is incomplete");
+      }
+
+      // ── Page numbers + footer (every page) ───────────────────────────────
+      const range = doc.bufferedPageRange();
+      for (let i = range.start; i < range.start + range.count; i++) {
+        doc.switchToPage(i);
+        doc.save();
+        doc.font(F).fontSize(7).fillColor(TALLY.ink);
+        doc.text(`${data.number} · ${data.seller.name || ""}`, M, PH - 52, { width: CW * 0.75 });
+        doc.font(F).fontSize(7).fillColor("#64748b");
+        doc.text(
+          `Page ${i + 1} of ${range.count}`,
+          M,
+          PH - 24,
+          { width: CW, align: "right" },
+        );
+        doc.restore();
       }
 
       doc.end();

@@ -335,6 +335,50 @@ function assertWritesEnabled() {
   if (!config.flipkart.enableWrites) throw new FlipkartWritesDisabled();
 }
 
+/** Label generation: needs master switch + FLIPKART_ENABLE_LABEL_WRITE=true. */
+export class FlipkartLabelWriteDisabled extends FlipkartApiError {
+  constructor() {
+    super("Flipkart label generation is switched off (FLIPKART_ENABLE_LABEL_WRITE). Do it on Flipkart Seller Hub.", 0);
+  }
+}
+function assertLabelWriteEnabled() {
+  assertWritesEnabled();
+  if (!config.flipkart.enableLabelWrite) throw new FlipkartLabelWriteDisabled();
+}
+
+/** Ready to Dispatch: needs master switch + FLIPKART_ENABLE_DISPATCH_WRITE=true. */
+export class FlipkartDispatchWriteDisabled extends FlipkartApiError {
+  constructor() {
+    super("Flipkart Ready to Dispatch is switched off (FLIPKART_ENABLE_DISPATCH_WRITE). Do it on Flipkart Seller Hub.", 0);
+  }
+}
+function assertDispatchWriteEnabled() {
+  assertWritesEnabled();
+  if (!config.flipkart.enableDispatchWrite) throw new FlipkartDispatchWriteDisabled();
+}
+
+/** Inventory push: needs master switch + FLIPKART_ENABLE_INVENTORY_WRITE=true. */
+export class FlipkartInventoryWriteDisabled extends FlipkartApiError {
+  constructor() {
+    super("Flipkart inventory updates are switched off (FLIPKART_ENABLE_INVENTORY_WRITE). Do it on Flipkart Seller Hub.", 0);
+  }
+}
+function assertInventoryWriteEnabled() {
+  assertWritesEnabled();
+  if (!config.flipkart.enableInventoryWrite) throw new FlipkartInventoryWriteDisabled();
+}
+
+/** Cancellation push: needs master switch + FLIPKART_ENABLE_CANCEL_WRITE=true. */
+export class FlipkartCancelWriteDisabled extends FlipkartApiError {
+  constructor() {
+    super("Flipkart cancellation updates are switched off (FLIPKART_ENABLE_CANCEL_WRITE). Do it on Flipkart Seller Hub.", 0);
+  }
+}
+function assertCancelWriteEnabled() {
+  assertWritesEnabled();
+  if (!config.flipkart.enableCancelWrite) throw new FlipkartCancelWriteDisabled();
+}
+
 export interface FlipkartShipmentResult { shipmentId: string; ok: boolean; errorCode: string | null; errorMessage: string | null }
 
 function shipmentResults(res: any, shipmentIds: string[]): FlipkartShipmentResult[] {
@@ -369,7 +413,7 @@ export interface FlipkartPackRequest {
  * Flipkart works on it in the background: the items move to PACKING_IN_PROGRESS, then PACKED.
  */
 export async function packShipment(req: FlipkartPackRequest): Promise<FlipkartShipmentResult> {
-  assertWritesEnabled();
+  assertLabelWriteEnabled();
   const res = await call<any>("/v3/shipments/labels", { method: "POST", body: { shipments: [{
     shipmentId: req.shipmentId,
     locationId: req.locationId,
@@ -383,7 +427,7 @@ export async function packShipment(req: FlipkartPackRequest): Promise<FlipkartSh
 
 /** Mark a packed shipment Ready to Dispatch (POST /v3/shipments/dispatch); Flipkart's courier then picks it up. */
 export async function markReadyToDispatch(shipmentId: string, locationId: string): Promise<FlipkartShipmentResult> {
-  assertWritesEnabled();
+  assertDispatchWriteEnabled();
   const res = await call<any>("/v3/shipments/dispatch", { method: "POST", body: { shipmentIds: [shipmentId], locationId } });
   return shipmentResults(res, [shipmentId])[0];
 }

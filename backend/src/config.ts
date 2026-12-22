@@ -253,11 +253,19 @@ export const config = {
     /** Every this many minutes the scheduled run is a full one: 90-day follow-up, all returns and the listings. */
     fullSyncIntervalMinutes: Math.max(5, parseInt(process.env.FLIPKART_FULL_SYNC_INTERVAL_MINUTES ?? "30", 10) || 30),
     /**
-     * Allow WhizUnik to change orders on Flipkart: generate the label (pack) and mark Ready to Dispatch.
-     * Off unless FLIPKART_ENABLE_WRITES=true; with it off, both are done on Flipkart Seller Hub and WhizUnik
-     * only reads.
+     * Master safety switch: allow WhizUnik to change orders on Flipkart. Off unless FLIPKART_ENABLE_WRITES=true;
+     * with it off, all writes are done on Flipkart Seller Hub and WhizUnik only reads. This overrides every
+     * operation-specific switch below.
      */
     enableWrites: process.env.FLIPKART_ENABLE_WRITES === "true",
+    /** Generate Flipkart shipping label + GST invoice from WhizUnik (POST /v3/shipments/labels). */
+    enableLabelWrite: process.env.FLIPKART_ENABLE_LABEL_WRITE === "true",
+    /** Mark Flipkart shipment Ready to Dispatch from WhizUnik (POST /v3/shipments/dispatch). */
+    enableDispatchWrite: process.env.FLIPKART_ENABLE_DISPATCH_WRITE === "true",
+    /** Push stock/inventory updates from WhizUnik to Flipkart listings. */
+    enableInventoryWrite: process.env.FLIPKART_ENABLE_INVENTORY_WRITE === "true",
+    /** Push cancellation updates from WhizUnik to Flipkart. */
+    enableCancelWrite: process.env.FLIPKART_ENABLE_CANCEL_WRITE === "true",
     isConfigured: Boolean(process.env.FLIPKART_APP_ID && process.env.FLIPKART_APP_SECRET),
   },
 

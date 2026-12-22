@@ -387,15 +387,15 @@ export function computeLineTotals(
       l.discountPct === undefined || l.discountPct === null
         ? null
         : Math.min(100, Math.max(0, Number(l.discountPct) || 0));
-    const gstRate = Number(l.gstRate) || 0;
+    const gstRate = l.gstRate === null || l.gstRate === undefined ? null : Number(l.gstRate) || 0;
     // The one price the user enters; the other price is calculated from it.
-    const enteredPrice = Number(l.enteredPrice) || 0;
+    const enteredPrice = Number(l.enteredPrice) || Number(l.unitPrice) || 0;
     const priceMode = l.priceMode === "EXCLUSIVE" ? "EXCLUSIVE" : "INCLUSIVE";
     const inclusiveUnitPrice =
       priceMode === "EXCLUSIVE"
-        ? round2(enteredPrice * (100 + gstRate) / 100)
+        ? round2(enteredPrice * (100 + (gstRate ?? 0)) / 100)
         : round2(enteredPrice);
-    const taxableUnitPrice = round2(inclusiveUnitPrice * 100 / (100 + gstRate));
+    const taxableUnitPrice = round2(inclusiveUnitPrice * 100 / (100 + (gstRate ?? 0)));
     const gstPerUnit = round2(inclusiveUnitPrice - taxableUnitPrice);
     const discFactor = 1 - (discountPct ?? 0) / 100;
     const lineTotal = round2(inclusiveUnitPrice * orderedQty * discFactor);
