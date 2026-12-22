@@ -464,6 +464,10 @@ export class AmazonSyncService {
                 amazonOrderStatus: normalized.amazonOrderStatus,
                 shipmentSource: normalized.shipmentSource,
                 easyShipStatus: normalized.easyShipStatus,
+                // Amazon sends no address while an order is Pending; keep it once it arrives.
+                ...(normalized.deliveryAddress?.city || normalized.deliveryAddress?.postalCode
+                  ? { deliveryAddress: normalized.deliveryAddress }
+                  : {}),
                 amazonLastUpdatedAt: normalized.amazonLastUpdatedAt,
                 // Once the item sync has run, its per-item quantity and price are more exact.
                 ...(existingOrder.itemsSyncedAt

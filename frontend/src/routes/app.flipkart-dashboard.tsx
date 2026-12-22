@@ -959,13 +959,6 @@ export function FlipkartDashboardPage() {
 
         {/* Flipkart orders in the WhizUnik flow: reserve, pick & pack, Flipkart invoice, dispatch, delivery, payment, returns */}
         <TabsContent value="order-flow" className="space-y-4">
-          <p className="text-sm text-slate-600 dark:text-slate-300">
-            Each Flipkart shipment is a Sales Order, run like an Amazon Easy Ship order. The warehouse reserves, picks and packs in WhizUnik,
-            then the Flipkart label is generated (Flipkart issues its invoice with it), the packing slip is uploaded and checked, and the
-            shipment is marked Ready to Dispatch (label and Ready to Dispatch stay on Flipkart Seller Hub until they are switched on in
-            WhizUnik). WhizUnik records Flipkart's invoice on Flipkart India (Net 30); Dispatch
-            confirms the handover to Flipkart's courier, which issues the dispatch note and deducts stock (like the Easy Ship pickup); the order closes the order when Flipkart's payment is recorded in Bulk Payments.
-          </p>
           {activeTab === "order-flow" && <EasyShipTab channel="Flipkart" />}
         </TabsContent>
 

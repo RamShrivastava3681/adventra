@@ -89,6 +89,7 @@ function shippingTone(s: string) {
 type SOLine = {
   product_id: string;
   sku: string | null;
+  marketplace_sku?: string | null;
   name: string;
   unit: string;
   ordered_qty: number;
@@ -115,6 +116,10 @@ type SO = {
   so_number: string;
   order_date: string;
   customer_name: string | null;
+  delivery_address?: string | null;
+  city?: string | null;
+  state?: string | null;
+  external_order_id?: string | null;
   expected_dispatch_date: string | null;
   status: string;
   grand_total: number;
@@ -124,6 +129,20 @@ type SO = {
   warehouse: string | null;
   lines: SOLine[];
 };
+
+/** Where the order goes; marketplaces share only city, state and PIN. */
+function shipTo(o: SO): string {
+  return o.delivery_address?.trim() || [o.city, o.state].filter(Boolean).join(", ");
+}
+
+/** Order no., buyer, address, SKU or product name; every word typed must match. */
+function matchesOrderSearch(o: SO, search: string): boolean {
+  const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const text = [o.so_number, o.external_order_id, o.channel, o.customer_name, shipTo(o),
+    ...(o.lines ?? []).flatMap((l) => [l.sku, l.marketplace_sku, l.name])].filter(Boolean).join(" ").toLowerCase();
+  return words.every((word) => text.includes(word));
+}
 
 type DispatchLine = {
   product_id: string;
@@ -222,6 +241,7 @@ export function WarehousePage() {
   });
   const [reservationLocations, setReservationLocations] = useState<Record<string, string>>({});
   const [pendingSource, setPendingSource] = useState<OrderSource>("all");
+  const [pendingSearch, setPendingSearch] = useState("");
   const [pickOrderId, setPickOrderId] = useState<string | null>(null);
   const [confirmationOrder, setConfirmationOrder] = useState<string | null>(null);
   const locationsQ = useQuery({ queryKey: ["wh_reservation_locations"],
@@ -528,8 +548,8 @@ export function WarehousePage() {
     (o) => o.status === "warehouse_pending",
   );
   const visibleSignoffs = useMemo(
-    () => signoffOrders.filter((o) => matchesOrderSource(o, pendingSource)),
-    [signoffOrders, pendingSource],
+    () => signoffOrders.filter((o) => matchesOrderSource(o, pendingSource) && matchesOrderSearch(o, pendingSearch)),
+    [signoffOrders, pendingSource, pendingSearch],
   );
   const pickOrders = signoffOrders.filter((o) => (LIVE_FLOW_CHANNELS.includes(o.channel ?? "") || (o.demo === true && !!o.channel)) &&
     ["stock_reserved", "packed", "dispatch_requested", "dispatch_failed", "dispatched", "delivered", "closed", "return_review_required",
@@ -997,11 +1017,24 @@ export function WarehousePage() {
               />
             ) : (
               <>
-              <div className="mb-4">
+              <div className="mb-4 space-y-3">
+                <div className="flex w-full max-w-md items-center gap-2">
+                  <Search className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <input
+                    type="search"
+                    aria-label="Search pending sales orders"
+                    value={pendingSearch}
+                    onChange={(e) => setPendingSearch(e.target.value)}
+                    placeholder="Search order no., SKU, product, buyer, city or PIN…"
+                    className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-sm outline-none focus:border-primary"
+                  />
+                </div>
                 <OrderSourceFilter orders={signoffOrders} value={pendingSource} onChange={setPendingSource} />
               </div>
               {visibleSignoffs.length === 0 ? (
-                <p className="py-8 text-center text-sm text-muted-foreground">No pending sales orders for this source.</p>
+                <p className="py-8 text-center text-sm text-muted-foreground">{pendingSearch.trim()
+                  ? `No order matches “${pendingSearch.trim()}”${pendingSource === "all" ? "" : " in this source"}.`
+                  : "No pending sales orders for this source."}</p>
               ) : (
               <TransactionPagination data={visibleSignoffs} getKey={(x: any) => String(x.id)}>
 {(rows) => (
@@ -1021,9 +1054,20 @@ export function WarehousePage() {
                           <span className="uppercase tracking-widest">{o.channel ?? "B2B"}</span> · {fmtDate(o.order_date)}
                         </div>
                       </td>
-                      <td className="whitespace-nowrap px-3 py-3">{o.customer_name ?? "—"}</td>
+                      <td className="px-3 py-3">
+                        <div className="whitespace-nowrap">{o.customer_name ?? "—"}</div>
+                        {(shipTo(o) || (o.channel && o.status === "warehouse_pending")) && (
+                          <div className="mt-1 max-w-[200px] text-[11px] leading-snug text-muted-foreground">
+                            {shipTo(o) || `Address not sent by ${o.channel} yet`}
+                          </div>
+                        )}
+                      </td>
                       <td className="whitespace-nowrap px-3 py-3 text-muted-foreground">{fmtDate(o.expected_dispatch_date)}</td>
-                      <td className="num whitespace-nowrap px-3 py-3 text-right">{fmtMoney(o.grand_total)}</td>
+                      <td className="num whitespace-nowrap px-3 py-3 text-right">
+                        {o.channel && o.status === "warehouse_pending" && !(Number(o.grand_total) > 0)
+                          ? <span className="text-[11px] text-muted-foreground">Price not sent yet</span>
+                          : fmtMoney(o.grand_total)}
+                      </td>
                       <td className="px-3 py-3">
                         <div className="flex flex-col items-start gap-1">
                         <StatusPill status={o.status} />
