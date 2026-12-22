@@ -105,6 +105,7 @@ import { cn } from "@/lib/utils";
 import api from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
 import { EasyShipTab } from "@/components/amazon-easy-ship";
+import { ReturnCreditNoteCell } from "@/components/return-credit-note";
 import {
   format,
   subDays,
@@ -2661,6 +2662,7 @@ function ReturnsSection({
                 <th className="p-3 text-left text-slate-500 font-medium">Reason</th>
                 <th className="p-3 text-left text-slate-500 font-medium">Status</th>
                 <th className="p-3 text-right text-slate-500 font-medium">Refund</th>
+                <th className="p-3 text-left text-slate-500 font-medium">Credit Note</th>
               </tr>
             </thead>
             <tbody>
@@ -2685,6 +2687,12 @@ function ReturnsSection({
                   </td>
                   <td className="p-3 text-right text-sm font-medium">
                     {r.refundAmount != null ? r.refundAmount.toFixed(2) : "—"}
+                  </td>
+                  <td className="p-3 text-sm" onClick={(event) => event.stopPropagation()}>
+                    <ReturnCreditNoteCell
+                      target={{ channel: "Amazon", orderId: r.amazonOrderId }}
+                      shipped={!orderById.has(r.amazonOrderId) || orderById.get(r.amazonOrderId)?.amazonOrderStatus === "Shipped"}
+                    />
                   </td>
                 </tr>
               ))}

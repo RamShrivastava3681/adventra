@@ -166,6 +166,15 @@ export interface ReturnRequestLine {
   acceptedQty: number; damagedQty: number; rejectedQty: number; condition: string | null; note: string | null;
 }
 
+/** Form data of "Generate credit note" on the Returns tabs. */
+export interface ReturnCreditPreview {
+  channel: "Amazon" | "Flipkart"; orderId: string; soNumber: string | null; invoiceNumber: string | null;
+  movesStock: boolean; blocked: string | null; warning: string | null;
+  creditNotes: { id: string; noteNumber: string; amount: number; status: string }[];
+  lines: { lineNo: number; sku: string; name: string; orderedQty: number; maxQty: number; unitPrice: number; gstRate: number | null }[];
+}
+export interface ReturnRef { channel: "Amazon" | "Flipkart"; orderId: string; orderItemId?: string }
+
 export interface ReturnRequest {
   id: string; returnNumber: string; source: string; channel?: string; amazonReturnId: string | null; amazonOrderId: string; salesOrderId: string;
   soNumber: string; invoiceNumber: string | null; status: string; reason: string | null; trackingId: string | null; carrier: string | null;
@@ -897,6 +906,10 @@ const api = {
     releaseCancelRequest: (id: string, note?: string) =>
       api.post<EasyShipOrder>(`/goods-sales-orders/${encodeURIComponent(id)}/cancellation/release-request`, { note }).then(camelizeResponse),
     returns: () => api.get<ReturnRequest[]>("/amazon/return-requests").then(camelizeResponse),
+    returnCreditPreview: (ref: ReturnRef) => api.get<ReturnCreditPreview>(
+      `/marketplace-returns/credit-note?${new URLSearchParams({ channel: ref.channel, orderId: ref.orderId, orderItemId: ref.orderItemId ?? "" })}`).then(camelizeResponse),
+    generateReturnCreditNote: (data: ReturnRef & { reason?: string; lines: { lineNo: number; goodQty: number; damagedQty: number; gstRate: number | null }[] }) =>
+      api.post<{ noteNumber: string; amount: number; movedStock: boolean }>("/marketplace-returns/credit-note", data).then(camelizeResponse),
     syncReturns: () => api.post<{ enabled: boolean; seen: number; created: number; refreshed: number; skipped: number; errors: string[] }>(
       "/amazon/return-requests/sync", {}).then(camelizeResponse),
     returnInTransit: (id: string, data: { trackingId?: string; carrier?: string; note?: string }) =>

@@ -12,6 +12,7 @@ import { authMiddleware } from "../middleware/auth.js";
 import { requireRole } from "../middleware/roles.js";
 import { detectFileType } from "../middleware/security.js";
 import { amazonClientId } from "../lib/amazon-client.js";
+import { config } from "../config.js";
 import { getSignedDownloadUrl, uploadFile } from "../s3.js";
 import type { Invoice } from "../models/invoice.js";
 import { MarketplaceConflict } from "../services/marketplace-order-store.js";
@@ -19,6 +20,7 @@ import { confirmMarketplaceWork, WarehouseConflict } from "../services/marketpla
 import * as EasyShip from "../services/amazon-easy-ship.service.js";
 import * as Invoices from "../services/marketplace-invoice.service.js";
 import * as ReturnFlow from "../services/amazon-return-workflow.service.js";
+import * as ReturnCredit from "../services/marketplace-return-credit.service.js";
 import { sharedInventorySummary } from "../services/marketplace-inventory.service.js";
 import { confirmFlipkartHandover, importFlipkartInvoiceNow } from "../services/flipkart-order-flow.service.js";
 import * as FlipkartDispatch from "../services/flipkart-dispatch.service.js";
@@ -111,7 +113,11 @@ export function createAmazonEasyShipRouter(routeDeps: EasyShipRouteDeps) {
   }));
   router.post("/marketplace-invoices/:id/finalize", authMiddleware, FINANCE,
     handle((req) => Invoices.finalizeMarketplaceInvoice(req.params.id, employee(req))));
-  router.get("/marketplace-credit-notes", authMiddleware, handle((req) => Invoices.listMarketplaceCreditNotes(amazonClientId(req))));
+  router.get("/marketplace-credit-notes", authMiddleware, handle(async (req) => {
+    // Flipkart data can be kept under its own shared account id.
+    const clients = new Set([amazonClientId(req), config.flipkart.sharedClientId ?? req.user!.userId]);
+    return (await Promise.all([...clients].map((id) => Invoices.listMarketplaceCreditNotes(id)))).flat();
+  }));
   router.post("/marketplace-credit-notes/:id/review", authMiddleware, requireRole("checker", "factor_admin", "super_admin"),
     handle((req) => ReturnFlow.reviewCreditNote(req.params.id, employee(req), req.user!)));
 
@@ -178,6 +184,12 @@ export function createAmazonEasyShipRouter(routeDeps: EasyShipRouteDeps) {
     handle(async (req) => (await ReturnFlow.receiveReturn(req.params.id, req.body ?? {}, employee(req))).request));
   router.post("/amazon/return-requests/:id/inspect", authMiddleware, WAREHOUSE,
     handle(async (req) => (await ReturnFlow.inspectReturn(req.params.id, { lines: req.body?.lines, note: req.body?.note ?? null }, employee(req))).request));
+
+  // Returns tabs (Amazon, Flipkart): enter the good and damaged quantity and generate the Credit Note.
+  router.get("/marketplace-returns/credit-note", authMiddleware, WAREHOUSE_OR_FINANCE,
+    handle((req) => ReturnCredit.previewReturnCredit(ReturnCredit.parseReturnRef(req.query))));
+  router.post("/marketplace-returns/credit-note", authMiddleware, WAREHOUSE_OR_FINANCE,
+    handle((req) => ReturnCredit.generateReturnCreditNote(ReturnCredit.parseReturnRef(req.body), req.body ?? {}, employee(req)), 201));
 
   return router;
 }

@@ -24,6 +24,7 @@ const Warehouse = await import("../marketplace-warehouse.service.js");
 const EasyShip = await import("../amazon-easy-ship.service.js");
 const Invoices = await import("../marketplace-invoice.service.js");
 const Returns = await import("../amazon-return-workflow.service.js");
+const ReturnCredit = await import("../marketplace-return-credit.service.js");
 const Payments = await import("../bulk-payment.service.js");
 const { availableStockByProduct } = await import("../stock-availability.js");
 const { sharedInventorySummary } = await import("../marketplace-inventory.service.js");
@@ -550,6 +551,90 @@ describe("§11 return workflow", () => {
     const result = await Returns.openReturnRequest({ clientId: CLIENT, amazonOrderId: "ORDER-1", sourceKey: "RMA-9", source: "amazon_return_report" });
     expect(result).toMatchObject({ request: null, created: false });
     expect(all("MarketplaceAmazonException").map((e) => e.errorReason)).toContain("ReturnException");
+  });
+});
+
+describe("Returns tab: generate credit note", () => {
+  const ref = (orderId: string) => ReturnCredit.parseReturnRef({ channel: "Amazon", orderId });
+  const staff = "ops@whizunik";
+  const checker = { userId: "checker", email: "checker@whizunik", roles: ["checker"] };
+  /** An order that had already shipped on Amazon when it was first copied into WhizUnik. */
+  async function shippedOutside(orderId: string, items: Item[]) {
+    const order = await amazonOrder(orderId, items);
+    await AmazonOrder.update(order.id, { amazonOrderStatus: "Shipped" as any });
+    await sync();
+  }
+
+  it("order dispatched here: good units to stock, damaged to quarantine, both credited on the invoice", async () => {
+    const { location, product } = await warehouse();
+    await pickedUp("ORDER-1", [{ id: "a", sku: "BLUE", qty: 3, price: 560 }]);
+    const preview = await ReturnCredit.previewReturnCredit(ref("ORDER-1"));
+    expect(preview).toMatchObject({ movesStock: true, blocked: null, invoiceNumber: "IN-1", lines: [{ lineNo: 1, maxQty: 3, unitPrice: 560 }] });
+    const entry = { reason: "Too small", lines: [{ lineNo: 1, goodQty: 1, damagedQty: 1 }] };
+    expect(await ReturnCredit.generateReturnCreditNote(ref("ORDER-1"), entry, staff)).toEqual({ noteNumber: "CN-IN-1-1", amount: 1120, movedStock: true });
+    expect((await availableStockByProduct(CLIENT, location.id)).onHand.get(product.id)).toBe(8);
+    const quarantine = all("StockLocation").find((l) => /Quarantine/.test(l.name));
+    expect(all("StockMovement").filter((m) => m.dispatchType === "customer_return").map((m) => [m.destinationLocationId, m.quantity]).sort())
+      .toEqual([[location.id, 1], [quarantine.id, 1]].sort());
+    // The third unit can still come back later, and no more than that.
+    await expect(ReturnCredit.generateReturnCreditNote(ref("ORDER-1"), { lines: [{ lineNo: 1, goodQty: 2, damagedQty: 0 }] }, staff)).rejects.toThrow(/at most 1/);
+    // Only damaged units still get a credit note, and no sellable stock.
+    expect(await ReturnCredit.generateReturnCreditNote(ref("ORDER-1"), { lines: [{ lineNo: 1, goodQty: 0, damagedQty: 1 }] }, staff))
+      .toMatchObject({ noteNumber: "CN-IN-1-2", amount: 560 });
+    expect((await availableStockByProduct(CLIENT, location.id)).onHand.get(product.id)).toBe(8);
+    expect((await ReturnCredit.previewReturnCredit(ref("ORDER-1"))).blocked).toMatch(/already/);
+  });
+
+  it("completes the Return Request that already exists instead of opening a second one", async () => {
+    await warehouse();
+    await pickedUp("ORDER-1", [{ id: "a", sku: "BLUE", qty: 3, price: 560 }]);
+    await Returns.openReturnRequest({ clientId: CLIENT, amazonOrderId: "ORDER-1", sourceKey: "RMA-1", source: "amazon_return_report", items: [{ sellerSku: "BLUE", quantity: 2 }] });
+    expect(await ReturnCredit.previewReturnCredit(ref("ORDER-1"))).toMatchObject({ warning: null, lines: [{ maxQty: 2 }] });
+    await ReturnCredit.generateReturnCreditNote(ref("ORDER-1"), { lines: [{ lineNo: 1, goodQty: 1, damagedQty: 0 }] }, staff);
+    expect(all("MarketplaceReturnRequest")).toMatchObject([{ status: "CREDIT_NOTE_GENERATED", creditNoteAmount: 560, lines: [{ acceptedQty: 1, rejectedQty: 1 }] }]);
+  });
+
+  it("order shipped outside WhizUnik: a credit note with GST and no stock movement", async () => {
+    await warehouse();
+    await shippedOutside("OLD-1", [{ id: "a", sku: "BLUE", qty: 2, price: 2202.54, tax: 792.91 }]);
+    const movements = all("StockMovement").length;
+    const preview = await ReturnCredit.previewReturnCredit(ref("OLD-1"));
+    expect(preview).toMatchObject({ movesStock: false, blocked: null, warning: expect.stringMatching(/not confirmed/), lines: [{ maxQty: 2, unitPrice: 2599, gstRate: 18 }] });
+    const results = await Promise.allSettled([1, 2, 3].map(() => ReturnCredit.generateReturnCreditNote(ref("OLD-1"), { lines: [{ lineNo: 1, goodQty: 0, damagedQty: 1 }] }, staff)));
+    // Two units were sold: however often it is clicked, two are credited at most.
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(2);
+    expect(all("CreditDebitNote").map((n) => [n.noteNumber, n.amount, n.subtotal, n.taxAmount, n.status, n.counterparty]).sort())
+      .toEqual([["CNR-1", 2599, 2202.54, 396.46, "pending", "Amazon India"], ["CNR-2", 2599, 2202.54, 396.46, "pending", "Amazon India"]]);
+    expect(all("StockMovement")).toHaveLength(movements);
+    expect(all("MarketplaceReturnRequest")).toHaveLength(0);
+  });
+
+  it("needs another person's approval; a rejected note frees its units", async () => {
+    await warehouse();
+    // Not in the catalogue and Amazon sent no tax, so the GST rate is not known and must be chosen.
+    await shippedOutside("OLD-1", [{ id: "a", sku: "UNMAPPED", qty: 1, price: 560 }]);
+    const entry = { lines: [{ lineNo: 1, goodQty: 1, damagedQty: 0 }] };
+    await expect(ReturnCredit.generateReturnCreditNote(ref("OLD-1"), entry, staff)).rejects.toThrow(/Choose the GST rate/);
+    const withRate = { lines: [{ ...entry.lines[0], gstRate: 12 }] };
+    await ReturnCredit.generateReturnCreditNote(ref("OLD-1"), withRate, staff);
+    const note = all("CreditDebitNote")[0];
+    expect(note).toMatchObject({ amount: 560, subtotal: 500, taxAmount: 60 });
+    await expect(Returns.reviewCreditNote(note.id, staff, { userId: "u", email: staff, roles: ["checker"] })).rejects.toThrow(/cannot approve/);
+    await ReturnCredit.rejectStandaloneNote(note, checker, "Wrong order");
+    expect(openTasks("marketplace_credit_note")).toHaveLength(0);
+    expect(await ReturnCredit.generateReturnCreditNote(ref("OLD-1"), withRate, staff)).toMatchObject({ noteNumber: "CNR-2" });
+    const second = all("CreditDebitNote").find((n) => n.noteNumber === "CNR-2");
+    expect((await Returns.reviewCreditNote(second.id, "checker@whizunik", checker)).note.status).toBe("approved");
+  });
+
+  it("refuses orders that did not ship, and orders WhizUnik does not know", async () => {
+    await warehouse();
+    await amazonOrder("NEW-1", [{ id: "a", sku: "BLUE", qty: 1, price: 560 }]);
+    await sync();
+    const entry = { lines: [{ lineNo: 1, goodQty: 1, damagedQty: 0 }] };
+    await expect(ReturnCredit.generateReturnCreditNote(ref("NEW-1"), entry, staff)).rejects.toThrow(/not been shipped/);
+    await expect(ReturnCredit.generateReturnCreditNote(ref("NOPE"), entry, staff)).rejects.toThrow(/not in WhizUnik/);
+    expect(all("CreditDebitNote")).toHaveLength(0);
   });
 });
 

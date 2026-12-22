@@ -27,12 +27,10 @@ import {
   AlertCircle,
   CheckCircle,
   XCircle,
-  X,
   Calendar,
   Filter,
   RefreshCw,
   Settings,
-  Info,
   List as ListIcon,
   Loader2,
   ShieldCheck,
@@ -79,6 +77,7 @@ import { cn } from "@/lib/utils";
 import api from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
 import { EasyShipTab } from "@/components/amazon-easy-ship";
+import { ReturnCreditNoteCell } from "@/components/return-credit-note";
 import { format, subDays, startOfDay, endOfDay, isWithinInterval, parseISO } from "date-fns";
 
 /** Flipkart dates in India time, e.g. "17 Dec 2026, 11:12". */
@@ -291,7 +290,6 @@ export function FlipkartDashboardPage() {
 
   // UI state
   const [selectedOrder, setSelectedOrder] = useState<FlipkartOrder | null>(null);
-  const [bannerDismissed, setBannerDismissed] = useState<boolean>(false);
   const [setupGuideOpen, setSetupGuideOpen] = useState<boolean>(false);
   const [copiedEnv, setCopiedEnv] = useState<boolean>(false);
 
@@ -574,65 +572,6 @@ export function FlipkartDashboardPage() {
           </Button>
         </div>
       </div>
-
-      {/* ── Pending Credentials Banner ── */}
-      {!isConfigured && !bannerDismissed && (
-        <div className="rounded-xl border border-amber-200 dark:border-amber-800/60 bg-gradient-to-r from-amber-50 via-yellow-50 to-amber-50 dark:from-amber-950/30 dark:to-yellow-950/20 p-4 transition-all">
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-start gap-3">
-              <div className="w-8 h-8 rounded-full bg-amber-200/80 dark:bg-amber-900/60 flex items-center justify-center shrink-0 text-amber-800 dark:text-amber-300">
-                <Info className="w-4 h-4" />
-              </div>
-              <div className="space-y-1">
-                <h4 className="text-sm font-semibold text-amber-900 dark:text-amber-200">
-                  Flipkart Seller API Credentials Pending
-                </h4>
-                <p className="text-xs text-amber-800/90 dark:text-amber-300/80 leading-relaxed max-w-4xl">
-                  You are currently previewing the Flipkart dashboard with simulated marketplace data. Once you receive
-                  the <strong>App ID</strong> &amp; <strong>App Secret</strong> from your manager, add them to your{" "}
-                  <code className="px-1.5 py-0.5 rounded bg-amber-200/60 dark:bg-amber-900/40 font-mono text-[11px]">
-                    backend/.env
-                  </code>{" "}
-                  file to activate real-time Flipkart order polling and automatic inventory synchronization.
-                </p>
-                <div className="pt-1.5 flex items-center gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-7 text-xs bg-white dark:bg-slate-900 border-amber-300 text-amber-900 hover:bg-amber-100"
-                    onClick={() => setSetupGuideOpen(true)}
-                  >
-                    View Setup Instructions
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="h-7 text-xs text-amber-800 hover:text-amber-950"
-                    onClick={copyEnvSnippet}
-                  >
-                    {copiedEnv ? (
-                      <>
-                        <Check className="w-3 h-3 mr-1 text-emerald-600" /> Copied
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3 h-3 mr-1" /> Copy .env Template
-                      </>
-                    )}
-                  </Button>
-                </div>
-              </div>
-            </div>
-            <button
-              onClick={() => setBannerDismissed(true)}
-              className="text-amber-600 hover:text-amber-900 p-1 rounded-md transition-colors"
-              title="Dismiss banner"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* ── Filters & Controls Toolbar ── */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 dark:bg-slate-900/50 p-3 rounded-lg border border-slate-200 dark:border-slate-800">
@@ -1256,19 +1195,20 @@ export function FlipkartDashboardPage() {
                     <TableHead className="text-xs">Reason</TableHead>
                     <TableHead className="text-xs text-right">Refund Amount</TableHead>
                     <TableHead className="text-xs">Status</TableHead>
+                    <TableHead className="text-xs">Credit Note</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {loadingReturns ? (
                     <TableRow>
-                      <TableCell colSpan={7} className="text-center py-8">
+                      <TableCell colSpan={8} className="text-center py-8">
                         <Loader2 className="w-6 h-6 animate-spin mx-auto text-slate-400 mb-2" />
                         <span className="text-xs text-slate-500">Loading returns...</span>
                       </TableCell>
                     </TableRow>
                   ) : returns.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={7} className="text-center py-8 text-slate-400 text-xs">
+                      <TableCell colSpan={8} className="text-center py-8 text-slate-400 text-xs">
                         No returns or RTO records found.
                       </TableCell>
                     </TableRow>
@@ -1280,7 +1220,7 @@ export function FlipkartDashboardPage() {
                           <span className="text-[11px] text-slate-400">{fkDate(r.returnDate)}</span>
                         </TableCell>
                         <TableCell className="text-xs font-mono text-blue-600 dark:text-blue-400">{r.flipkartOrderId}</TableCell>
-                        <TableCell className="text-xs max-w-sm truncate text-slate-700 dark:text-slate-300 font-medium">
+                        <TableCell className="text-xs min-w-40 max-w-64 whitespace-normal text-slate-700 dark:text-slate-300 font-medium">
                           {r.title}
                         </TableCell>
                         <TableCell className="text-xs">
@@ -1296,6 +1236,12 @@ export function FlipkartDashboardPage() {
                         </TableCell>
                         <TableCell className="text-xs">
                           <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200">{r.status}</Badge>
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          <ReturnCreditNoteCell
+                            target={{ channel: "Flipkart", orderId: r.flipkartOrderId, orderItemId: r.orderItemId }}
+                            cancelled={r.status.toUpperCase() === "CANCELLED"}
+                          />
                         </TableCell>
                       </TableRow>
                     ))
