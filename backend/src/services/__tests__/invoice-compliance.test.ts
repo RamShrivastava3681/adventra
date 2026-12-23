@@ -53,8 +53,12 @@ describe("invoice GST compliance calculation", () => {
 
     expect(interstate.taxType).toBe("inter_state");
     expect(interstate.igstTotal).toBe(18);
+    expect(interstate.errors).toEqual([]);
+    expect(interstate.cgstTotal).toBe(0);
+    expect(interstate.sgstTotal).toBe(0);
     expect(uttarakhandToDelhi.taxType).toBe("inter_state");
     expect(uttarakhandToDelhi.igstTotal).toBe(18);
+    expect(uttarakhandToDelhi.errors).toEqual([]);
     expect(localFivePercent.lines[0]).toMatchObject({
       cgstAmount: 2.5,
       sgstAmount: 2.5,
