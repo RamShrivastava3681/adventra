@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { toast } from "sonner";
 import api from "@/lib/api-client";
 import { ArrowLeft, Download, Loader2, Printer } from "lucide-react";
 
@@ -17,12 +18,33 @@ export const Route = createFileRoute("/app/invoice-preview/$id")({
 function PreviewPage() {
   const { id } = Route.useParams();
   const [downloading, setDownloading] = useState(false);
-  const [failed, setFailed] = useState(false);
 
   const invQ = useQuery({
     queryKey: ["invoice-preview", id],
     queryFn: async () => api.invoices.get(id),
   });
+
+  // Fetched rather than linked, so a refused PDF shows its reason instead of raw JSON.
+  const pdfQ = useQuery({
+    queryKey: ["invoice-preview-pdf", id],
+    enabled: Boolean(invQ.data),
+    retry: false,
+    queryFn: async () => {
+      const res = await fetch(`${API_URL}/invoices/${id}/pdf`, { credentials: "include" });
+      if (!res.ok) {
+        const err: any = await res.json().catch(() => ({}));
+        throw new Error(err.error || "Could not load the PDF preview.");
+      }
+      return res.blob();
+    },
+  });
+  const [pdfUrl, setPdfUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!pdfQ.data) return setPdfUrl(null);
+    const url = URL.createObjectURL(pdfQ.data);
+    setPdfUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [pdfQ.data]);
 
   const number = (invQ.data as any)?.invoice_number ?? "invoice";
 
@@ -31,7 +53,7 @@ function PreviewPage() {
     try {
       await api.invoices.downloadPdf(id, String(number));
     } catch (e) {
-      // Surfaced via toast inside the caller flow; keep the frame as fallback.
+      toast.error(e instanceof Error ? e.message : "Could not download PDF");
     } finally {
       setDownloading(false);
     }
@@ -84,16 +106,19 @@ function PreviewPage() {
           <div className="grid min-h-[60vh] place-items-center text-sm text-muted-foreground">
             Invoice not found.
           </div>
-        ) : failed ? (
+        ) : pdfQ.isError ? (
+          <div className="grid min-h-[60vh] place-items-center px-6 text-center text-sm text-muted-foreground">
+            {pdfQ.error.message}
+          </div>
+        ) : !pdfUrl ? (
           <div className="grid min-h-[60vh] place-items-center text-sm text-muted-foreground">
-            Could not load the PDF preview. Use Download PDF instead.
+            Loading PDF…
           </div>
         ) : (
           <iframe
             title={`Invoice ${String(number)}`}
-            src={`${API_URL}/invoices/${id}/pdf`}
+            src={pdfUrl}
             className="h-[80vh] w-full rounded-lg border border-border bg-white shadow-2xl"
-            onError={() => setFailed(true)}
           />
         )}
       </div>
