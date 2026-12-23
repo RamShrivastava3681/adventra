@@ -707,8 +707,9 @@ export async function createReturn(
   let order = await requireOrder(ctx, orderNo);
   const d = order.dispatchId ? await GoodsDispatch.get(order.dispatchId) : null;
   if (!d?.stockDebited) throw new PipelineError("Only a dispatched order can be returned", "SequenceError");
+  // A record that only the Amazon sync has touched is not a return yet: it is filled in below.
   const existing = await AmazonReturn.findByAmazonOrderId(ctx.clientId, orderNo);
-  if (existing) {
+  if (existing && AmazonReturn.isWorkedOn(existing)) {
     throw new PipelineError(`Return ${existing.returnNumber ?? existing.id} already exists for ${orderNo} — duplicate return refused`, "DuplicateReturn", 409);
   }
   const shipped = (d.lines ?? []).reduce((n, l) => n + (l.dispatchedQty ?? 0), 0);
@@ -717,20 +718,24 @@ export async function createReturn(
     throw new PipelineError(`Return quantity must be between 1 and the ${shipped} dispatched`, "Validation");
   }
   const invoice = order.invoiceRecordId ? await InvoiceRecord.get(order.invoiceRecordId) : null;
-  const created = await AmazonReturn.create({
-    clientId: ctx.clientId,
-    amazonOrderId: orderNo,
+  const entered = {
     whizunikSalesOrderId: order.salesOrderId!,
     amazonReturnId: input.amazonReturnId ?? null,
-    returnStatus: "ReturnInitiated",
     quantityReturned: qty,
+    returnReason: input.reason || "Customer return",
+  };
+  const record = existing ?? await AmazonReturn.create({
+    clientId: ctx.clientId,
+    amazonOrderId: orderNo,
+    returnStatus: "ReturnInitiated",
     quantityAccepted: 0,
     quantityDamaged: 0,
     quantityMissing: 0,
-    returnReason: input.reason || "Customer return",
     conditionDescription: null,
+    ...entered,
   });
-  const ret = (await AmazonReturn.update(created.id, {
+  const ret = (await AmazonReturn.update(record.id, {
+    ...entered,
     returnNumber: docNumber(ctx, "RET", orderNo),
     salesOrderNumber: order.salesOrderNumber ?? null,
     invoiceRecordId: invoice?.id ?? null,
@@ -1121,7 +1126,8 @@ export async function reconcileSettlement(ctx: FulfilmentContext, settlementId: 
   const value = orderValue(order);
   const invoice = order.invoiceRecordId ? await InvoiceRecord.get(order.invoiceRecordId) : null;
   const dispatch = order.dispatchId ? await GoodsDispatch.get(order.dispatchId) : null;
-  const ret = await AmazonReturn.findByAmazonOrderId(ctx.clientId, order.amazonOrderId);
+  const saved = await AmazonReturn.findByAmazonOrderId(ctx.clientId, order.amazonOrderId);
+  const ret = saved && (saved.amazonTrackingStatus || AmazonReturn.isWorkedOn(saved)) ? saved : null;
   const cn = ret?.creditNoteId ? await CreditDebitNote.get(ret.creditNoteId) : null;
   const b = s.breakdown ?? {};
   const bank = s.bankReceipt ?? null;
@@ -1141,7 +1147,7 @@ export async function reconcileSettlement(ctx: FulfilmentContext, settlementId: 
     {
       step: "Return",
       ok: !ret || ret.returnStatus === "Closed",
-      detail: ret ? `${ret.returnNumber} · ${ret.quantityReturned} returned (${ret.quantityAccepted} resalable, ${ret.quantityDamaged} damaged) · ${ret.returnStatus}` : "No return",
+      detail: ret ? `${ret.returnNumber ?? "Parcel coming back"} · ${ret.quantityReturned} returned (${ret.quantityAccepted} resalable, ${ret.quantityDamaged} damaged) · ${ret.returnStatus}` : "No return",
     },
     {
       step: "Credit Note",

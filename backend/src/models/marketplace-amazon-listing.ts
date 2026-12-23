@@ -136,7 +136,8 @@ export async function remove(clientId: string, sellerSku: string) {
 }
 
 export async function aggregate(clientId: string) {
-  const { items } = await list(clientId, { limit: 10000 });
+  // One record per SKU: an older sync saved some SKUs twice.
+  const items = [...(await mapBySku(clientId)).values()];
   const active = items.filter((l) => l.listingStatus === "Active").length;
   const inactive = items.filter((l) => l.listingStatus === "Inactive").length;
   const suppressed = items.filter((l) => l.listingStatus === "Suppressed").length;
