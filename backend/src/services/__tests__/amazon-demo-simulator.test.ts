@@ -13,6 +13,7 @@ const db = await import("../../dynamodb.js");
 const { runAsDemo, DemoIsolationError, DEMO_TENANT_ID } = await import("../../lib/demo-context.js");
 const { AmazonDemoSimulatorService: Sim, ERROR_KINDS } = await import("../amazon-demo-simulator.service.js");
 const { PipelineError } = await import("../marketplace-fulfilment.service.js");
+const AmazonReturn = await import("../../models/marketplace-amazon-return.js");
 
 const actor = { userId: "u-1", email: "ops@example.com" };
 const glv = (state: any) => state.stock.find((s: any) => s.sku === "GLV-BLU-M");
@@ -177,6 +178,19 @@ describe("order rules", () => {
     const closed = await Sim.returnAction(ret.id, "close", {}, actor);
     expect(closed).toMatchObject({ returnStatus: "Closed" });
     expect(fake.allItems("CreditDebitNote")[0]).toMatchObject({ amount: 1000, status: "refunded" });
+  });
+
+  it("fills in a record the Amazon sync saved instead of refusing the real return as a duplicate", async () => {
+    await orderThroughDispatch("AMZ-DEMO-2010", 4);
+    const synced = await runAsDemo(() => AmazonReturn.create({ clientId: fake.allItems("MarketplaceAmazonOrder")[0].clientId, amazonOrderId: "AMZ-DEMO-2010",
+      whizunikSalesOrderId: "", amazonReturnId: null, returnStatus: "ReturnInitiated", quantityReturned: 4, quantityAccepted: 0, quantityDamaged: 0,
+      quantityMissing: 0, returnReason: null, conditionDescription: null, amazonTrackingStatus: "ReturningToSeller" }));
+    const ret = await Sim.createDemoReturn({ amazonOrderId: "AMZ-DEMO-2010", quantity: 3 }, actor);
+    expect(ret).toMatchObject({ id: synced.id, quantityReturned: 3, amazonTrackingStatus: "ReturningToSeller" });
+    expect(ret.returnNumber).toBeTruthy();
+    expect(ret.whizunikSalesOrderId).toBeTruthy();
+    await expect(Sim.createDemoReturn({ amazonOrderId: "AMZ-DEMO-2010", quantity: 1 }, actor)).rejects.toMatchObject({ code: "DuplicateReturn" });
+    expect(fake.allItems("MarketplaceAmazonReturn")).toHaveLength(1);
   });
 
   it("holds the warehouse task while the Amazon invoice is delayed", async () => {

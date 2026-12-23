@@ -272,6 +272,8 @@ interface AmazonReturn {
   refundStatus: string;
   refundAmount?: number;
   sku?: string | null;
+  /** Easy Ship status when Amazon's tracking shows the parcel coming back. */
+  amazonTrackingStatus?: string | null;
   createdAt: string;
 }
 
@@ -343,6 +345,7 @@ function parseRange(
 ): { from: Date; to: Date } {
   const now = new Date();
   let from: Date;
+  let to = endOfDay(now);
   switch (label) {
     case "Today":
       from = startOfDay(now);
@@ -350,6 +353,7 @@ function parseRange(
     case "Yesterday": {
       const y = subDays(now, 1);
       from = startOfDay(y);
+      to = endOfDay(y);
       break;
     }
     case "Last 7 days":
@@ -364,16 +368,14 @@ function parseRange(
     case "This month":
       from = new Date(now.getFullYear(), now.getMonth(), 1);
       break;
-    case "Last month": {
-      const lm = subDays(now, 1);
-      from = new Date(lm.getFullYear(), lm.getMonth(), 1);
+    case "Last month":
+      from = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      to = endOfDay(new Date(now.getFullYear(), now.getMonth(), 0));
       break;
-    }
     default:
       from = customFrom ? parseISO(customFrom) : startOfDay(subDays(now, 29));
+      if (customTo) to = endOfDay(parseISO(customTo));
   }
-  let to = endOfDay(now);
-  if (customTo) to = endOfDay(parseISO(customTo));
   return { from, to };
 }
 
@@ -419,18 +421,25 @@ const isCancelled = (o: AmazonOrder) => (o.amazonOrderStatus || "").toLowerCase(
 const COMING_BACK = ["RejectedByBuyer", "Undeliverable", "ReturningToSeller", "ReturnedToSeller"];
 
 /**
- * An order that really came back: Amazon's tracking says so, or it has a Return Request.
- * The synced returns list is not used here: it also holds pending and cancelled orders.
+ * An order that really came back: Amazon's tracking says so, or it is on the returns list
+ * (a return entered in WhizUnik, or an order credited from the Returns tab).
  */
-const isReturned = (o: AmazonOrder, returnRequestOrders: Set<string>) =>
+const isReturned = (o: AmazonOrder, returnedOrderIds: Set<string>) =>
   !isCancelled(o) &&
   (["Returned", "Refunded"].includes(o.amazonOrderStatus) ||
     COMING_BACK.includes(o.easyShipStatus ?? "") ||
-    returnRequestOrders.has(o.amazonOrderId));
+    returnedOrderIds.has(o.amazonOrderId));
 
 /** Amazon keeps "Shipped" on an order that comes back, so returned orders get their own status. */
-const dashboardStatus = (o: AmazonOrder, returnRequestOrders: Set<string>) =>
-  isReturned(o, returnRequestOrders) ? "Returned" : o.amazonOrderStatus;
+const dashboardStatus = (o: AmazonOrder, returnedOrderIds: Set<string>) =>
+  isReturned(o, returnedOrderIds) ? "Returned" : o.amazonOrderStatus;
+
+const TRACKING_LABEL: Record<string, string> = {
+  RejectedByBuyer: "Rejected by buyer",
+  Undeliverable: "Could not be delivered",
+  ReturningToSeller: "On the way back",
+  ReturnedToSeller: "Returned to seller",
+};
 
 /** Same limit as the Myntra, AJIO and Shopify dashboards. */
 const LOW_STOCK = 5;
@@ -566,16 +575,6 @@ export function AmazonDashboardPage() {
     enabled: !!clientId,
   });
 
-  const returnRequestsQuery = useQuery({
-    queryKey: ["amazon-return-request-orders", clientId],
-    queryFn: async () => {
-      const res = await api.easyShip.returns();
-      return (Array.isArray(res) ? res : []).map((request) => request.amazonOrderId);
-    },
-    enabled: !!clientId,
-  });
-  const returnRequestOrders = useMemo(() => new Set(returnRequestsQuery.data ?? []), [returnRequestsQuery.data]);
-
   const invoicesQuery = useQuery({
     queryKey: ["amazon-invoices", clientId],
     queryFn: async () => {
@@ -642,6 +641,10 @@ export function AmazonDashboardPage() {
   // ── Derived data ──
   const orders = ordersQuery.data ?? [];
   const returns = returnsQuery.data ?? [];
+  const returnedOrderIds = useMemo(
+    () => new Set((returnsQuery.data ?? []).map((r) => r.amazonOrderId)),
+    [returnsQuery.data],
+  );
   const invoices = invoicesQuery.data ?? [];
   const inventory = inventoryQuery.data ?? [];
   const listings = listingsQuery.data ?? [];
@@ -677,10 +680,13 @@ export function AmazonDashboardPage() {
   const relatedReturnsForOrder = (amazonOrderId: string) =>
     returns.filter((r) => r.amazonOrderId === amazonOrderId);
 
-  // The date range applies to dated records: orders (order date), returns (raised on) and
+  // The date range applies to dated records: orders (order date), returns (by their order's date) and
   // invoices (issue date). Inventory and listings are a current snapshot, so they are not filtered.
   const filteredOrders = useMemo(() => orders.filter((o) => inRange(o.orderDate, range)), [orders, range]);
-  const filteredReturns = useMemo(() => returns.filter((r) => inRange(r.createdAt, range)), [returns, range]);
+  const filteredReturns = useMemo(() => {
+    const orderDates = new Map(orders.map((o) => [o.amazonOrderId, o.orderDate]));
+    return returns.filter((r) => inRange(orderDates.get(r.amazonOrderId) ?? r.createdAt, range));
+  }, [returns, orders, range]);
   const filteredInvoices = useMemo(
     // An invoice without any date is kept rather than hidden.
     () =>
@@ -706,9 +712,9 @@ export function AmazonDashboardPage() {
   const pendingOrders = filteredOrders.filter(
     (o) => o.amazonOrderStatus === "Pending" || o.amazonOrderStatus === "Unshipped",
   ).length;
-  const returnedOrders = filteredOrders.filter((o) => isReturned(o, returnRequestOrders)).length;
+  const returnedOrders = filteredOrders.filter((o) => isReturned(o, returnedOrderIds)).length;
   const shippedOrders = filteredOrders.filter((o) =>
-    ["Shipped", "Delivered"].includes(dashboardStatus(o, returnRequestOrders)),
+    ["Shipped", "Delivered"].includes(dashboardStatus(o, returnedOrderIds)),
   ).length;
   const cancelledOrders = filteredOrders.filter((o) => o.amazonOrderStatus === "Cancelled").length;
 
@@ -728,13 +734,7 @@ export function AmazonDashboardPage() {
 
   // Amazon's inventory feed only covers stock in Amazon's own warehouses (FBA). Stock we ship
   // ourselves is the quantity on each listing. A listing without a quantity is not counted.
-  // An older sync saved some SKUs twice, so only the latest record of each SKU counts.
-  const latestListings = new Map<string, AmazonListing>();
-  for (const l of listings) {
-    const saved = latestListings.get(l.sellerSku);
-    if (!saved || l.lastUpdated > saved.lastUpdated) latestListings.set(l.sellerSku, l);
-  }
-  const ownStock = [...latestListings.values()]
+  const ownStock = listings
     .filter((l) => l.fulfilmentChannel !== "FBA" && l.availableInventory != null)
     .map((l) => l.availableInventory as number);
   const totalInventoryUnits =
@@ -1448,7 +1448,7 @@ export function AmazonDashboardPage() {
                       <ResponsiveContainer width="100%" height="100%">
                         <PieChart>
                           <Pie
-                            data={orderStatusPie(filteredOrders, returnRequestOrders)}
+                            data={orderStatusPie(filteredOrders, returnedOrderIds)}
                             cx="50%"
                             cy="50%"
                             innerRadius={55}
@@ -1458,7 +1458,7 @@ export function AmazonDashboardPage() {
                             nameKey="name"
                             label
                           >
-                            {orderStatusPie(filteredOrders, returnRequestOrders).map((entry, idx) => (
+                            {orderStatusPie(filteredOrders, returnedOrderIds).map((entry, idx) => (
                               <Cell key={`cell-${idx}`} fill={statusFill(entry.name)} />
                             ))}
                           </Pie>
@@ -1479,6 +1479,7 @@ export function AmazonDashboardPage() {
                 viewOrder={viewOrder}
                 loading={ordersQuery.isLoading}
                 invoicesByOrder={invoicesByOrder}
+                returnedOrderIds={returnedOrderIds}
               />
             </TabsContent>
 
@@ -1538,7 +1539,7 @@ export function AmazonDashboardPage() {
                 inventory={inventory}
                 listings={listings}
                 returns={filteredReturns}
-                returnRequestOrders={returnRequestOrders}
+                returnedOrderIds={returnedOrderIds}
                 range={range}
               />
             </TabsContent>
@@ -1584,9 +1585,9 @@ export function AmazonDashboardPage() {
                   <p className="text-slate-900 dark:text-slate-100">{openOrder.orderDate}</p>
                   <p className="text-xs font-medium text-slate-500">Status</p>
                   <span
-                    className={`inline-block px-2 py-1 rounded text-xs font-medium ${statusColor(openOrder.amazonOrderStatus)}`}
+                    className={`inline-block px-2 py-1 rounded text-xs font-medium ${statusColor(dashboardStatus(openOrder, returnedOrderIds))}`}
                   >
-                    {openOrder.amazonOrderStatus}
+                    {dashboardStatus(openOrder, returnedOrderIds)}
                   </span>
                   <p className="text-xs font-medium text-slate-500">Fulfilment</p>
                   <p className="text-slate-900 dark:text-slate-100">{openOrder.fulfilmentType}</p>
@@ -2090,10 +2091,12 @@ function OrdersSection({
   viewOrder,
   loading,
   invoicesByOrder,
+  returnedOrderIds,
 }: {
   orders: AmazonOrder[];
   viewOrder: (o: AmazonOrder) => void;
   loading: boolean;
+  returnedOrderIds: Set<string>;
   invoicesByOrder?: Map<string, AmazonInvoice[]>;
 }) {
   const statuses = [
@@ -2102,6 +2105,7 @@ function OrdersSection({
     "PartiallyShipped",
     "Shipped",
     "Delivered",
+    "Returned",
     "Cancelled",
     "Unfulfillable",
   ];
@@ -2110,7 +2114,7 @@ function OrdersSection({
 
   const filtered = useMemo(() => {
     return orders.filter((o) => {
-      const matchStatus = statusFilter === "all" || o.amazonOrderStatus === statusFilter;
+      const matchStatus = statusFilter === "all" || dashboardStatus(o, returnedOrderIds) === statusFilter;
       const q = search.toLowerCase();
       const matchSearch =
         o.amazonOrderId.toLowerCase().includes(q) ||
@@ -2118,7 +2122,7 @@ function OrdersSection({
         o.amazonSku.toLowerCase().includes(q);
       return matchStatus && matchSearch;
     });
-  }, [orders, statusFilter, search]);
+  }, [orders, statusFilter, search, returnedOrderIds]);
   const pg = usePagination(filtered, 20, { statusFilter, search });
 
   return (
@@ -2199,9 +2203,9 @@ function OrdersSection({
                   <td className="p-3 text-sm">{o.fulfilmentType}</td>
                   <td className="p-3 text-sm">
                     <span
-                      className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold border ${statusColor(o.amazonOrderStatus)}`}
+                      className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold border ${statusColor(dashboardStatus(o, returnedOrderIds))}`}
                     >
-                      {o.amazonOrderStatus}
+                      {dashboardStatus(o, returnedOrderIds)}
                     </span>
                   </td>
                   <td className="p-3 text-sm">
@@ -2629,10 +2633,15 @@ function ReturnsSection({
   const approved = returns.filter(
     (r) => r.returnStatus === "Accepted" || r.returnStatus === "PartiallyAccepted",
   ).length;
-  const completed = returns.filter(
-    (r) => r.returnStatus === "RefundConfirmed" || r.returnStatus === "Completed",
+  const completed = returns.filter((r) =>
+    ["CreditNoteCreated", "RefundConfirmed", "Closed"].includes(r.returnStatus),
   ).length;
   const pg = usePagination(returns, 20);
+  // Amazon's tracking stays "Delivered" when a customer sends goods back later, so such an order is
+  // not on the list. The employee looks it up by its order id.
+  const [lookup, setLookup] = useState("");
+  const lookupId = lookup.trim();
+  const found = lookupId ? orderById.get(lookupId) : undefined;
 
   return (
     <div className="space-y-4">
@@ -2665,7 +2674,7 @@ function ReturnsSection({
           id="ret-completed"
           title="Completed"
           value={completed}
-          subtitle="Refund processed"
+          subtitle="Return finished"
           icon={<FileCheck2 className="w-4 h-4" />}
           color="#10b981"
         />
@@ -2679,6 +2688,34 @@ function ReturnsSection({
         />
       </div>
 
+      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+        <label htmlFor="return-order-lookup" className="text-sm text-slate-600 dark:text-slate-400">
+          Return not in the list?
+        </label>
+        <Input
+          id="return-order-lookup"
+          className="w-64"
+          placeholder="Enter the Amazon Order ID"
+          value={lookup}
+          onChange={(event) => setLookup(event.target.value)}
+        />
+        {found && (
+          <>
+            <span className="text-sm text-slate-500">
+              {found.amazonSku || found.productName} · {shortDate(found.orderDate)}
+            </span>
+            <ReturnCreditNoteCell
+              key={found.amazonOrderId}
+              target={{ channel: "Amazon", orderId: found.amazonOrderId }}
+              shipped={found.amazonOrderStatus === "Shipped"}
+            />
+          </>
+        )}
+        {lookupId && !found && !loading && (
+          <span className="text-sm text-slate-500">No Amazon order with this ID.</span>
+        )}
+      </div>
+
       {loading ? (
         <div className="h-64 flex items-center justify-center">
           <Loader2 className="w-8 h-8" />
@@ -2687,7 +2724,7 @@ function ReturnsSection({
         <EmptyState
           icon={<FileCheck2 className="w-8 h-8 mx-auto mb-3 opacity-40" />}
           title="No returns"
-          subtitle="No return records found. Returns are derived from synced orders."
+          subtitle="No orders in this date range are coming back."
         />
       ) : (
         <TableContainer>
@@ -2696,7 +2733,7 @@ function ReturnsSection({
               <tr>
                 <th className="p-3 text-left text-slate-500 font-medium">Return / Order ID</th>
                 <th className="p-3 text-left text-slate-500 font-medium">Order Date</th>
-                <th className="p-3 text-left text-slate-500 font-medium">Return Date</th>
+                <th className="p-3 text-left text-slate-500 font-medium">Return Seen On</th>
                 <th className="p-3 text-left text-slate-500 font-medium">SKU</th>
                 <th className="p-3 text-left text-slate-500 font-medium">Qty Returned</th>
                 <th className="p-3 text-left text-slate-500 font-medium">Reason</th>
@@ -2724,6 +2761,11 @@ function ReturnsSection({
                     >
                       {r.returnStatus}
                     </span>
+                    {r.amazonTrackingStatus && (
+                      <div className="mt-1 text-xs text-slate-500">
+                        Amazon: {TRACKING_LABEL[r.amazonTrackingStatus] ?? r.amazonTrackingStatus}
+                      </div>
+                    )}
                   </td>
                   <td className="p-3 text-right text-sm font-medium">
                     {r.refundAmount != null ? r.refundAmount.toFixed(2) : "—"}
@@ -3018,20 +3060,20 @@ function AnalyticsSection({
   inventory,
   listings,
   returns,
-  returnRequestOrders,
+  returnedOrderIds,
   range,
 }: {
   orders: AmazonOrder[];
   inventory: AmazonInventory[];
   listings: AmazonListing[];
   returns: AmazonReturn[];
-  returnRequestOrders: Set<string>;
+  returnedOrderIds: Set<string>;
   range: { from: Date; to: Date };
 }) {
   // Orders by status
   const statusCounts = orders.reduce(
     (acc, o) => {
-      const status = dashboardStatus(o, returnRequestOrders);
+      const status = dashboardStatus(o, returnedOrderIds);
       acc[status] = (acc[status] || 0) + 1;
       return acc;
     },
@@ -3053,7 +3095,7 @@ function AnalyticsSection({
     .slice(0, 10)
     .map(([name, value]) => ({ name, value }));
 
-  const returnRate = weeklyReturnRate(orders, returnRequestOrders, range);
+  const returnRate = weeklyReturnRate(orders, returnedOrderIds, range);
   const hasReturnRate = returnRate.some((w) => w.rate !== null);
 
   // Inventory distribution by channel
@@ -3067,7 +3109,8 @@ function AnalyticsSection({
   // Returns by reason
   const reasonCounts = returns.reduce(
     (acc, r) => {
-      acc[r.returnReason || "Unknown"] = (acc[r.returnReason || "Unknown"] || 0) + 1;
+      const reason = r.returnReason || TRACKING_LABEL[r.amazonTrackingStatus ?? ""] || "Unknown";
+      acc[reason] = (acc[reason] || 0) + 1;
       return acc;
     },
     {} as Record<string, number>,
@@ -3619,7 +3662,7 @@ function aggregateDaily(orders: AmazonOrder[], range: { from: Date; to: Date }) 
 }
 
 /** Orders placed in each week that came back, as a share of that week's (non-cancelled) orders. */
-function weeklyReturnRate(orders: AmazonOrder[], returnRequestOrders: Set<string>, range: { from: Date; to: Date }) {
+function weeklyReturnRate(orders: AmazonOrder[], returnedOrderIds: Set<string>, range: { from: Date; to: Date }) {
   const keyOf = (value: string) => format(startOfWeek(parseISO(value), { weekStartsOn: 1 }), "yyyy-MM-dd");
   const map = new Map<string, { orders: number; returns: number }>();
   for (let d = startOfWeek(range.from, { weekStartsOn: 1 }); d <= range.to; d = addDays(d, 7)) {
@@ -3630,7 +3673,7 @@ function weeklyReturnRate(orders: AmazonOrder[], returnRequestOrders: Set<string
     const bucket = map.get(keyOf(o.orderDate));
     if (!bucket) continue;
     bucket.orders += 1;
-    if (isReturned(o, returnRequestOrders)) bucket.returns += 1;
+    if (isReturned(o, returnedOrderIds)) bucket.returns += 1;
   }
   return [...map.entries()].map(([week, v]) => ({
     week,
@@ -3639,10 +3682,10 @@ function weeklyReturnRate(orders: AmazonOrder[], returnRequestOrders: Set<string
   }));
 }
 
-function orderStatusPie(orders: AmazonOrder[], returnRequestOrders: Set<string>) {
+function orderStatusPie(orders: AmazonOrder[], returnedOrderIds: Set<string>) {
   const counts = orders.reduce(
     (acc, o) => {
-      const status = dashboardStatus(o, returnRequestOrders);
+      const status = dashboardStatus(o, returnedOrderIds);
       acc[status] = (acc[status] || 0) + 1;
       return acc;
     },

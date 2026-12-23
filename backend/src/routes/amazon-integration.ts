@@ -1421,6 +1421,11 @@ router.get("/amazon/listings", authMiddleware, async (req: Request, res: Respons
     const clientId = amazonClientId(req);
     const limit = Number(req.query.limit || 100);
     const startKey = req.query.startKey ? JSON.parse(String(req.query.startKey)) : undefined;
+    if (!startKey && limit >= 1000) {
+      // The whole list: one record per SKU, because an older sync saved some SKUs twice.
+      const items = [...(await ListingModel.mapBySku(clientId)).values()].slice(0, limit);
+      return res.json({ success: true, items });
+    }
     const { items, lastKey } = await ListingModel.list(clientId, { limit, exclusiveStartKey: startKey });
     res.json({ success: true, items, lastKey });
   } catch (err: any) {

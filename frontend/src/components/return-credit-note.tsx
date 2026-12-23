@@ -77,7 +77,7 @@ function CreditNoteDialog({ target, onClose }: { target: ReturnRef; onClose: () 
         gstRate: row.gstRate ?? (entry(row.lineNo).gst === "" ? null : Number(entry(row.lineNo).gst)) })) }),
     onSuccess: (result) => {
       toast.success(`Credit note ${result.noteNumber} for ${inr(result.amount)} sent for approval`);
-      for (const key of ["easy-ship-credit-notes", "easy-ship-returns", "easy-ship-inventory", "credit-debit-notes", "checker-notes", "workflow-tasks"]) {
+      for (const key of ["amazon-returns", "easy-ship-credit-notes", "easy-ship-returns", "easy-ship-inventory", "credit-debit-notes", "checker-notes", "workflow-tasks"]) {
         qc.invalidateQueries({ queryKey: [key] });
       }
       onClose();

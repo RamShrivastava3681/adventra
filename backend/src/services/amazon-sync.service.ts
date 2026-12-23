@@ -5,6 +5,7 @@ import * as SyncStatusModel from "../models/marketplace-amazon-sync-status.js";
 import * as InventoryModel from "../models/marketplace-amazon-inventory.js";
 import * as ListingModel from "../models/marketplace-amazon-listing.js";
 import * as ReturnModel from "../models/marketplace-amazon-return.js";
+import { COMING_BACK_STATUSES } from "./amazon-return.service.js";
 import * as RefundModel from "../models/marketplace-amazon-refund.js";
 import * as InvoiceModel from "../models/marketplace-amazon-invoice-record.js";
 import { parseAmazonReportTable, normalizeInvoiceReportRows, type ParsedAmazonInvoice } from "../lib/amazon-report-parser.js";
@@ -1015,147 +1016,52 @@ export class AmazonSyncService {
     }
   }
 
+  /**
+   * Amazon has no returns feed in the Orders API, but the orders sync keeps each order's Easy Ship
+   * tracking status. An order whose parcel is coming back gets one return record; no Amazon call is made.
+   */
   private async syncReturns(clientId: string, traceId?: string): Promise<SyncResult> {
     const log = new AmazonDebugLogger({ traceId, clientId }).child({ module: "returns" });
     const startTime = nowISO();
     const startMs = Date.now();
-    const lastAttemptedAt = startTime;
-
     await SyncStatusModel.markSyncing({ clientId, module: "returns" });
-    log.info({ operation: "syncReturns", stage: "before", config: { startTime } });
-
-    // Amazon SP-API does not expose a standalone "Get Returns" endpoint for all
-    // seller accounts. Returns are surfaced through the Orders API: orders with
-    // status Canceled / Unshipped / Pending represent potential customer returns.
-    // We fetch those orders live from Amazon, then pull each order's items via the
-    // Order Items API to build real return records — never from local/mock data.
-    const returnStatuses = ["Canceled", "Unshipped", "Pending"];
-    let totalReceived = 0;
-    let totalParsed = 0;
-    let totalInserted = 0;
-    let nextToken: string | null = null;
-    let lastUpdatedAfter = null;
-    let pages = 0;
-    // Filled once on the first page (see below), then reused for every order.
-    let existingReturns: Map<string, ReturnModel.MarketplaceAmazonReturn> | undefined;
-
-    const existing = await SyncStatusModel.findByClientAndModule(clientId, "returns");
-    if (existing?.lastCursor) lastUpdatedAfter = existing.lastCursor;
-    else lastUpdatedAfter = defaultLookback();
-
-    log.info({
-      operation: "syncReturns",
-      stage: "before",
-      config: { returnStatuses, lookback: lastUpdatedAfter, pageSize: 100 },
-      note: "Returns are derived from Orders API. No standalone Get Returns endpoint for all accounts.",
-    });
-
+    let received = 0;
+    let inserted = 0;
+    let updated = 0;
+    const finish = async (status: SyncResult["status"], message: string | null, code: string | null, errorClassification: any) => {
+      const durationMs = Date.now() - startMs;
+      await SyncStatusModel.upsert({ clientId, module: "returns", status, lastSyncAt: nowISO(), lastAttemptedAt: startTime,
+        ...(message ? { error: message, errorCode: code } : { lastSuccessfulAt: nowISO() }),
+        recordsSynced: inserted + updated, recordsReceived: received, recordsProcessed: received, recordsInserted: inserted,
+        recordsUpdated: updated, recordsSkipped: 0, recordsRejected: 0, errorClassification, durationMs, paginationCount: 1 });
+      return this._result("returns", status, received, received, inserted, updated, 0, 0, inserted + updated, null, message, code, startTime, nowISO(), durationMs, 1);
+    };
     try {
-      do {
-        pages += 1;
-        log.debug({
-          operation: "syncReturns",
-          stage: "pagination",
-          config: { page: pages, nextToken: nextToken ? "[present]" : null, lastUpdatedAfter },
-        });
-
-        const resp = await amazonSpApi.getOrders({
-          lastUpdatedAfter,
-          orderStatuses: returnStatuses,
-          maxResults: 100,
-          nextToken: nextToken || undefined,
-          traceId,
-          clientId,
-          sellerId: config.amazon.sellerId,
-        });
-
-        // Orders API v0 returns { payload: { Orders, NextToken } }.
-        const body = spApiBody(resp);
-        const orders = Array.isArray(body.Orders) ? body.Orders : [];
-        nextToken = spApiNextToken(resp);
-        totalReceived += orders.length;
-        log.info({
-          operation: "syncReturns",
-          stage: "pagination.after",
-          config: { page: pages, recordsReceived: orders.length, nextPage: Boolean(nextToken), totalReceived },
-        });
-
-        // Read the client's returns once per run (all pages), not once per order.
-        existingReturns ??= await ReturnModel.mapByAmazonOrderId(clientId);
-
-        for (const order of orders) {
-          const amazonOrderId = order.AmazonOrderId;
-          const existingReturn = existingReturns.get(amazonOrderId);
-          if (existingReturn) continue;
-
-          totalParsed += 1;
-          let quantityReturned = 0;
-          let sku = "";
-          let asin: string | null = null;
-          let productName = "";
-          try {
-            const itemsResp = await amazonSpApi.getOrderItems({ amazonOrderId, traceId, clientId, sellerId: config.amazon.sellerId });
-            const orderItems = spApiBody(itemsResp).OrderItems;
-            const items = Array.isArray(orderItems) ? orderItems : [];
-            quantityReturned = items.reduce((sum: number, it: any) => sum + Number(it.QuantityOrdered ?? it.Quantity ?? 0), 0);
-            const first = items[0] ?? {};
-            sku = first.SellerSKU || "";
-            asin = first.ASIN || null;
-            productName = first.Title || "";
-          } catch {
-            quantityReturned = Number(order.NumberOfItems || 0);
-          }
-
-          const createdReturn = await ReturnModel.create({
-            clientId,
-            amazonOrderId,
-            whizunikSalesOrderId: "",
-            amazonReturnId: null,
-            returnStatus: "ReturnInitiated",
-            quantityReturned,
-            quantityAccepted: 0,
-            quantityDamaged: 0,
-            quantityMissing: 0,
-            returnReason: null,
-            conditionDescription: null,
-            refundStatus: order.OrderStatus?.toLowerCase() === "refunded" ? "Processed" : "Pending",
-          } as any);
-          // Same order on a later page of this run must not create a second return.
-          if (createdReturn) existingReturns.set(amazonOrderId, createdReturn as ReturnModel.MarketplaceAmazonReturn);
-          totalInserted += 1;
+      const [orders, existing] = await Promise.all([OrderModel.list(clientId), ReturnModel.mapByAmazonOrderId(clientId)]);
+      for (const order of orders) {
+        const tracking = order.amazonOrderStatus !== "Cancelled" && COMING_BACK_STATUSES.includes(order.easyShipStatus ?? "")
+          ? order.easyShipStatus! : null;
+        const saved = existing.get(order.amazonOrderId);
+        if (tracking) received += 1;
+        if (saved && (saved.amazonTrackingStatus ?? null) !== tracking) {
+          await ReturnModel.update(saved.id, { amazonTrackingStatus: tracking,
+            ...(tracking && !saved.returnSeenAt ? { returnSeenAt: nowISO() } : {}) });
+          updated += 1;
+        } else if (!saved && tracking) {
+          existing.set(order.amazonOrderId, await ReturnModel.create({
+            clientId, amazonOrderId: order.amazonOrderId, whizunikSalesOrderId: "", amazonReturnId: null, returnStatus: "ReturnInitiated",
+            quantityReturned: order.quantity, quantityAccepted: 0, quantityDamaged: 0, quantityMissing: 0,
+            returnReason: null, conditionDescription: null, sku: order.amazonSku || null, amazonTrackingStatus: tracking,
+          }));
+          inserted += 1;
         }
-      } while (nextToken);
-
-      const endMs = Date.now();
-      // Determine status: EMPTY if 0 records received from Amazon
-      const status = totalReceived === 0 ? "EMPTY" : "Synchronized";
-      const dashboardStatus = totalReceived === 0 ? "EMPTY" : "SUCCESS";
-      await SyncStatusModel.upsert({ clientId, module: "returns", status, lastSyncAt: nowISO(), lastAttemptedAt, lastSuccessfulAt: totalReceived > 0 ? nowISO() : null, recordsSynced: totalInserted, recordsReceived: totalReceived, recordsProcessed: totalParsed, recordsInserted: totalInserted, recordsUpdated: 0, recordsSkipped: 0, recordsRejected: 0, errorClassification: totalReceived === 0 ? "EMPTY_RESPONSE" : "SYNC_SUCCESS", durationMs: endMs - startMs, paginationCount: pages });
-      log.info({
-        operation: "syncReturns",
-        stage: "after",
-        durationMs: endMs - startMs,
-        recordsReceived: totalReceived,
-        recordsParsed: totalParsed,
-        recordsInserted: totalInserted,
-        config: { pages, status, dashboardStatus },
-      });
-      return this._result("returns", status, totalReceived, totalParsed, totalInserted, 0, 0, 0, totalInserted, null, null, null, startTime, nowISO(), endMs - startMs, pages);
+      }
+      log.info({ operation: "syncReturns", stage: "after", durationMs: Date.now() - startMs, recordsReceived: received, recordsInserted: inserted });
+      return await finish("Synchronized", null, null, "SYNC_SUCCESS");
     } catch (err: any) {
-      const endMs = Date.now();
       const { status, code, message } = classifyError(err);
-      const { classification } = amazonApplicationStatus.classifyAmazonError(err, undefined, message);
-      log.error({
-        operation: "syncReturns",
-        stage: "error",
-        durationMs: endMs - startMs,
-        errorCode: code,
-        errorMessage: message,
-        recordsReceived: totalReceived,
-        errorClassification: classification,
-      });
-      await SyncStatusModel.upsert({ clientId, module: "returns", status, lastSyncAt: nowISO(), lastAttemptedAt, recordsSynced: totalInserted, recordsReceived: totalReceived, recordsProcessed: totalParsed, recordsInserted: totalInserted, recordsUpdated: 0, recordsSkipped: 0, recordsRejected: 0, error: message, errorCode: code, errorClassification: classification, durationMs: endMs - startMs, paginationCount: pages });
-      return this._result("returns", status, totalReceived, totalParsed, totalInserted, 0, 0, 0, totalInserted, null, message, code, startTime, nowISO(), endMs - startMs, pages);
+      log.error({ operation: "syncReturns", stage: "error", durationMs: Date.now() - startMs, errorCode: code, errorMessage: message, recordsReceived: received });
+      return finish(status as SyncResult["status"], message, code, amazonApplicationStatus.classifyAmazonError(err, undefined, message).classification);
     }
   }
 
