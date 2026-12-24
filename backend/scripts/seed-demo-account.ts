@@ -1,5 +1,6 @@
 import * as db from "../src/dynamodb.js";
 import * as Product from "../src/models/product.js";
+import * as SkuMaster from "../src/models/sku-master.js";
 import * as Debtor from "../src/models/debtor.js";
 import * as Supplier from "../src/models/supplier.js";
 import * as StockMovement from "../src/models/stock-movement.js";
@@ -20,52 +21,358 @@ const TODAY = db.todayDate();
 let count = 0;
 function log(s: string) { console.log(s); count++; }
 
-/* ─── Products ─── */
+/* ─── SKU Masters (category, gender, color, size) ─── */
 
-const PRODUCTS = [
-  { sku: "DEMO-BACKPACK-35", name: "Demo Ridgeback 35L Trekking Backpack", category: "Backpacks", gender: "Unisex", brand: "DemoOutdoors", size: "35L", color: "Slate Grey", model: "Ridgeback-35", unitOfMeasure: "piece", barcode: "8901234501001", hsnCode: "42029200", gstRate: 18, unitCost: 1400, unitPrice: 2450, mrp: 3299, reorderLevel: 20, maxStock: 300, leadTimeDays: 15, safetyStockDays: 30 },
-  { sku: "DEMO-JACKET-NAVY", name: "Demo Stormproof Shell Jacket", category: "Apparel", gender: "Unisex", brand: "DemoOutdoors", size: "M", color: "Navy", model: "StormShell-2026", unitOfMeasure: "piece", barcode: "8901234501002", hsnCode: "62014090", gstRate: 18, unitCost: 2200, unitPrice: 3899, mrp: 4999, reorderLevel: 15, maxStock: 200, leadTimeDays: 20, safetyStockDays: 30 },
-  { sku: "DEMO-SHIRT-OLIVE", name: "Demo Quick-Dry Trekking Shirt", category: "Apparel", gender: "Unisex", brand: "DemoOutdoors", size: "L", color: "Olive", model: "QuickDry-TS", unitOfMeasure: "piece", barcode: "8901234501003", hsnCode: "61099090", gstRate: 5, unitCost: 450, unitPrice: 899, mrp: 1199, reorderLevel: 40, maxStock: 500, leadTimeDays: 10, safetyStockDays: 30 },
-  { sku: "DEMO-BOTTLE-750", name: "Demo Insulated Steel Bottle 750ml", category: "Accessories", gender: "Unisex", brand: "DemoOutdoors", size: "750ml", color: "Steel", model: "AquaSteel-750", unitOfMeasure: "piece", barcode: "8901234501004", hsnCode: "73239390", gstRate: 18, unitCost: 320, unitPrice: 649, mrp: 899, reorderLevel: 50, maxStock: 600, leadTimeDays: 12, safetyStockDays: 30 },
-  { sku: "DEMO-CAP-BLACK", name: "Demo Trekking Cap", category: "Accessories", gender: "Unisex", brand: "DemoOutdoors", size: "One Size", color: "Black", model: "TrekCap-2026", unitOfMeasure: "piece", barcode: "8901234501005", hsnCode: "65050090", gstRate: 18, unitCost: 150, unitPrice: 349, mrp: 499, reorderLevel: 60, maxStock: 800, leadTimeDays: 10, safetyStockDays: 30 },
+type SkuMasterDef = { type: SkuMaster.SkuMasterType; name: string; code: string; sizeSystem?: string | null };
+type SkuMasterRef = { id: string; name: string; code: string; type: SkuMaster.SkuMasterType };
+
+const SKU_MASTERS: SkuMasterDef[] = [
+  // Categories
+  { type: "category", name: "Backpacks", code: "DEMO-CAT-BACKPACKS" },
+  { type: "category", name: "Apparel", code: "DEMO-CAT-APPAREL" },
+  { type: "category", name: "Accessories", code: "DEMO-CAT-ACCESSORIES" },
+  // Genders
+  { type: "gender", name: "Unisex", code: "DEMO-GENDER-UNISEX" },
+  { type: "gender", name: "Men", code: "DEMO-GENDER-MEN" },
+  { type: "gender", name: "Women", code: "DEMO-GENDER-WOMEN" },
+  // Colors
+  { type: "color", name: "Slate Grey", code: "DEMO-COLOR-SLATE-GREY" },
+  { type: "color", name: "Navy", code: "DEMO-COLOR-NAVY" },
+  { type: "color", name: "Olive", code: "DEMO-COLOR-OLIVE" },
+  { type: "color", name: "Steel", code: "DEMO-COLOR-STEEL" },
+  { type: "color", name: "Black", code: "DEMO-COLOR-BLACK" },
+  // Sizes
+  { type: "size", name: "35L", code: "DEMO-SIZE-35L", sizeSystem: "Custom" },
+  { type: "size", name: "M", code: "DEMO-SIZE-M", sizeSystem: "Custom" },
+  { type: "size", name: "L", code: "DEMO-SIZE-L", sizeSystem: "Custom" },
+  { type: "size", name: "750ml", code: "DEMO-SIZE-750ML", sizeSystem: "Custom" },
+  { type: "size", name: "One Size", code: "DEMO-SIZE-ONE-SIZE", sizeSystem: "Custom" },
+];
+
+let mastersByType: Record<SkuMaster.SkuMasterType, SkuMasterRef[]> = {
+  category: [], gender: [], color: [], size: [],
+};
+
+async function seedSkuMasters() {
+  log("--- Seeding SKU Masters ---");
+  const existing = await SkuMaster.list(CLIENT_ID);
+  const existingCodes = new Set((existing as any[]).map((m: any) => m.code));
+
+  for (const def of SKU_MASTERS) {
+    if (existingCodes.has(def.code)) {
+      log(`  skip: ${def.code} already exists`);
+      const m = (existing as any[]).find((x: any) => x.code === def.code);
+      mastersByType[def.type].push({ id: m.id, name: m.name, code: m.code, type: def.type });
+      continue;
+    }
+    const created = await SkuMaster.create({
+      clientId: CLIENT_ID,
+      masterType: def.type,
+      name: def.name,
+      code: def.code,
+      sizeSystem: def.sizeSystem,
+    });
+    mastersByType[def.type].push({ id: created.id, name: created.name, code: created.code, type: def.type });
+    log(`  created: ${def.type} ${def.code} — ${def.name}`);
+  }
+}
+
+/* ─── Products: Parent → Colour → Size hierarchy ─── */
+
+type ProductHierarchy = {
+  parentSku: string;
+  parentName: string;
+  categoryCode: string;
+  genderCode: string;
+  unitOfMeasure: string;
+  unitCost: number;
+  unitPrice: number;
+  mrp: number;
+  hsnCode: string;
+  gstRate: number;
+  reorderLevel: number;
+  maxStock: number;
+  leadTimeDays: number;
+  safetyStockDays: number;
+  colours: Array<{
+    colorCode: string;
+    colorName: string;
+    sizes: Array<{ sizeCode: string; sizeName: string; qty: number }>;
+  }>;
+};
+
+const HIERARCHY: ProductHierarchy[] = [
+  {
+    parentSku: "DEMO-BACKPACK-35",
+    parentName: "Demo Ridgeback 35L Trekking Backpack",
+    categoryCode: "DEMO-CAT-BACKPACKS",
+    genderCode: "DEMO-GENDER-UNISEX",
+    unitOfMeasure: "piece",
+    unitCost: 1400,
+    unitPrice: 2450,
+    mrp: 3299,
+    hsnCode: "42029200",
+    gstRate: 18,
+    reorderLevel: 20,
+    maxStock: 300,
+    leadTimeDays: 15,
+    safetyStockDays: 30,
+    colours: [
+      {
+        colorCode: "DEMO-COLOR-SLATE-GREY",
+        colorName: "Slate Grey",
+        sizes: [{ sizeCode: "DEMO-SIZE-35L", sizeName: "35L", qty: 226 }],
+      },
+    ],
+  },
+  {
+    parentSku: "DEMO-JACKET-NAVY",
+    parentName: "Demo Stormproof Shell Jacket",
+    categoryCode: "DEMO-CAT-APPAREL",
+    genderCode: "DEMO-GENDER-UNISEX",
+    unitOfMeasure: "piece",
+    unitCost: 2200,
+    unitPrice: 3899,
+    mrp: 4999,
+    hsnCode: "62014090",
+    gstRate: 18,
+    reorderLevel: 15,
+    maxStock: 200,
+    leadTimeDays: 20,
+    safetyStockDays: 30,
+    colours: [
+      {
+        colorCode: "DEMO-COLOR-NAVY",
+        colorName: "Navy",
+        sizes: [{ sizeCode: "DEMO-SIZE-M", sizeName: "M", qty: 174 }],
+      },
+    ],
+  },
+  {
+    parentSku: "DEMO-SHIRT-OLIVE",
+    parentName: "Demo Quick-Dry Trekking Shirt",
+    categoryCode: "DEMO-CAT-APPAREL",
+    genderCode: "DEMO-GENDER-UNISEX",
+    unitOfMeasure: "piece",
+    unitCost: 450,
+    unitPrice: 899,
+    mrp: 1199,
+    hsnCode: "61099090",
+    gstRate: 5,
+    reorderLevel: 40,
+    maxStock: 500,
+    leadTimeDays: 10,
+    safetyStockDays: 30,
+    colours: [
+      {
+        colorCode: "DEMO-COLOR-OLIVE",
+        colorName: "Olive",
+        sizes: [{ sizeCode: "DEMO-SIZE-L", sizeName: "L", qty: 200 }],
+      },
+    ],
+  },
+  {
+    parentSku: "DEMO-BOTTLE-750",
+    parentName: "Demo Insulated Steel Bottle 750ml",
+    categoryCode: "DEMO-CAT-ACCESSORIES",
+    genderCode: "DEMO-GENDER-UNISEX",
+    unitOfMeasure: "piece",
+    unitCost: 320,
+    unitPrice: 649,
+    mrp: 899,
+    hsnCode: "73239390",
+    gstRate: 18,
+    reorderLevel: 50,
+    maxStock: 600,
+    leadTimeDays: 12,
+    safetyStockDays: 30,
+    colours: [
+      {
+        colorCode: "DEMO-COLOR-STEEL",
+        colorName: "Steel",
+        sizes: [{ sizeCode: "DEMO-SIZE-750ML", sizeName: "750ml", qty: 230 }],
+      },
+    ],
+  },
+  {
+    parentSku: "DEMO-CAP-BLACK",
+    parentName: "Demo Trekking Cap",
+    categoryCode: "DEMO-CAT-ACCESSORIES",
+    genderCode: "DEMO-GENDER-UNISEX",
+    unitOfMeasure: "piece",
+    unitCost: 150,
+    unitPrice: 349,
+    mrp: 499,
+    hsnCode: "65050090",
+    gstRate: 18,
+    reorderLevel: 60,
+    maxStock: 800,
+    leadTimeDays: 10,
+    safetyStockDays: 30,
+    colours: [
+      {
+        colorCode: "DEMO-COLOR-BLACK",
+        colorName: "Black",
+        sizes: [{ sizeCode: "DEMO-SIZE-ONE-SIZE", sizeName: "One Size", qty: 231 }],
+      },
+    ],
+  },
 ];
 
 async function seedProducts() {
-  log("--- Seeding Products ---");
+  log("--- Seeding Products (Parent → Colour → Size hierarchy) ---");
   const existing = await Product.list(CLIENT_ID);
   const existingSkus = new Set((existing as any[]).map((p: any) => p.sku?.toUpperCase()));
-  for (const p of PRODUCTS) {
-    if (existingSkus.has(p.sku.toUpperCase())) {
-      log(`  skip: ${p.sku} already exists`);
+
+  for (const h of HIERARCHY) {
+    const category = mastersByType.category.find((m) => m.code === h.categoryCode);
+    const gender = mastersByType.gender.find((m) => m.code === h.genderCode);
+
+    // ── Parent product ──
+    if (existingSkus.has(h.parentSku.toUpperCase())) {
+      log(`  skip: parent ${h.parentSku} already exists`);
       continue;
     }
-    await Product.create({
+
+    const parent = await Product.create({
       clientId: CLIENT_ID,
-      sku: p.sku,
-      name: p.name,
-      description: `${p.name} — demo stock item`,
-      category: p.category,
-      gender: p.gender,
-      brand: p.brand,
-      size: p.size,
-      color: p.color,
-      model: p.model,
-      unitOfMeasure: p.unitOfMeasure,
-      barcode: p.barcode,
+      sku: h.parentSku,
+      name: h.parentName,
+      description: `${h.parentName} — master SKU (add colours and sizes below)`,
+      category: category?.name || h.categoryCode,
+      gender: gender?.name || h.genderCode,
+      brand: "DemoOutdoors",
+      unitOfMeasure: h.unitOfMeasure,
+      barcode: `8901234501${HIERARCHY.indexOf(h) + 1}0`,
       barcodeType: "EAN-13",
       unitsPerCarton: 10,
-      unitPrice: p.unitPrice,
-      unitCost: p.unitCost,
-      mrp: p.mrp,
-      hsnCode: p.hsnCode,
-      gstRate: p.gstRate,
-      reorderLevel: p.reorderLevel,
-      maxStock: p.maxStock,
-      leadTimeDays: p.leadTimeDays,
-      safetyStockDays: p.safetyStockDays,
+      unitPrice: h.unitPrice,
+      unitCost: h.unitCost,
+      mrp: h.mrp,
+      hsnCode: h.hsnCode,
+      gstRate: h.gstRate,
+      reorderLevel: h.reorderLevel,
+      maxStock: h.maxStock,
+      leadTimeDays: h.leadTimeDays,
+      safetyStockDays: h.safetyStockDays,
       status: "active",
+      skuLevel: "parent",
+      categoryMasterId: category?.id || null,
+      genderMasterId: gender?.id || null,
     }, ACTOR);
-    log(`  created: ${p.sku} — ${p.name}`);
+    log(`  created parent: ${h.parentSku} — ${h.parentName}`);
+
+    // ── Colour variants under parent ──
+    for (const c of h.colours) {
+      const colorMaster = mastersByType.color.find((m) => m.code === c.colorCode);
+      const colorSku = `${h.parentSku}-${c.colorName.toUpperCase().replace(/\s+/g, "")}`;
+      if (existingSkus.has(colorSku.toUpperCase())) {
+        log(`    skip: colour ${colorSku} already exists`);
+        continue;
+      }
+      const colourProduct = await Product.create({
+        clientId: CLIENT_ID,
+        sku: colorSku,
+        name: `${h.parentName} — ${c.colorName}`,
+        description: `${h.parentName} in ${c.colorName}`,
+        category: category?.name || h.categoryCode,
+        gender: gender?.name || h.genderCode,
+        brand: "DemoOutdoors",
+        color: c.colorName,
+        unitOfMeasure: h.unitOfMeasure,
+        barcode: `8901234501${HIERARCHY.indexOf(h) + 1}1`,
+        barcodeType: "EAN-13",
+        unitsPerCarton: 10,
+        unitPrice: h.unitPrice,
+        unitCost: h.unitCost,
+        mrp: h.mrp,
+        hsnCode: h.hsnCode,
+        gstRate: h.gstRate,
+        reorderLevel: h.reorderLevel,
+        maxStock: h.maxStock,
+        leadTimeDays: h.leadTimeDays,
+        safetyStockDays: h.safetyStockDays,
+        status: "active",
+        skuLevel: "color",
+        parentId: parent.id,
+        categoryMasterId: category?.id || null,
+        genderMasterId: gender?.id || null,
+        colorMasterId: colorMaster?.id || null,
+      }, ACTOR);
+      log(`    created colour: ${colorSku} — ${c.colorName}`);
+
+      // ── Size variants under colour ──
+      for (const s of c.sizes) {
+        const sizeMaster = mastersByType.size.find((m) => m.code === s.sizeCode);
+        const sizeSku = `${colorSku}-${s.sizeName.toUpperCase().replace(/\s+/g, "")}`;
+        if (existingSkus.has(sizeSku.toUpperCase())) {
+          log(`      skip: size variant ${sizeSku} already exists`);
+          continue;
+        }
+        const sizeVariant = await Product.create({
+          clientId: CLIENT_ID,
+          sku: sizeSku,
+          name: `${h.parentName} — ${c.colorName} / ${s.sizeName}`,
+          description: `${h.parentName} in ${c.colorName}, size ${s.sizeName}`,
+          category: category?.name || h.categoryCode,
+          gender: gender?.name || h.genderCode,
+          brand: "DemoOutdoors",
+          color: c.colorName,
+          size: s.sizeName,
+          unitOfMeasure: h.unitOfMeasure,
+          barcode: `8901234501${HIERARCHY.indexOf(h) + 1}2`,
+          barcodeType: "EAN-13",
+          unitsPerCarton: 10,
+          unitPrice: h.unitPrice,
+          unitCost: h.unitCost,
+          mrp: h.mrp,
+          hsnCode: h.hsnCode,
+          gstRate: h.gstRate,
+          reorderLevel: h.reorderLevel,
+          maxStock: h.maxStock,
+          leadTimeDays: h.leadTimeDays,
+          safetyStockDays: h.safetyStockDays,
+          status: "active",
+          skuLevel: "variant",
+          parentId: colourProduct.id,
+          categoryMasterId: category?.id || null,
+          genderMasterId: gender?.id || null,
+          colorMasterId: colorMaster?.id || null,
+          sizeMasterId: sizeMaster?.id || null,
+        }, ACTOR);
+        log(`      created size variant: ${sizeSku} — ${s.sizeName}`);
+
+        // Opening stock for the size variant
+        const existingMovements = await StockMovement.list(CLIENT_ID);
+        const hasOpening = existingMovements.some(
+          (m: any) => m.productId === sizeVariant.id && m.reason === "Opening stock" && m.status === "confirmed"
+        );
+        if (!hasOpening) {
+          await StockMovement.create({
+            clientId: CLIENT_ID,
+            productId: sizeVariant.id,
+            direction: "in",
+            itemName: sizeVariant.name,
+            sku: sizeVariant.sku,
+            quantity: s.qty,
+            unit: h.unitOfMeasure,
+            unitCost: h.unitCost,
+            warehouse: "Central Warehouse",
+            reason: "Opening stock",
+            linkedDocumentNumber: `OPEN-${sizeSku}`,
+            status: "confirmed",
+            notes: "Opening stock for demo account",
+            movementDate: TODAY,
+            createdById: ACTOR.id,
+            createdByName: ACTOR.email,
+            confirmedById: ACTOR.id,
+            confirmedByName: ACTOR.email,
+            confirmedAt: db.nowISO(),
+          });
+          log(`        opening stock: ${s.qty} x ${sizeSku}`);
+        }
+      }
+    }
   }
 }
 
@@ -530,6 +837,7 @@ async function seedAmazonData(products: any[]) {
 async function main() {
   console.log(`Seeding demo data for client ${CLIENT_ID}\n`);
 
+  await seedSkuMasters();
   await seedProducts();
   await seedDebtors();
   await seedSuppliers();
@@ -538,7 +846,7 @@ async function main() {
   const debtors = (await Debtor.list()) as any[];
   const suppliers = (await Supplier.list()) as any[];
 
-  await seedOpeningStock(products);
+  // Opening stock is created inside seedProducts() for each size variant.
   await seedPurchaseOrders(suppliers, products);
   await seedGoodsPOs(suppliers, products);
   await seedGoodsSOs(debtors, products);

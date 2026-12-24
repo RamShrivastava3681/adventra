@@ -414,15 +414,36 @@ export function WarehousePage() {
   // ── Inventory on hand per product (confirmed movements + catalogue) ──
   const inventoryRows = useMemo(() => {
     const products = Array.isArray(productsQ.data) ? productsQ.data : [];
+
+    // Reserved stock: sum of (ordered_qty − dispatched_qty) per product
+    // across open SOs where stock is still reserved (not yet dispatched).
+    const reservedByProduct = new Map<string, number>();
+    for (const o of orders) {
+      const st = String(o.status ?? o.workflow_status ?? "").toLowerCase();
+      if (!["confirmed", "warehouse_pending", "partially_dispatched"].includes(st)) continue;
+      for (const l of o.lines ?? []) {
+        const pending = Number(l.ordered_qty) - Number(l.dispatched_qty ?? 0);
+        if (pending > 0 && l.product_id) {
+          reservedByProduct.set(
+            l.product_id,
+            (reservedByProduct.get(l.product_id) ?? 0) + pending,
+          );
+        }
+      }
+    }
+
     return products
       .map((p) => {
         const stockOnHand = stockByProduct.get(p.id) ?? 0;
+        const reserved = reservedByProduct.get(p.id) ?? 0;
         return {
           id: p.id,
           sku: p.sku ?? null,
           name: p.name ?? "",
           unit: p.unitOfMeasure ?? p.unit_of_measure ?? "unit",
           stockOnHand,
+          reserved,
+          available: Math.max(0, stockOnHand - reserved),
           unitCost: Number(p.unitCost ?? p.unit_cost ?? 0),
         };
       })
@@ -431,7 +452,7 @@ export function WarehousePage() {
           String(a.sku ?? "").localeCompare(String(b.sku ?? "")) ||
           String(a.name ?? "").localeCompare(String(b.name ?? "")),
       );
-  }, [productsQ.data, stockByProduct]);
+  }, [productsQ.data, stockByProduct, orders]);
 
   // ── Order sign-off queue (hard gate: only approved SOs can be dispatched) ──
   const signoffOrders = orders
@@ -668,6 +689,7 @@ export function WarehousePage() {
     { id: "pickpack", label: "Pick & pack", icon: PackageCheck, count: pickOrders.filter((o) => !o.marketplace_dispatch).length, total: pickOrders.length, todo: "still to pick, pack and dispatch" },
     { id: "ready", label: "Ready to dispatch", icon: Truck, count: readyOrders.length + readyInvoices.length, total: readyOrders.length + readyInvoices.length, todo: "ready to dispatch" },
     { id: "dispatches", label: "Dispatches", icon: Truck, count: openDispatches.length, total: dispatches.length, todo: "not yet delivered" },
+    { id: "inventory", label: "Inventory", icon: Boxes },
     ...(canWrite
       ? [{ id: "manual", label: "Manual movement", icon: PackagePlus } as const]
       : []),
@@ -1484,7 +1506,82 @@ export function WarehousePage() {
           </Card>
         )}
 
-        {/* Movement-reports tab removed — Overview, orders, readiness, dispatches and movements only. */}
+        {tab === "inventory" && (
+          <div className="space-y-6">
+            <Card title={`Inventory${inventoryRows.length ? ` (${inventoryRows.length} SKUs)` : ""}`}>
+              {productsQ.isLoading ? (
+                <TableSkeleton rows={5} />
+              ) : inventoryRows.length === 0 ? (
+                <EmptyState
+                  icon={<Boxes className="h-5 w-5" />}
+                  title="No products yet"
+                  description="Add products in the catalogue to track inventory here."
+                />
+              ) : (
+                <div className="-mx-5 overflow-x-auto table-wrap">
+                  <table className="w-full text-sm">
+                    <thead className="text-xs uppercase tracking-widest text-muted-foreground">
+                      <tr className="border-b border-border">
+                        <th className="px-5 py-3 text-left font-normal">SKU</th>
+                        <th className="px-5 py-3 text-left font-normal">Product</th>
+                        <th className="px-3 py-3 text-right font-normal">Unit</th>
+                        <th className="px-3 py-3 text-right font-normal">On Hand</th>
+                        <th className="px-3 py-3 text-right font-normal">Reserved</th>
+                        <th className="px-3 py-3 text-right font-normal">Available</th>
+                        <th className="px-3 py-3 text-right font-normal">Unit Cost</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/50">
+                      {inventoryRows.map((r) => (
+                        <tr key={r.id} className="hover:bg-muted/30">
+                          <td className="px-5 py-3 text-sm font-mono text-foreground">{r.sku ?? "—"}</td>
+                          <td className="px-5 py-3 text-sm">{r.name}</td>
+                          <td className="px-3 py-3 text-right text-sm text-muted-foreground">{r.unit}</td>
+                          <td className="px-3 py-3 text-right text-sm font-semibold">{r.stockOnHand.toLocaleString()}</td>
+                          <td className="px-3 py-3 text-right text-sm font-semibold text-sem-attention">{r.reserved.toLocaleString()}</td>
+                          <td className="px-3 py-3 text-right text-sm font-semibold">
+                            {r.available === 0 ? (
+                              <span className="text-sem-error">0</span>
+                            ) : (
+                              r.available < 10 ? (
+                                <span className="text-sem-attention">{r.available.toLocaleString()}</span>
+                              ) : (
+                                <span className="text-sem-success">{r.available.toLocaleString()}</span>
+                              )
+                            )}
+                          </td>
+                          <td className="px-3 py-3 text-right text-sm text-muted-foreground">
+                            ₹{r.unitCost.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot>
+                      <tr className="border-t border-border bg-muted/30">
+                        <td className="px-5 py-3 text-xs font-semibold text-muted-foreground" colSpan={3}>
+                          Totals
+                        </td>
+                        <td className="px-3 py-3 text-right text-xs font-semibold text-foreground">
+                          {inventoryRows.reduce((s, r) => s + r.stockOnHand, 0).toLocaleString()}
+                        </td>
+                        <td className="px-3 py-3 text-right text-xs font-semibold text-sem-attention">
+                          {inventoryRows.reduce((s, r) => s + r.reserved, 0).toLocaleString()}
+                        </td>
+                        <td className="px-3 py-3 text-right text-xs font-semibold text-foreground">
+                          {inventoryRows.reduce((s, r) => s + r.available, 0).toLocaleString()}
+                        </td>
+                        <td className="px-3 py-3 text-right text-xs text-muted-foreground">—</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              )}
+            </Card>
+            <p className="text-[10px] text-muted-foreground">
+              Reserved = ordered − dispatched on open sales orders (confirmed / pending / partially dispatched). Available = on hand − reserved.
+            </p>
+          </div>
+        )}
       </div>
     </div>
   );
