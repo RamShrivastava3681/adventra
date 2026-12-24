@@ -62,6 +62,10 @@ export interface MarketplaceAmazonReturn {
   damagedDispositionAt?: string | null;
   damagedDispositionNotes?: string | null;
   closedAt?: string | null;
+  /** Easy Ship status that says the parcel is coming back (set by the returns sync). */
+  amazonTrackingStatus?: string | null;
+  /** When the sync first saw the parcel coming back. */
+  returnSeenAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -129,6 +133,8 @@ export async function create(
     creditNoteId: data.creditNoteId ?? null,
     refundReference: data.refundReference ?? null,
     refundStatus: data.refundStatus ?? "Pending",
+    ...(data.sku ? { sku: data.sku } : {}),
+    ...(data.amazonTrackingStatus ? { amazonTrackingStatus: data.amazonTrackingStatus, returnSeenAt: now } : {}),
     createdAt: now,
     updatedAt: now,
   };
@@ -153,6 +159,20 @@ export async function update(id: string, updates: Partial<MarketplaceAmazonRetur
  */
 export async function mapByAmazonOrderId(clientId: string): Promise<Map<string, MarketplaceAmazonReturn>> {
   const byOrder = new Map<string, MarketplaceAmazonReturn>();
+  for (const r of await listAll(clientId)) if (!byOrder.has(r.amazonOrderId)) byOrder.set(r.amazonOrderId, r);
+  return byOrder;
+}
+
+/** Someone entered this return or worked on it; false for a record only the Amazon sync has touched. */
+export function isWorkedOn(r: MarketplaceAmazonReturn): boolean {
+  return Boolean(r.amazonReturnId || r.whizunikSalesOrderId || r.returnReason || r.conditionDescription
+    || r.returnNumber || r.creditNoteId || r.refundReference || r.checkerId
+    || r.quantityAccepted || r.quantityDamaged || r.quantityMissing) || r.returnStatus !== "ReturnInitiated";
+}
+
+/** Every return record a client has, newest first, across all pages. */
+export async function listAll(clientId: string): Promise<MarketplaceAmazonReturn[]> {
+  const all: MarketplaceAmazonReturn[] = [];
   let startKey: Record<string, any> | undefined;
   do {
     const { items, lastKey } = await db.queryByGSI1(clientId, {
@@ -161,12 +181,10 @@ export async function mapByAmazonOrderId(clientId: string): Promise<Map<string, 
       reverse: true,
       exclusiveStartKey: startKey,
     });
-    for (const r of items as MarketplaceAmazonReturn[]) {
-      if (!byOrder.has(r.amazonOrderId)) byOrder.set(r.amazonOrderId, r);
-    }
+    all.push(...(items as MarketplaceAmazonReturn[]));
     startKey = lastKey;
   } while (startKey);
-  return byOrder;
+  return all;
 }
 
 /** Finds a return by Amazon Order ID across ALL of the client's returns (not just the newest 500). */

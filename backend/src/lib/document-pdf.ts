@@ -86,13 +86,12 @@ const INK = {
 
 function money(n: number | null | undefined): string {
   const v = Number(n ?? 0);
-  if (!Number.isFinite(v)) return "₹0.00";
-  return v.toLocaleString("en-US", {
-    style: "currency",
-    currency: "INR",
+  // The built-in PDF fonts have no rupee sign (it prints as a stray "1").
+  const amount = (Number.isFinite(v) ? Math.abs(v) : 0).toLocaleString("en-IN", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
+  return `${v < 0 ? "-" : ""}Rs. ${amount}`;
 }
 
 function fmtDate(d: string | null | undefined): string {
@@ -427,6 +426,8 @@ function drawFooters(doc: PDFKit.PDFDocument): void {
   const range = doc.bufferedPageRange();
   for (let i = range.start; i < range.start + range.count; i++) {
     doc.switchToPage(i);
+    // Text below the bottom margin would otherwise start a new, blank page.
+    doc.page.margins.bottom = 0;
     doc.save();
     doc
       .font("Helvetica")
@@ -735,11 +736,11 @@ export function buildInvoicePdf(data: InvoicePdfData): Promise<Buffer> {
     if (data.soNumber) meta.push(["SO", data.soNumber]);
     if (data.poNumber) meta.push(["PO", data.poNumber]);
     for (const [k, v] of meta) {
-      doc.text(`${k}: `, PAGE.margin + CONTENT_WIDTH - 210, y, { width: 48 });
+      doc.text(`${k}: `, PAGE.margin + CONTENT_WIDTH - 210, y, { width: 80 });
       doc
         .font("Helvetica-Bold")
         .fillColor(INV_INK.slate900)
-        .text(v, PAGE.margin + CONTENT_WIDTH - 162, y, { width: 162, align: "right" });
+        .text(v, PAGE.margin + CONTENT_WIDTH - 130, y, { width: 130, align: "right" });
       doc.font("Helvetica").fillColor(INV_INK.slate600);
       y += 13;
     }
@@ -933,6 +934,8 @@ export function buildInvoicePdf(data: InvoicePdfData): Promise<Buffer> {
     const range = doc.bufferedPageRange();
     for (let i = range.start; i < range.start + range.count; i++) {
       doc.switchToPage(i);
+      // Text below the bottom margin would otherwise start a new, blank page.
+      doc.page.margins.bottom = 0;
       doc.save();
       doc.font("Helvetica").fontSize(7.5).fillColor(INV_INK.slate400);
       doc.text(
@@ -2598,9 +2601,9 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
       const PH = 841.89;
       const CW = PW - M * 2;
       const BOT = PH - M;
-      const FOOTER_RESERVED_HEIGHT = 170;
+      const FOOTER_RESERVED_HEIGHT = 60;
       const CONTENT_BOTTOM = PH - FOOTER_RESERVED_HEIGHT;
-      const doc = new PDFDocument({ size: "A4", margins: { top: M, bottom: M, left: M, right: M } });
+      const doc = new PDFDocument({ size: "A4", margins: { top: M, bottom: M, left: M, right: M }, bufferPages: true });
       const chunks: Buffer[] = [];
       doc.on("data", (c: Buffer) => chunks.push(c));
       doc.on("end", () => resolve(Buffer.concat(chunks)));
@@ -2803,8 +2806,8 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
         return ty + HEAD_H;
       };
 
-      /** Repeated page header (company name, invoice no/date, buyer name + table headings). */
-      const drawRepeatedHeader = (ty: number): number => {
+      /** Repeated page header (company name, invoice no/date, buyer name; table headings only when item rows follow). */
+      const drawRepeatedHeader = (ty: number, withItemHead = true): number => {
         currentPageHasBody = true;
         doc.font(FB).fontSize(9).fillColor(TALLY.ink);
         doc.text(data.seller.name || "", M, ty, { width: CW });
@@ -2822,7 +2825,7 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
         ny += 15;
         doc.moveTo(M, ny).lineTo(PW - M, ny).strokeColor(TALLY.ink).lineWidth(0.5).stroke();
         ny += 8;
-        return drawInvHead(ny);
+        return withItemHead ? drawInvHead(ny) : ny;
       };
 
       y = drawInvHead(y);
@@ -2860,7 +2863,7 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
         doc.addPage();
         totalPages++;
         currentPageHasBody = false;
-        y = drawRepeatedHeader(M);
+        y = drawRepeatedHeader(M, false);
       }
       currentPageHasBody = true;
       finalSectionDrawn = true;
@@ -2882,10 +2885,10 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
       {
         const h = 15;
         const labelW = C.sno + C.desc + C.hsn;
-        const qtyW = C.qty + C.rateIncl + C.rate + C.per;
+        const qtyW = C.qty + C.rateIncl + C.rate + C.gstRate + C.per;
         cell(M, y, labelW, h, "Total", { font: FB, size: 8, align: "right", fill: TALLY.headGray });
         cell(M + labelW, y, qtyW, h, `${tallyNum(data.totalQty)} ${data.totalQtyUnit}`, { font: FB, size: 8, align: "right", fill: TALLY.headGray });
-        cell(M + labelW + qtyW, y, C.amt, h, `₹ ${tallyNum(data.grandTotal)}`, { font: FB, size: 8, align: "right", fill: TALLY.headGray });
+        cell(M + labelW + qtyW, y, C.amt, h, `Rs. ${tallyNum(data.grandTotal)}`, { font: FB, size: 8, align: "right", fill: TALLY.headGray });
         y += h;
       }
 
@@ -3181,6 +3184,8 @@ export function buildInvoiceTallyPdf(data: TallyInvoiceData & { __calc: InvoiceC
       const range = doc.bufferedPageRange();
       for (let i = range.start; i < range.start + range.count; i++) {
         doc.switchToPage(i);
+        // Text below the bottom margin would otherwise start a new, blank page.
+        doc.page.margins.bottom = 0;
         doc.save();
         doc.font(F).fontSize(7).fillColor(TALLY.ink);
         doc.text(`${data.number} · ${data.seller.name || ""}`, M, PH - 52, { width: CW * 0.75 });
@@ -3325,11 +3330,22 @@ export function goodsPOToPdfData(
     .slice(0, 8);
 
   const textOf = (v: unknown): string => (v === null || v === undefined ? "" : String(v).trim());
-  const lines: GoodsPOPdfLine[] = ((po.lines ?? []) as any[]).map((l: any, i: number) => {
+  // Supplier prices include GST, so a line is quantity x price. Older orders added GST
+  // on top; their stored total shows it, and those keep printing price + GST.
+  const poLines = (po.lines ?? []) as any[];
+  const lineBase = (l: any): number =>
+    Number(l.lineTotal ?? l.line_total ??
+      (Number(l.orderedQty ?? l.ordered_qty ?? 0) || 0) * (Number(l.unitPrice ?? l.unit_price ?? 0) || 0)) || 0;
+  const plainTotal = poLines.reduce((x, l) => x + lineBase(l), 0);
+  const plusGstTotal = poLines.reduce((x, l) => x + lineBase(l) * (1 + (Number(l.gstRate ?? l.gst_rate) || 0) / 100), 0);
+  const storedTotal = Number(po.grandTotal ?? po.grand_total ?? plainTotal) - (Number(po.freight) || 0);
+  const gstOnTop = Math.abs(storedTotal - plusGstTotal) < Math.abs(storedTotal - plainTotal);
+
+  const lines: GoodsPOPdfLine[] = poLines.map((l: any, i: number) => {
     const quantity = Number(l.orderedQty ?? l.ordered_qty ?? 0) || 0;
     const unitPrice = Number(l.unitPrice ?? l.unit_price ?? 0) || 0;
     const gstRate = l.gstRate ?? l.gst_rate ?? null;
-    const gst = Number(gstRate) || 0;
+    const factor = 1 + (Number(gstRate) || 0) / 100;
     // Item code: first non-blank of sku / productCode / itemCode (camel or
     // snake). `??` alone keeps "" and hides the fallback, so use `||`.
     const productCode =
@@ -3344,10 +3360,10 @@ export function goodsPOToPdfData(
       size: sizeOf(l),
       color: textOf(l.color) || textOf(l.colour),
       quantity,
-      unitPrice,
+      unitPrice: gstOnTop ? unitPrice : r2(unitPrice / factor),
       gstRate,
-      ppInclGst: r2(unitPrice * (1 + gst / 100)),
-      amount: r2(Number(l.lineTotal ?? l.line_total ?? quantity * unitPrice) * (1 + gst / 100)),
+      ppInclGst: r2(gstOnTop ? unitPrice * factor : unitPrice),
+      amount: r2(gstOnTop ? lineBase(l) * factor : lineBase(l)),
     };
   });
 
@@ -4335,11 +4351,11 @@ export function buildPurchaseInvoicePdf(data: PurchaseInvoicePdfData): Promise<B
     if (data.grnNumber) meta.push(["Goods receipt", data.grnNumber]);
     if (data.paymentTerms) meta.push(["Payment terms", data.paymentTerms]);
     for (const [k, v] of meta) {
-      doc.text(`${k}: `, PAGE.margin + CONTENT_WIDTH - 210, y, { width: 48 });
+      doc.text(`${k}: `, PAGE.margin + CONTENT_WIDTH - 210, y, { width: 80 });
       doc
         .font("Helvetica-Bold")
         .fillColor(INV_INK.slate900)
-        .text(v, PAGE.margin + CONTENT_WIDTH - 162, y, { width: 162, align: "right" });
+        .text(v, PAGE.margin + CONTENT_WIDTH - 130, y, { width: 130, align: "right" });
       doc.font("Helvetica").fillColor(INV_INK.slate600);
       y += 13;
     }
@@ -4578,6 +4594,8 @@ export function buildPurchaseInvoicePdf(data: PurchaseInvoicePdfData): Promise<B
     const range = doc.bufferedPageRange();
     for (let i = range.start; i < range.start + range.count; i++) {
       doc.switchToPage(i);
+      // Text below the bottom margin would otherwise start a new, blank page.
+      doc.page.margins.bottom = 0;
       doc.save();
       doc.font("Helvetica").fontSize(7.5).fillColor(INV_INK.slate400);
       doc.text(

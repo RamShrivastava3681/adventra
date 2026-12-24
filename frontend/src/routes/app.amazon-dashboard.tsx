@@ -208,6 +208,8 @@ interface AmazonOrder {
   currency: string;
   fulfilmentType: string;
   amazonOrderStatus: string;
+  /** Amazon Easy Ship tracking status, e.g. PickedUp, Delivered, ReturningToSeller. */
+  easyShipStatus?: string | null;
   invoiceStatus: string;
   taxInformation?: any;
   deliveryAddress?: any;
@@ -270,6 +272,8 @@ interface AmazonReturn {
   refundStatus: string;
   refundAmount?: number;
   sku?: string | null;
+  /** Easy Ship status when Amazon's tracking shows the parcel coming back. */
+  amazonTrackingStatus?: string | null;
   createdAt: string;
 }
 
@@ -341,6 +345,7 @@ function parseRange(
 ): { from: Date; to: Date } {
   const now = new Date();
   let from: Date;
+  let to = endOfDay(now);
   switch (label) {
     case "Today":
       from = startOfDay(now);
@@ -348,6 +353,7 @@ function parseRange(
     case "Yesterday": {
       const y = subDays(now, 1);
       from = startOfDay(y);
+      to = endOfDay(y);
       break;
     }
     case "Last 7 days":
@@ -362,16 +368,14 @@ function parseRange(
     case "This month":
       from = new Date(now.getFullYear(), now.getMonth(), 1);
       break;
-    case "Last month": {
-      const lm = subDays(now, 1);
-      from = new Date(lm.getFullYear(), lm.getMonth(), 1);
+    case "Last month":
+      from = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      to = endOfDay(new Date(now.getFullYear(), now.getMonth(), 0));
       break;
-    }
     default:
       from = customFrom ? parseISO(customFrom) : startOfDay(subDays(now, 29));
+      if (customTo) to = endOfDay(parseISO(customTo));
   }
-  let to = endOfDay(now);
-  if (customTo) to = endOfDay(parseISO(customTo));
   return { from, to };
 }
 
@@ -412,6 +416,33 @@ function statusFill(status: string) {
 }
 
 const isCancelled = (o: AmazonOrder) => (o.amazonOrderStatus || "").toLowerCase().includes("cancel");
+
+/** Easy Ship statuses of a parcel that is coming back, or has come back, to the seller. */
+const COMING_BACK = ["RejectedByBuyer", "Undeliverable", "ReturningToSeller", "ReturnedToSeller"];
+
+/**
+ * An order that really came back: Amazon's tracking says so, or it is on the returns list
+ * (a return entered in WhizUnik, or an order credited from the Returns tab).
+ */
+const isReturned = (o: AmazonOrder, returnedOrderIds: Set<string>) =>
+  !isCancelled(o) &&
+  (["Returned", "Refunded"].includes(o.amazonOrderStatus) ||
+    COMING_BACK.includes(o.easyShipStatus ?? "") ||
+    returnedOrderIds.has(o.amazonOrderId));
+
+/** Amazon keeps "Shipped" on an order that comes back, so returned orders get their own status. */
+const dashboardStatus = (o: AmazonOrder, returnedOrderIds: Set<string>) =>
+  isReturned(o, returnedOrderIds) ? "Returned" : o.amazonOrderStatus;
+
+const TRACKING_LABEL: Record<string, string> = {
+  RejectedByBuyer: "Rejected by buyer",
+  Undeliverable: "Could not be delivered",
+  ReturningToSeller: "On the way back",
+  ReturnedToSeller: "Returned to seller",
+};
+
+/** Same limit as the Myntra, AJIO and Shopify dashboards. */
+const LOW_STOCK = 5;
 
 function shortDate(value: string | null | undefined) {
   if (!value) return "—";
@@ -610,6 +641,10 @@ export function AmazonDashboardPage() {
   // ── Derived data ──
   const orders = ordersQuery.data ?? [];
   const returns = returnsQuery.data ?? [];
+  const returnedOrderIds = useMemo(
+    () => new Set((returnsQuery.data ?? []).map((r) => r.amazonOrderId)),
+    [returnsQuery.data],
+  );
   const invoices = invoicesQuery.data ?? [];
   const inventory = inventoryQuery.data ?? [];
   const listings = listingsQuery.data ?? [];
@@ -645,10 +680,13 @@ export function AmazonDashboardPage() {
   const relatedReturnsForOrder = (amazonOrderId: string) =>
     returns.filter((r) => r.amazonOrderId === amazonOrderId);
 
-  // The date range applies to dated records: orders (order date), returns (raised on) and
+  // The date range applies to dated records: orders (order date), returns (by their order's date) and
   // invoices (issue date). Inventory and listings are a current snapshot, so they are not filtered.
   const filteredOrders = useMemo(() => orders.filter((o) => inRange(o.orderDate, range)), [orders, range]);
-  const filteredReturns = useMemo(() => returns.filter((r) => inRange(r.createdAt, range)), [returns, range]);
+  const filteredReturns = useMemo(() => {
+    const orderDates = new Map(orders.map((o) => [o.amazonOrderId, o.orderDate]));
+    return returns.filter((r) => inRange(orderDates.get(r.amazonOrderId) ?? r.createdAt, range));
+  }, [returns, orders, range]);
   const filteredInvoices = useMemo(
     // An invoice without any date is kept rather than hidden.
     () =>
@@ -674,8 +712,10 @@ export function AmazonDashboardPage() {
   const pendingOrders = filteredOrders.filter(
     (o) => o.amazonOrderStatus === "Pending" || o.amazonOrderStatus === "Unshipped",
   ).length;
-  const shippedOrders = filteredOrders.filter((o) => o.amazonOrderStatus === "Shipped").length;
-  const deliveredOrders = filteredOrders.filter((o) => o.amazonOrderStatus === "Delivered").length;
+  const returnedOrders = filteredOrders.filter((o) => isReturned(o, returnedOrderIds)).length;
+  const shippedOrders = filteredOrders.filter((o) =>
+    ["Shipped", "Delivered"].includes(dashboardStatus(o, returnedOrderIds)),
+  ).length;
   const cancelledOrders = filteredOrders.filter((o) => o.amazonOrderStatus === "Cancelled").length;
 
   // Sales figures leave out cancelled orders.
@@ -692,16 +732,22 @@ export function AmazonDashboardPage() {
   const inactiveListings =
     listingsAgg.inactive ?? listings.filter((l) => l.listingStatus !== "Active").length;
 
+  // Amazon's inventory feed only covers stock in Amazon's own warehouses (FBA). Stock we ship
+  // ourselves is the quantity on each listing. A listing without a quantity is not counted.
+  const ownStock = listings
+    .filter((l) => l.fulfilmentChannel !== "FBA" && l.availableInventory != null)
+    .map((l) => l.availableInventory as number);
   const totalInventoryUnits =
-    inventoryAgg.totalUnits ?? inventory.reduce((s, i) => s + i.totalQuantity, 0);
+    (inventoryAgg.totalUnits ?? inventory.reduce((s, i) => s + i.totalQuantity, 0)) +
+    ownStock.reduce((sum, units) => sum + units, 0);
   const lowStockProducts =
-    inventoryAgg.lowStock ?? inventory.filter((i) => i.stockStatus === "LowStock").length;
+    (inventoryAgg.lowStock ?? inventory.filter((i) => i.stockStatus === "LowStock").length) +
+    ownStock.filter((units) => units > 0 && units <= LOW_STOCK).length;
   const outOfStockProducts =
-    inventoryAgg.outOfStock ?? inventory.filter((i) => i.stockStatus === "OutOfStock").length;
+    (inventoryAgg.outOfStock ?? inventory.filter((i) => i.stockStatus === "OutOfStock").length) +
+    ownStock.filter((units) => units <= 0).length;
 
-  const pendingReturns = returns.filter((r) => r.returnStatus === "ReturnInitiated").length;
-  const totalReturns = returns.length;
-  const returnRate = totalOrders > 0 ? (totalReturns / totalOrders) * 100 : 0;
+  const returnRate = soldOrders.length > 0 ? (returnedOrders / soldOrders.length) * 100 : 0;
 
   const kpis: KpiStat[] = [
     {
@@ -733,11 +779,11 @@ export function AmazonDashboardPage() {
       color: "#3b82f6",
     },
     {
-      title: "Delivered Orders",
-      value: deliveredOrders,
-      subtitle: "Customer delivered",
-      icon: <CheckCircle className="w-4 h-4" />,
-      color: "#10b981",
+      title: "Returned Orders",
+      value: returnedOrders,
+      subtitle: "Coming back or returned",
+      icon: <ArrowRightLeft className="w-4 h-4" />,
+      color: "#dc2626",
     },
     {
       title: "Cancelled Orders",
@@ -801,13 +847,6 @@ export function AmazonDashboardPage() {
       subtitle: "Not buyable",
       icon: <XCircle className="w-4 h-4" />,
       color: "#dc2626",
-    },
-    {
-      title: "Pending Returns",
-      value: pendingReturns,
-      subtitle: "Return cases open",
-      icon: <ArrowRightLeft className="w-4 h-4" />,
-      color: "#f59e0b",
     },
     {
       title: "Return Rate",
@@ -1274,18 +1313,18 @@ export function AmazonDashboardPage() {
                         {shippedOrders}
                       </div>
                       <div className="text-[11px] text-blue-600/80 dark:text-blue-400/70 mt-0.5">
-                        In transit
+                        Sent to customer
                       </div>
                     </div>
-                    <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/60 dark:border-emerald-900/40">
-                      <div className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 text-xs font-medium">
-                        <CheckCircle className="w-3.5 h-3.5" /> Delivered
+                    <div className="p-3 rounded-xl bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200/60 dark:border-rose-900/40">
+                      <div className="flex items-center gap-1.5 text-rose-700 dark:text-rose-400 text-xs font-medium">
+                        <ArrowRightLeft className="w-3.5 h-3.5" /> Returned
                       </div>
-                      <div className="mt-1.5 text-2xl font-bold text-emerald-900 dark:text-emerald-100">
-                        {deliveredOrders}
+                      <div className="mt-1.5 text-2xl font-bold text-rose-900 dark:text-rose-100">
+                        {returnedOrders}
                       </div>
-                      <div className="text-[11px] text-emerald-600/80 dark:text-emerald-400/70 mt-0.5">
-                        Customer received
+                      <div className="text-[11px] text-rose-600/80 dark:text-rose-400/70 mt-0.5">
+                        Coming back or returned
                       </div>
                     </div>
                     <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800">
@@ -1319,7 +1358,7 @@ export function AmazonDashboardPage() {
                         <Warehouse className="w-3.5 h-3.5" /> Stock
                       </div>
                       <div className="mt-1.5 text-2xl font-bold text-slate-900 dark:text-slate-100">
-                        {totalInventoryUnits}
+                        {totalInventoryUnits.toLocaleString()}
                       </div>
                       <div className="text-[11px] text-slate-500 mt-0.5">Total units</div>
                     </div>
@@ -1331,7 +1370,7 @@ export function AmazonDashboardPage() {
                         {lowStockProducts}
                       </div>
                       <div className="text-[11px] text-amber-600/80 dark:text-amber-400/70 mt-0.5">
-                        Needs reorder
+                        {LOW_STOCK} units or less
                       </div>
                     </div>
                     <div className="p-3 rounded-xl bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200/60 dark:border-rose-900/40">
@@ -1353,7 +1392,7 @@ export function AmazonDashboardPage() {
                         {returnRate.toFixed(1)}%
                       </div>
                       <div className="text-[11px] text-slate-500 mt-0.5">
-                        {pendingReturns} pending cases
+                        {returnedOrders} of {soldOrders.length} orders
                       </div>
                     </div>
                   </div>
@@ -1409,7 +1448,7 @@ export function AmazonDashboardPage() {
                       <ResponsiveContainer width="100%" height="100%">
                         <PieChart>
                           <Pie
-                            data={orderStatusPie(filteredOrders)}
+                            data={orderStatusPie(filteredOrders, returnedOrderIds)}
                             cx="50%"
                             cy="50%"
                             innerRadius={55}
@@ -1419,7 +1458,7 @@ export function AmazonDashboardPage() {
                             nameKey="name"
                             label
                           >
-                            {orderStatusPie(filteredOrders).map((entry, idx) => (
+                            {orderStatusPie(filteredOrders, returnedOrderIds).map((entry, idx) => (
                               <Cell key={`cell-${idx}`} fill={statusFill(entry.name)} />
                             ))}
                           </Pie>
@@ -1440,6 +1479,7 @@ export function AmazonDashboardPage() {
                 viewOrder={viewOrder}
                 loading={ordersQuery.isLoading}
                 invoicesByOrder={invoicesByOrder}
+                returnedOrderIds={returnedOrderIds}
               />
             </TabsContent>
 
@@ -1499,6 +1539,7 @@ export function AmazonDashboardPage() {
                 inventory={inventory}
                 listings={listings}
                 returns={filteredReturns}
+                returnedOrderIds={returnedOrderIds}
                 range={range}
               />
             </TabsContent>
@@ -1544,9 +1585,9 @@ export function AmazonDashboardPage() {
                   <p className="text-slate-900 dark:text-slate-100">{openOrder.orderDate}</p>
                   <p className="text-xs font-medium text-slate-500">Status</p>
                   <span
-                    className={`inline-block px-2 py-1 rounded text-xs font-medium ${statusColor(openOrder.amazonOrderStatus)}`}
+                    className={`inline-block px-2 py-1 rounded text-xs font-medium ${statusColor(dashboardStatus(openOrder, returnedOrderIds))}`}
                   >
-                    {openOrder.amazonOrderStatus}
+                    {dashboardStatus(openOrder, returnedOrderIds)}
                   </span>
                   <p className="text-xs font-medium text-slate-500">Fulfilment</p>
                   <p className="text-slate-900 dark:text-slate-100">{openOrder.fulfilmentType}</p>
@@ -2050,10 +2091,12 @@ function OrdersSection({
   viewOrder,
   loading,
   invoicesByOrder,
+  returnedOrderIds,
 }: {
   orders: AmazonOrder[];
   viewOrder: (o: AmazonOrder) => void;
   loading: boolean;
+  returnedOrderIds: Set<string>;
   invoicesByOrder?: Map<string, AmazonInvoice[]>;
 }) {
   const statuses = [
@@ -2062,6 +2105,7 @@ function OrdersSection({
     "PartiallyShipped",
     "Shipped",
     "Delivered",
+    "Returned",
     "Cancelled",
     "Unfulfillable",
   ];
@@ -2070,7 +2114,7 @@ function OrdersSection({
 
   const filtered = useMemo(() => {
     return orders.filter((o) => {
-      const matchStatus = statusFilter === "all" || o.amazonOrderStatus === statusFilter;
+      const matchStatus = statusFilter === "all" || dashboardStatus(o, returnedOrderIds) === statusFilter;
       const q = search.toLowerCase();
       const matchSearch =
         o.amazonOrderId.toLowerCase().includes(q) ||
@@ -2078,7 +2122,7 @@ function OrdersSection({
         o.amazonSku.toLowerCase().includes(q);
       return matchStatus && matchSearch;
     });
-  }, [orders, statusFilter, search]);
+  }, [orders, statusFilter, search, returnedOrderIds]);
   const pg = usePagination(filtered, 20, { statusFilter, search });
 
   return (
@@ -2159,9 +2203,9 @@ function OrdersSection({
                   <td className="p-3 text-sm">{o.fulfilmentType}</td>
                   <td className="p-3 text-sm">
                     <span
-                      className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold border ${statusColor(o.amazonOrderStatus)}`}
+                      className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold border ${statusColor(dashboardStatus(o, returnedOrderIds))}`}
                     >
-                      {o.amazonOrderStatus}
+                      {dashboardStatus(o, returnedOrderIds)}
                     </span>
                   </td>
                   <td className="p-3 text-sm">
@@ -2589,10 +2633,15 @@ function ReturnsSection({
   const approved = returns.filter(
     (r) => r.returnStatus === "Accepted" || r.returnStatus === "PartiallyAccepted",
   ).length;
-  const completed = returns.filter(
-    (r) => r.returnStatus === "RefundConfirmed" || r.returnStatus === "Completed",
+  const completed = returns.filter((r) =>
+    ["CreditNoteCreated", "RefundConfirmed", "Closed"].includes(r.returnStatus),
   ).length;
   const pg = usePagination(returns, 20);
+  // Amazon's tracking stays "Delivered" when a customer sends goods back later, so such an order is
+  // not on the list. The employee looks it up by its order id.
+  const [lookup, setLookup] = useState("");
+  const lookupId = lookup.trim();
+  const found = lookupId ? orderById.get(lookupId) : undefined;
 
   return (
     <div className="space-y-4">
@@ -2625,7 +2674,7 @@ function ReturnsSection({
           id="ret-completed"
           title="Completed"
           value={completed}
-          subtitle="Refund processed"
+          subtitle="Return finished"
           icon={<FileCheck2 className="w-4 h-4" />}
           color="#10b981"
         />
@@ -2639,6 +2688,34 @@ function ReturnsSection({
         />
       </div>
 
+      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+        <label htmlFor="return-order-lookup" className="text-sm text-slate-600 dark:text-slate-400">
+          Return not in the list?
+        </label>
+        <Input
+          id="return-order-lookup"
+          className="w-64"
+          placeholder="Enter the Amazon Order ID"
+          value={lookup}
+          onChange={(event) => setLookup(event.target.value)}
+        />
+        {found && (
+          <>
+            <span className="text-sm text-slate-500">
+              {found.amazonSku || found.productName} · {shortDate(found.orderDate)}
+            </span>
+            <ReturnCreditNoteCell
+              key={found.amazonOrderId}
+              target={{ channel: "Amazon", orderId: found.amazonOrderId }}
+              shipped={found.amazonOrderStatus === "Shipped"}
+            />
+          </>
+        )}
+        {lookupId && !found && !loading && (
+          <span className="text-sm text-slate-500">No Amazon order with this ID.</span>
+        )}
+      </div>
+
       {loading ? (
         <div className="h-64 flex items-center justify-center">
           <Loader2 className="w-8 h-8" />
@@ -2647,7 +2724,7 @@ function ReturnsSection({
         <EmptyState
           icon={<FileCheck2 className="w-8 h-8 mx-auto mb-3 opacity-40" />}
           title="No returns"
-          subtitle="No return records found. Returns are derived from synced orders."
+          subtitle="No orders in this date range are coming back."
         />
       ) : (
         <TableContainer>
@@ -2656,7 +2733,7 @@ function ReturnsSection({
               <tr>
                 <th className="p-3 text-left text-slate-500 font-medium">Return / Order ID</th>
                 <th className="p-3 text-left text-slate-500 font-medium">Order Date</th>
-                <th className="p-3 text-left text-slate-500 font-medium">Return Date</th>
+                <th className="p-3 text-left text-slate-500 font-medium">Return Seen On</th>
                 <th className="p-3 text-left text-slate-500 font-medium">SKU</th>
                 <th className="p-3 text-left text-slate-500 font-medium">Qty Returned</th>
                 <th className="p-3 text-left text-slate-500 font-medium">Reason</th>
@@ -2684,6 +2761,11 @@ function ReturnsSection({
                     >
                       {r.returnStatus}
                     </span>
+                    {r.amazonTrackingStatus && (
+                      <div className="mt-1 text-xs text-slate-500">
+                        Amazon: {TRACKING_LABEL[r.amazonTrackingStatus] ?? r.amazonTrackingStatus}
+                      </div>
+                    )}
                   </td>
                   <td className="p-3 text-right text-sm font-medium">
                     {r.refundAmount != null ? r.refundAmount.toFixed(2) : "—"}
@@ -2978,18 +3060,21 @@ function AnalyticsSection({
   inventory,
   listings,
   returns,
+  returnedOrderIds,
   range,
 }: {
   orders: AmazonOrder[];
   inventory: AmazonInventory[];
   listings: AmazonListing[];
   returns: AmazonReturn[];
+  returnedOrderIds: Set<string>;
   range: { from: Date; to: Date };
 }) {
   // Orders by status
   const statusCounts = orders.reduce(
     (acc, o) => {
-      acc[o.amazonOrderStatus] = (acc[o.amazonOrderStatus] || 0) + 1;
+      const status = dashboardStatus(o, returnedOrderIds);
+      acc[status] = (acc[status] || 0) + 1;
       return acc;
     },
     {} as Record<string, number>,
@@ -3010,7 +3095,7 @@ function AnalyticsSection({
     .slice(0, 10)
     .map(([name, value]) => ({ name, value }));
 
-  const returnRate = weeklyReturnRate(orders, returns, range);
+  const returnRate = weeklyReturnRate(orders, returnedOrderIds, range);
   const hasReturnRate = returnRate.some((w) => w.rate !== null);
 
   // Inventory distribution by channel
@@ -3024,7 +3109,8 @@ function AnalyticsSection({
   // Returns by reason
   const reasonCounts = returns.reduce(
     (acc, r) => {
-      acc[r.returnReason || "Unknown"] = (acc[r.returnReason || "Unknown"] || 0) + 1;
+      const reason = r.returnReason || TRACKING_LABEL[r.amazonTrackingStatus ?? ""] || "Unknown";
+      acc[reason] = (acc[reason] || 0) + 1;
       return acc;
     },
     {} as Record<string, number>,
@@ -3147,7 +3233,7 @@ function AnalyticsSection({
       <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs mt-6 lg:mt-0">
         <h2 className="font-bold text-slate-900 dark:text-slate-100 mb-4">Return Rate Over Time</h2>
         <p className="-mt-3 mb-3 text-xs text-slate-500 dark:text-slate-400">
-          Returns raised each week as a share of that week's orders (cancelled orders excluded).
+          Orders of each week that came back, as a share of that week's orders (cancelled orders excluded).
         </p>
         {hasReturnRate ? (
           <div className="h-56 w-full">
@@ -3575,8 +3661,8 @@ function aggregateDaily(orders: AmazonOrder[], range: { from: Date; to: Date }) 
   return [...map.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, v]) => ({ date, ...v }));
 }
 
-/** Returns raised in each week as a share of that week's (non-cancelled) orders. */
-function weeklyReturnRate(orders: AmazonOrder[], returns: AmazonReturn[], range: { from: Date; to: Date }) {
+/** Orders placed in each week that came back, as a share of that week's (non-cancelled) orders. */
+function weeklyReturnRate(orders: AmazonOrder[], returnedOrderIds: Set<string>, range: { from: Date; to: Date }) {
   const keyOf = (value: string) => format(startOfWeek(parseISO(value), { weekStartsOn: 1 }), "yyyy-MM-dd");
   const map = new Map<string, { orders: number; returns: number }>();
   for (let d = startOfWeek(range.from, { weekStartsOn: 1 }); d <= range.to; d = addDays(d, 7)) {
@@ -3585,12 +3671,9 @@ function weeklyReturnRate(orders: AmazonOrder[], returns: AmazonReturn[], range:
   for (const o of orders) {
     if (isCancelled(o) || !inRange(o.orderDate, range)) continue;
     const bucket = map.get(keyOf(o.orderDate));
-    if (bucket) bucket.orders += 1;
-  }
-  for (const r of returns) {
-    if (!inRange(r.createdAt, range)) continue;
-    const bucket = map.get(keyOf(r.createdAt));
-    if (bucket) bucket.returns += 1;
+    if (!bucket) continue;
+    bucket.orders += 1;
+    if (isReturned(o, returnedOrderIds)) bucket.returns += 1;
   }
   return [...map.entries()].map(([week, v]) => ({
     week,
@@ -3599,10 +3682,11 @@ function weeklyReturnRate(orders: AmazonOrder[], returns: AmazonReturn[], range:
   }));
 }
 
-function orderStatusPie(orders: AmazonOrder[]) {
+function orderStatusPie(orders: AmazonOrder[], returnedOrderIds: Set<string>) {
   const counts = orders.reduce(
     (acc, o) => {
-      acc[o.amazonOrderStatus] = (acc[o.amazonOrderStatus] || 0) + 1;
+      const status = dashboardStatus(o, returnedOrderIds);
+      acc[status] = (acc[status] || 0) + 1;
       return acc;
     },
     {} as Record<string, number>,

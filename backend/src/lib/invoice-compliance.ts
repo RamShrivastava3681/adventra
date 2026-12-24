@@ -175,6 +175,11 @@ export function validateInvoiceCompliance(
       supplierStateCode && supplierStateCode === supplyState.code
         ? Math.round((split.gstAmount / 2) * 100) / 100
         : 0;
+    // Only a same-state sale has SGST; an interstate sale carries the whole tax as IGST.
+    const sgstAmount =
+      supplierStateCode && supplierStateCode === supplyState.code
+        ? Math.round((split.gstAmount - cgstAmount) * 100) / 100
+        : 0;
     const igstAmount =
       supplierStateCode && supplierStateCode !== supplyState.code
         ? split.gstAmount
@@ -185,7 +190,7 @@ export function validateInvoiceCompliance(
       gstRate,
       gstAmount: split.gstAmount,
       cgstAmount,
-      sgstAmount: Math.round((split.gstAmount - cgstAmount) * 100) / 100,
+      sgstAmount,
       igstAmount,
     };
   });
