@@ -31,13 +31,16 @@ export const requireCheckerOrTreasury = requireRole("checker", "treasury", "fact
 
 // ─── Data-visibility scoping ──────────────────────────────────────────────────
 // SHARED-DATABASE MODE: every authenticated user reads and works on the same
-// portfolio. List handlers receive an `undefined` scope (scan the whole
-// table) and per-record ownership guards (`clientId !== userId && !isStaff`)
-// pass for everyone, so no user is ever shown a partial dataset.
+// portfolio, EXCEPT the demo account which is isolated to its own data.
+//
+// List handlers receive an `undefined` scope (scan the whole shared table) for
+// all users except the demo account, which receives its own clientId so it only
+// sees its own demo data.
 //
 // Role checks (`requireRole(...)`) are untouched — they still gate WHO may
-// perform each action (checker approvals, treasury payments, admin screens).
-// Only the DATA each caller can see/act on is shared.
+// perform each action. Only the DATA each caller can see differs.
+const DEMO_CLIENT_ID = process.env.DEMO_CLIENT_ID || "44fe23a0-af9f-40d1-b9a3-87fde23a72e8";
+
 const STAFF_ROLES = [
   "factor_admin",
   "super_admin",
@@ -51,19 +54,21 @@ const STAFF_ROLES = [
 ];
 
 /**
- * True for every authenticated caller in shared-database mode, so ownership
- * guards treat all users like platform staff (full-portfolio access).
- * STAFF_ROLES is kept for documentation of the platform-side roles.
+ * True only for platform staff roles.
  */
-export function isStaffAccount(_roles: string[] | undefined): boolean {
-  void STAFF_ROLES;
-  return true;
+export function isStaffAccount(roles: string[] | undefined): boolean {
+  if (!roles) return false;
+  return STAFF_ROLES.some((r) => roles.includes(r));
 }
 
 /**
- * Effective client scope for GET list handlers. Always `undefined` (read the
- * whole shared portfolio) so every user sees the same database.
+ * Effective client scope for GET list handlers.
+ *
+ * The demo account is isolated to its own data (CLIENT#<demoClientId>).
+ * Every other user reads the full shared portfolio (undefined scope).
  */
-export function effectiveListScope(_req: Request): string | undefined {
+export function effectiveListScope(req: Request): string | undefined {
+  if (!req.user) return undefined;
+  if (req.user.userId === DEMO_CLIENT_ID) return DEMO_CLIENT_ID;
   return undefined;
 }

@@ -284,11 +284,11 @@ router.get("/bulk-payments/history", async (req: Request, res: Response) => {
     if (debtorId) payments = payments.filter((p) => p.debtorId === debtorId);
     payments.sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
 
-    const debtors = await Debtor.list();
+    const debtors = await Debtor.list(scope);
     const debtorMap = new Map(debtors.map((d: any) => [d.id, d.name ?? d.companyName ?? "Unknown"]));
     const vendors = await Vendor.list(scope);
     const vendorMap = new Map(vendors.map((v: any) => [`vendor_${v.id}`, v.name ?? "Unknown"]));
-    const suppliers = await Supplier.list();
+    const suppliers = await Supplier.list(scope);
     const supplierMap = new Map(suppliers.map((s: any) => [`supplier_${s.id}`, s.companyName ?? s.name ?? "Unknown"]));
 
     const enriched = payments.map((p) => ({

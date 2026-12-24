@@ -13,7 +13,8 @@ export interface DebtorAddress {
 export interface Debtor {
   pk: string; sk: string; gsi1pk: string; gsi1sk: string;
   entityType: "Debtor";
-  id: string; name: string; industry: string | null;
+  id: string; clientId: string | null;
+  name: string; industry: string | null;
   billingAddress: string | null; shippingAddress: string | null;
   /** All saved billing addresses (first entry = primary, mirrored in billingAddress). */
   billingAddresses: DebtorAddress[] | null;
@@ -74,7 +75,13 @@ export function normalizeCustomerType(v: unknown): string | null {
   return hit;
 }
 
-export async function list() { return db.scanByType("Debtor") as Promise<Debtor[]>; }
+export async function list(clientId?: string) {
+  if (clientId) {
+    const { items } = await db.queryByGSI1(clientId, { entityType: "Debtor" });
+    return items as Debtor[];
+  }
+  return db.scanByType("Debtor") as Promise<Debtor[]>;
+}
 export async function get(id: string) { return db.getItem(`DEBTOR#${id}`) as Promise<Debtor | null>; }
 
 /** Normalize user-supplied address lists: accepts strings or {label,address,city,state,postalCode} objects, drops blanks. */
@@ -128,8 +135,8 @@ export async function create(data: Partial<Debtor> & { name: string }) {
     : data.shippingAddress || null;
   const item: Debtor = {
     pk: `DEBTOR#${id}`, sk: `DEBTOR#${id}`,
-    gsi1pk: "GLOBAL", gsi1sk: `Debtor#${now}`,
-    entityType: "Debtor", id,
+    gsi1pk: `CLIENT#${data.clientId || "GLOBAL"}`, gsi1sk: `Debtor#${now}`,
+    entityType: "Debtor", id, clientId: data.clientId || null,
     name: data.name, industry: data.industry || null,
     billingAddress: fullBillingAddress,
     shippingAddress: fullShippingAddress,

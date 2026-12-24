@@ -15,6 +15,7 @@
 
 import { Router, Request, Response } from "express";
 import { authMiddleware } from "../middleware/auth.js";
+import { effectiveListScope } from "../middleware/roles.js";
 import * as db from "../dynamodb.js";
 import * as Debtor from "../models/debtor.js";
 import * as Supplier from "../models/supplier.js";
@@ -80,7 +81,7 @@ const CLOSED_STATUSES = new Set(["paid", "cancelled", "rejected"]);
 // single parallel scan bundle keeps the per-endpoint logic small.
 // ─────────────────────────────────────────────────────────────────────────────
 
-async function loadDataset() {
+async function loadDataset(clientId?: string) {
   const [
     users,
     debtors,
@@ -100,11 +101,11 @@ async function loadDataset() {
     manualEntries,
   ] = await Promise.all([
     db.scanByType("User", { limit: 1000 }) as Promise<any[]>,
-    Debtor.list(),
-    Supplier.list(),
+    Debtor.list(clientId),
+    Supplier.list(clientId),
     db.scanByType("Vendor", { limit: 1000 }) as Promise<any[]>,
-    Invoice.list(),
-    PurchaseInvoice.list(),
+    Invoice.list(clientId),
+    PurchaseInvoice.list(clientId),
     db.scanByType("PurchaseOrder", { limit: 2000 }) as Promise<any[]>,
     db.scanByType("Advance", { limit: 2000 }) as Promise<any[]>,
     db.scanByType("Expense", { limit: 2000 }) as Promise<any[]>,
@@ -281,7 +282,7 @@ function agingBuckets(
 router.get(
   "/reports/buyers",
   authMiddleware,
-  async (_req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     try {
       const debtors = await Debtor.list();
       res.json(
@@ -307,7 +308,7 @@ router.get(
   authMiddleware,
   async (req: Request, res: Response) => {
     try {
-      const ctx = await loadDataset();
+      const ctx = await loadDataset(effectiveListScope(req));
       const status = queryStr(req.query.status) || "all";
       const q = (queryStr(req.query.search) || "").toLowerCase();
       const buyerId = queryStr(req.query.buyer_id);
@@ -357,7 +358,7 @@ router.get(
   authMiddleware,
   async (req: Request, res: Response) => {
     try {
-      const ctx = await loadDataset();
+      const ctx = await loadDataset(effectiveListScope(req));
       const status = queryStr(req.query.status) || "all";
       const q = (queryStr(req.query.search) || "").toLowerCase();
       const from = queryStr(req.query.from);
@@ -404,7 +405,7 @@ router.get(
   authMiddleware,
   async (req: Request, res: Response) => {
     try {
-      const ctx = await loadDataset();
+      const ctx = await loadDataset(effectiveListScope(req));
       const status = queryStr(req.query.status) || "all";
       const q = (queryStr(req.query.search) || "").toLowerCase();
       const buyerId = queryStr(req.query.buyer_id);
@@ -498,7 +499,7 @@ router.get(
   authMiddleware,
   async (req: Request, res: Response) => {
     try {
-      const ctx = await loadDataset();
+      const ctx = await loadDataset(effectiveListScope(req));
       const from = queryStr(req.query.from);
       const to = queryStr(req.query.to);
       const rows = ctx.proformas.map((p: any) => {
@@ -548,9 +549,9 @@ router.get(
 router.get(
   "/reports/debtors",
   authMiddleware,
-  async (_req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     try {
-      const ctx = await loadDataset();
+      const ctx = await loadDataset(effectiveListScope(req));
 
       // Per-debtor aggregates across the whole portfolio.
       const agg = new Map<string, any>();
@@ -683,7 +684,7 @@ router.get(
 router.get(
   "/reports/suppliers",
   authMiddleware,
-  async (_req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     try {
       const suppliers = await Supplier.list();
       const rows = suppliers.map((s: any) => ({
@@ -714,7 +715,7 @@ router.get(
   authMiddleware,
   async (req: Request, res: Response) => {
     try {
-      const ctx = await loadDataset();
+      const ctx = await loadDataset(effectiveListScope(req));
       const from = queryStr(req.query.from);
       const to = queryStr(req.query.to);
       const rows = ctx.advances.map((a: any) => {
@@ -776,7 +777,7 @@ router.get(
   authMiddleware,
   async (req: Request, res: Response) => {
     try {
-      const ctx = await loadDataset();
+      const ctx = await loadDataset(effectiveListScope(req));
       const from = queryStr(req.query.from);
       const to = queryStr(req.query.to);
       const rows = ctx.expenses.map((e: any) => {
@@ -812,9 +813,9 @@ router.get(
 router.get(
   "/reports/inventory",
   authMiddleware,
-  async (_req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     try {
-      const ctx = await loadDataset();
+      const ctx = await loadDataset(effectiveListScope(req));
       const confirmed = ctx.movements.filter(
         (m: any) => m.status === "confirmed",
       );
@@ -871,9 +872,9 @@ router.get(
 router.get(
   "/reports/portfolio",
   authMiddleware,
-  async (_req: Request, res: Response) => {
+  async (req: Request, res: Response) => {
     try {
-      const ctx = await loadDataset();
+      const ctx = await loadDataset(effectiveListScope(req));
       const nowISO = today();
 
       const buyers = new Set<string>();
@@ -986,7 +987,7 @@ router.get(
   authMiddleware,
   async (req: Request, res: Response) => {
     try {
-      const ctx = await loadDataset();
+      const ctx = await loadDataset(effectiveListScope(req));
       const asOf = queryStr(req.query.as_of) || today();
       const nowISO = today();
       if (!/^\d{4}-\d{2}-\d{2}$/.test(asOf) || Number.isNaN(Date.parse(asOf)) ||
@@ -1330,7 +1331,7 @@ router.get(
   authMiddleware,
   async (req: Request, res: Response) => {
     try {
-      const ctx = await loadDataset();
+      const ctx = await loadDataset(effectiveListScope(req));
       let from = queryStr(req.query.from) || "";
       let to = queryStr(req.query.to) || "";
       if (!from || !to) {

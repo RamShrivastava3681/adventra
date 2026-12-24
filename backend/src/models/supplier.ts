@@ -3,8 +3,9 @@ import * as db from "../dynamodb.js";
 import { PaymentTermsType, normalizePaymentTermsType, normalizeAdvancePct } from "../lib/payment-terms.js";
 
 export interface Supplier {
-  pk: string; sk: string; entityType: "Supplier";
-  id: string; companyName: string;
+  pk: string; sk: string; gsi1pk: string; gsi1sk: string; entityType: "Supplier";
+  id: string; clientId: string | null;
+  companyName: string;
   contactName: string | null; contactEmail: string | null; contactPhone: string | null;
   industry: string | null;
   addressLine: string | null; city: string | null; country: string | null; postalCode: string | null;
@@ -31,14 +32,22 @@ export interface Supplier {
   createdAt: string; updatedAt: string;
 }
 
-export async function list() { return db.scanByType("Supplier") as Promise<Supplier[]>; }
+export async function list(clientId?: string) {
+  if (clientId) {
+    const { items } = await db.queryByGSI1(clientId, { entityType: "Supplier" });
+    return items as Supplier[];
+  }
+  return db.scanByType("Supplier") as Promise<Supplier[]>;
+}
 export async function get(id: string) { return db.getItem(`SUPPLIER#${id}`) as Promise<Supplier | null>; }
 
 export async function create(data: Partial<Supplier> & { companyName: string }) {
   const id = uuid(); const now = db.nowISO();
   const code = `SUP-${id.slice(0, 6).toUpperCase()}`;
   const item: Supplier = {
-    pk: `SUPPLIER#${id}`, sk: `SUPPLIER#${id}`, entityType: "Supplier", id,
+    pk: `SUPPLIER#${id}`, sk: `SUPPLIER#${id}`,
+    gsi1pk: `CLIENT#${data.clientId || "GLOBAL"}`, gsi1sk: `Supplier#${now}`,
+    entityType: "Supplier", id, clientId: data.clientId || null,
     companyName: data.companyName, contactName: data.contactName || null,
     contactEmail: data.contactEmail || null, contactPhone: data.contactPhone || null,
     industry: data.industry || null,

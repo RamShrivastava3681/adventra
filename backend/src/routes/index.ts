@@ -1555,7 +1555,7 @@ router.put("/stock-movements/:id", authMiddleware, requireStockWriter, async (re
 // ===================== DEBTORS =====================
 router.get("/debtors", authMiddleware, async (req, res) => {
   try {
-    res.json(await Debtor.list());
+    res.json(await Debtor.list(effectiveListScope(req)));
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -2156,7 +2156,7 @@ router.delete("/vendors/:id", authMiddleware, requireAdmin, async (req, res) => 
 // ===================== SUPPLIERS =====================
 router.get("/suppliers", authMiddleware, async (req, res) => {
   try {
-    res.json(await Supplier.list());
+    res.json(await Supplier.list(effectiveListScope(req)));
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -10650,7 +10650,7 @@ router.get("/advances", authMiddleware, async (req, res) => {
     // Best-effort enrichment: attach the linked proforma / invoice documents so
     // the UI can deep-link and show counterparty names without extra calls.
     const [debtors, vendors, invoices, purchaseInvoices] = await Promise.all([
-      Debtor.list(),
+      Debtor.list(scope),
       Vendor.list(scope),
       Invoice.list(scope),
       PurchaseInvoice.list(scope),
@@ -11945,7 +11945,7 @@ router.get("/dashboard", authMiddleware, async (req, res) => {
   try {
     const invoices = await Invoice.list(effectiveListScope(req));
     const advances = await Advance.list(effectiveListScope(req));
-    const debtors = await Debtor.list();
+    const debtors = await Debtor.list(effectiveListScope(req));
     const products = await Product.list(effectiveListScope(req));
     const movements = await StockMovement.list(effectiveListScope(req));
 
