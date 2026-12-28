@@ -7,6 +7,8 @@ import { useAuth } from "@/lib/auth-context";
 import { DocumentStatusStripCompact } from "@/components/document-status-strip";
 import { statusLabel, ownerLabel, inventoryImpact, cashImpact } from "@/lib/doc-impact";
 import { PageHeader, Card, fmtMoney, fmtDate } from "@/components/ledger-ui";
+import { StatTile } from "@/components/workbench";
+import { isOpenPurchaseOrder } from "@/lib/kpi";
 import {
   Dialog,
   DialogWithStickyFooter,
@@ -34,7 +36,6 @@ import {
   Download,
   CircleDollarSign,
   Layers,
-  type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { DocumentUploader, type DocMeta } from "@/components/document-uploader";
@@ -414,9 +415,7 @@ export function PurchaseOrdersPage(
 
   const stats = useMemo(() => {
     const pos = posQ.data ?? [];
-    const open = pos.filter((p) =>
-      ["draft", "pending_review", "approved", "sent"].includes(p.status),
-    );
+    const open = pos.filter(isOpenPurchaseOrder);
     const commitment = open.reduce((s, p) => s + Number(p.grand_total || 0), 0);
     let receivedValue = 0;
     for (const p of pos) {
@@ -462,18 +461,36 @@ export function PurchaseOrdersPage(
 
       <div className="mx-auto w-full max-w-[1440px] space-y-6 px-4 py-6 md:px-8 md:py-8">
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <StatTile label="Open POs" value={stats.open} icon={ClipboardList} />
           <StatTile
-            label="Commitment value"
+            label="Open purchase orders"
+            value={stats.open}
+            hint="Draft to partly received"
+            tone="blue"
+            loading={posQ.isLoading}
+            icon={<ClipboardList className="h-4 w-4" />}
+          />
+          <StatTile
+            label="Open order value"
             value={fmtMoney(stats.commitment)}
-            icon={CircleDollarSign}
+            hint="Full value of the open orders"
+            loading={posQ.isLoading}
+            icon={<CircleDollarSign className="h-4 w-4" />}
           />
           <StatTile
-            label="Received value"
+            label="Goods received value"
             value={fmtMoney(stats.receivedValue)}
-            icon={PackageCheck}
+            hint="Items already received on all orders"
+            loading={posQ.isLoading}
+            icon={<PackageCheck className="h-4 w-4" />}
           />
-          <StatTile label="Fully received" value={stats.fullyReceived} icon={PackageOpen} />
+          <StatTile
+            label="Fully received orders"
+            value={stats.fullyReceived}
+            hint="Every item has arrived"
+            tone="green"
+            loading={posQ.isLoading}
+            icon={<PackageOpen className="h-4 w-4" />}
+          />
         </div>
 
         <TransactionFilters data={posQ.data ?? []} config={poConfig}>
@@ -2961,22 +2978,3 @@ function L({ label, children }: { label: string; children: React.ReactNode }) {
   );
 }
 
-function StatTile({
-  label,
-  value,
-  icon: Icon,
-}: {
-  label: string;
-  value: string | number;
-  icon: LucideIcon;
-}) {
-  return (
-    <div className="rounded-lg border border-border bg-card p-4">
-      <div className="flex items-center justify-between">
-        <div className="text-[10px] uppercase tracking-widest text-muted-foreground">{label}</div>
-        <Icon className="h-4 w-4 text-muted-foreground/60" />
-      </div>
-      <div className="mt-1 font-display text-2xl">{value}</div>
-    </div>
-  );
-}

@@ -207,7 +207,7 @@ export function RevenueProfitChart({ data }: { data: TrendPoint[] }) {
           <Line
             type="monotone"
             dataKey="profit"
-            name="Gross profit"
+            name="Revenue less purchases"
             stroke={COLORS.green}
             strokeWidth={2.5}
             dot={false}

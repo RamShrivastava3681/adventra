@@ -258,17 +258,18 @@ export function autoGranularity(from: string, to: string): Granularity {
 }
 
 export function fmtFull(value: number | null | undefined): string {
-  return `Rs ${Number(value ?? 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
+  const n = Math.round(Number(value ?? 0));
+  return `${n < 0 ? "-" : ""}₹${Math.abs(n).toLocaleString("en-IN")}`;
 }
 
 export function fmtCompact(value: number | null | undefined): string {
   const n = Number(value ?? 0);
   const abs = Math.abs(n);
   const sign = n < 0 ? "-" : "";
-  if (abs >= 10000000) return `${sign}Rs ${(abs / 10000000).toFixed(2)}Cr`;
-  if (abs >= 100000) return `${sign}Rs ${(abs / 100000).toFixed(1)}L`;
-  if (abs >= 1000) return `${sign}Rs ${(abs / 1000).toFixed(1)}K`;
-  return `${sign}Rs ${Math.round(abs).toLocaleString("en-IN")}`;
+  if (abs >= 10000000) return `${sign}₹${(abs / 10000000).toFixed(2)}Cr`;
+  if (abs >= 100000) return `${sign}₹${(abs / 100000).toFixed(1)}L`;
+  if (abs >= 1000) return `${sign}₹${(abs / 1000).toFixed(1)}K`;
+  return `${sign}₹${Math.round(abs).toLocaleString("en-IN")}`;
 }
 
 export function fmtQty(value: number | null | undefined): string {
@@ -389,7 +390,8 @@ export function invoiceReceived(invoice: unknown): number {
 }
 
 export function invoiceOutstanding(invoice: unknown): number {
-  return Math.max(0, invoiceValue(invoice) - invoiceReceived(invoice));
+  const credit = Math.max(0, num(pick(invoice, "creditApplied", "credit_applied")));
+  return Math.max(0, invoiceValue(invoice) - invoiceReceived(invoice) - credit);
 }
 
 export function purchaseOutstanding(invoice: unknown): number {

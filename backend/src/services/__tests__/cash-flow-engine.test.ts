@@ -799,6 +799,40 @@ describe("Cash-Flow Forecast Engine", () => {
     });
   });
 
+  describe("Closing cash and payables on the summary cards", () => {
+    it("closing cash counts forward from today, not from the start of the week or month", async () => {
+      mockAccounts.push({ id: "acc1", clientId: CLIENT, currentBalance: 1000000, status: "active" });
+      mockSalesInvoices.push(
+        // Received yesterday: already inside the bank balance.
+        { id: "paid", status: "paid", grandTotal: 70000, amountReceived: 70000, paidDate: addDays(today(), -1), dueDate: addDays(today(), -1) },
+        { id: "due", status: "approved", grandTotal: 200000, dueDate: addDays(today(), 3) },
+        { id: "later", status: "approved", grandTotal: 50000, dueDate: addDays(today(), 20) },
+      );
+      mockOutflows.push({ id: "out1", clientId: CLIENT, type: "SUPPLIER_PAYMENT", amount: 80000, expectedDate: addDays(today(), 5), status: "PLANNED" });
+
+      const s = await getSummary(CLIENT);
+      expect(s.projectedClosingCashNext7Days).toBe(1000000 + 200000 - 80000);
+      expect(s.projectedClosingCashNext7Days).toBe(
+        s.currentAvailableCash + s.expectedInflowsNext7Days - s.expectedOutflowsNext7Days,
+      );
+      expect(s.projectedClosingCashNext30Days).toBe(1000000 + 200000 + 50000 - 80000);
+      // Cash never dips below today's balance here, so that is the lowest point.
+      const f = await computeForecast(CLIENT, "weekly");
+      expect(f.periods.at(-1)!.closingCash).toBe(1000000 + 200000 + 50000 - 80000);
+    });
+
+    it("payables leave out supplier credit, and draft invoices are never overdue", async () => {
+      mockPurchaseInvoices.push({ id: "p1", status: "approved_for_payment", grandTotal: 100000, amountPaid: 20000, creditAdjusted: 15000, dueDate: addDays(today(), 60) });
+      mockSalesInvoices.push(
+        { id: "s1", status: "draft", grandTotal: 9000, dueDate: addDays(today(), -5) },
+        { id: "s2", status: "approved", grandTotal: 4000, dueDate: addDays(today(), -5) },
+      );
+      const s = await getSummary(CLIENT);
+      expect(s.supplierPayables).toBe(65000);
+      expect(s.overdueCustomerReceipts).toBe(4000);
+    });
+  });
+
   describe("Goods purchase order commitments in the forecast", () => {
     const basePO = () => ({
       id: "po1",

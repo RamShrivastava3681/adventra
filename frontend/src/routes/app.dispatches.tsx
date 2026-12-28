@@ -6,6 +6,8 @@ import { useAuth } from "@/lib/auth-context";
 import { DocumentStatusStripCompact } from "@/components/document-status-strip";
 import { statusLabel, ownerLabel, inventoryImpact, cashImpact } from "@/lib/doc-impact";
 import { PageHeader, Card, fmtMoney, fmtDate, StatusPill } from "@/components/ledger-ui";
+import { StatTile } from "@/components/workbench";
+import { dispatchStage } from "@/lib/kpi";
 import {
   Plus,
   X,
@@ -25,7 +27,6 @@ import {
   RefreshCw,
   FileCheck,
   Pencil,
-  type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { TableSkeleton } from "@/components/skeletons";
@@ -451,11 +452,13 @@ export function DispatchesPageContent({
 
   const stats = useMemo(() => {
     const ds = dispatchQ.data ?? [];
+    const count = (stage: string) => ds.filter((d) => dispatchStage(d) === stage).length;
     return {
-      drafts: ds.filter((d) => d.status === "draft").length,
-      toDeliver: ds.filter((d) => d.status === "confirmed").length,
-      delivered: ds.filter((d) => ["delivered", "partially_delivered"].includes(d.status)).length,
-      returned: ds.filter((d) => d.status === "returned").length,
+      drafts: count("draft"),
+      preparing: count("preparing"),
+      onTheWay: count("on_the_way"),
+      delivered: count("delivered"),
+      returned: count("returned"),
     };
   }, [dispatchQ.data]);
 
@@ -506,11 +509,47 @@ export function DispatchesPageContent({
       />
 
       <div className="mx-auto w-full max-w-[1440px] space-y-6 px-4 py-6 md:px-8 md:py-8">
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <StatTile label="Drafts" value={stats.drafts} icon={PackageOpen} />
-          <StatTile label="Awaiting delivery" value={stats.toDeliver} icon={Truck} />
-          <StatTile label="Delivered" value={stats.delivered} icon={PackageCheck} />
-          <StatTile label="Returned" value={stats.returned} icon={Undo2} />
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
+          <StatTile
+            label="Draft dispatches"
+            value={stats.drafts}
+            hint="Created, not confirmed yet"
+            tone="neutral"
+            loading={dispatchQ.isLoading}
+            icon={<FileText className="h-4 w-4" />}
+          />
+          <StatTile
+            label="Being prepared"
+            value={stats.preparing}
+            hint="Picking, packing or awaiting pickup"
+            tone="amber"
+            loading={dispatchQ.isLoading}
+            icon={<PackageOpen className="h-4 w-4" />}
+          />
+          <StatTile
+            label="On the way"
+            value={stats.onTheWay}
+            hint="Left the warehouse, not delivered"
+            tone="blue"
+            loading={dispatchQ.isLoading}
+            icon={<Truck className="h-4 w-4" />}
+          />
+          <StatTile
+            label="Delivered"
+            value={stats.delivered}
+            hint="Received by the customer"
+            tone="green"
+            loading={dispatchQ.isLoading}
+            icon={<PackageCheck className="h-4 w-4" />}
+          />
+          <StatTile
+            label="Returned"
+            value={stats.returned}
+            hint="Sent back by the customer"
+            tone="amber"
+            loading={dispatchQ.isLoading}
+            icon={<Undo2 className="h-4 w-4" />}
+          />
         </div>
 
         {/* Pending invoices to dispatch */}
@@ -3010,22 +3049,3 @@ function L({ label, children }: { label: string; children: React.ReactNode }) {
   );
 }
 
-function StatTile({
-  label,
-  value,
-  icon: Icon,
-}: {
-  label: string;
-  value: string | number;
-  icon: LucideIcon;
-}) {
-  return (
-    <div className="rounded-lg border border-border bg-card p-4">
-      <div className="flex items-center justify-between">
-        <div className="text-[10px] uppercase tracking-widest text-muted-foreground">{label}</div>
-        <Icon className="h-4 w-4 text-muted-foreground/60" />
-      </div>
-      <div className="mt-1 font-display text-2xl">{value}</div>
-    </div>
-  );
-}

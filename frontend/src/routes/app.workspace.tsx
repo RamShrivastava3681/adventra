@@ -1,3 +1,4 @@
+import { KpiCard as KpiTile } from "@/components/kpi-card";
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -117,39 +118,8 @@ function StatCard({
   sub?: string;
   color?: string;
 }) {
-  const colorMap: Record<string, string> = {
-    blue: "from-sem-info/10 to-sem-info/5 border-sem-info/25 text-sem-info",
-    purple: "from-primary/10 to-primary/5 border-primary/20 text-primary",
-    amber: "from-sem-attention/10 to-sem-attention/5 border-sem-attention/25 text-sem-attention",
-    emerald: "from-primary/15 to-primary/5 border-primary/20 text-primary",
-    rose: "from-muted/70 to-muted/40 border-border text-muted-foreground",
-    slate: "from-slate-500/10 to-slate-500/5 border-slate-200/50 text-slate-700 dark:border-slate-700/50 dark:text-slate-300",
-  };
-  const iconBgMap: Record<string, string> = {
-    blue: "bg-sem-info/10 text-sem-info",
-    purple: "bg-primary-soft text-[#0a4a8a] dark:text-[#63baff]",
-    amber: "bg-sem-attention/10 text-sem-attention",
-    emerald: "bg-primary/10 text-primary",
-    rose: "bg-muted text-muted-foreground",
-    slate: "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300",
-  };
-
-  return (
-    <div
-      className={`rounded-xl border bg-gradient-to-br p-5 shadow-sm transition-all duration-200 hover:shadow-md ${colorMap[color]}`}
-    >
-      <div className="flex items-start justify-between">
-        <div className={`rounded-lg p-2.5 ${iconBgMap[color]}`}>
-          <Icon className="h-5 w-5" />
-        </div>
-      </div>
-      <div className="mt-4">
-        <div className="text-2xl font-bold tracking-tight">{value}</div>
-        <div className="mt-0.5 text-xs font-medium opacity-80">{label}</div>
-        {sub && <div className="mt-1 text-[10px] opacity-60">{sub}</div>}
-      </div>
-    </div>
-  );
+  const tone = ({ blue: "blue", purple: "violet", amber: "amber", emerald: "green" } as const)[color] ?? "neutral";
+  return <KpiTile label={label} value={value} hint={sub} icon={<Icon />} tone={tone} />;
 }
 
 // ─── Status Distribution ───────────────────────────────────────

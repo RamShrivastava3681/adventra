@@ -1,3 +1,4 @@
+import { KpiCard as KpiTile } from "@/components/kpi-card";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -2583,13 +2584,5 @@ function L({ label, children }: { label: string; children: React.ReactNode }) {
 
 // Stat card helper
 function StatCard({ label, value, icon: Icon }: { label: string; value: string | number; icon: any }) {
-  return (
-    <div className="rounded-lg border border-border bg-card p-4">
-      <div className="flex items-center justify-between">
-        <div className="text-[10px] uppercase tracking-widest text-muted-foreground">{label}</div>
-        {Icon && <Icon className="h-4 w-4 text-muted-foreground/60" />}
-      </div>
-      <div className="mt-1 font-display text-2xl">{value}</div>
-    </div>
-  );
+  return <KpiTile label={label} value={value} icon={Icon ? <Icon /> : undefined} tone="blue" />;
 }

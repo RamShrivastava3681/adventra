@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import api from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
 import { PageHeader, Card, fmtMoney, fmtDate } from "@/components/ledger-ui";
+import { StatTile } from "@/components/workbench";
 import {
   Dialog,
   DialogWithStickyFooter,
@@ -34,7 +35,7 @@ import {
   ArrowUpFromLine,
   RotateCcw,
   ShoppingBag,
-  type LucideIcon,
+  type LucideIcon, IndianRupee
 } from "lucide-react";
 import { toast } from "sonner";
 import { SearchableSelect } from "@/components/ui/searchable-select";
@@ -173,7 +174,24 @@ export function StockAllocationPage() {
 
   const stockSummaryQ = useQuery({
     queryKey: ["stock-summary-for-allocation"],
-    queryFn: async () => api.stockSummary.list(),
+    // The API answers in snake_case; this page reads camelCase.
+    queryFn: async (): Promise<StockSummaryItem[]> =>
+      ((await api.stockSummary.list()) ?? []).map((s: any) => ({
+        productId: s.product_id,
+        sku: s.sku,
+        name: s.name,
+        totalCompanyStock: Number(s.total_company_stock) || 0,
+        reservedStock: Number(s.reserved_stock) || 0,
+        availableStock: Number(s.available_stock) || 0,
+        locationBreakdown: (s.location_breakdown ?? []).map((l: any) => ({
+          locationId: l.location_id,
+          locationName: l.location_name,
+          locationType: l.location_type,
+          quantity: Number(l.quantity) || 0,
+          reservedQuantity: Number(l.reserved_quantity) || 0,
+          availableQuantity: Number(l.available_quantity) || 0,
+        })),
+      })),
   });
 
   const productsQ = useQuery({
@@ -364,34 +382,13 @@ export function StockAllocationPage() {
       />
 
       <div className="mx-auto w-full max-w-[1440px] space-y-6 px-4 py-6 md:px-8 md:py-8">
-        {/* Total Company Stock */}
-        <div className="rounded-lg border border-border bg-muted/20 p-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <div className="text-xs uppercase tracking-widest text-muted-foreground">
-                Total Company Stock
-              </div>
-              <div className="mt-1 text-2xl font-bold num">
-                {totalCompanyStock.toLocaleString()}
-              </div>
-              <div className="text-[10px] text-muted-foreground">
-                Sum of all {stats.active} active locations
-              </div>
-            </div>
-            <div className="text-right">
-              <div className="text-xs uppercase tracking-widest text-muted-foreground">
-                Stock Value
-              </div>
-              <div className="mt-1 text-xl font-bold num">{fmtMoney(totalStockValue)}</div>
-            </div>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <StatTile label="Locations" value={stats.total} icon={MapPin} />
-          <StatTile label="Active" value={stats.active} icon={CheckCircle2} />
-          <StatTile label="Warehouses" value={stats.warehouses} icon={Warehouse} />
-          <StatTile label="Marketplaces" value={stats.marketplaces} icon={Building2} />
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-3">
+          <StatTile label="Total stock (units)" tone="blue" icon={<Boxes />} value={totalCompanyStock.toLocaleString("en-IN")} loading={stockSummaryQ.isLoading} hint="All locations, plus stock not linked to a current location" />
+          <StatTile label="Stock value (at cost)" tone="violet" icon={<IndianRupee />} value={fmtMoney(totalStockValue)} loading={stockSummaryQ.isLoading || productsQ.isLoading} hint="Units × product cost" />
+          <StatTile label="All locations" hint="Every location in the list" value={stats.total} loading={locationsQ.isLoading} icon={<MapPin className="h-4 w-4" />} />
+          <StatTile label="Active locations" hint="Can receive and send stock" value={stats.active} tone="green" loading={locationsQ.isLoading} icon={<CheckCircle2 className="h-4 w-4" />} />
+          <StatTile label="Central warehouses" hint="Your own warehouses" value={stats.warehouses} loading={locationsQ.isLoading} icon={<Warehouse className="h-4 w-4" />} />
+          <StatTile label="Marketplace warehouses" hint="Amazon, Flipkart and others" value={stats.marketplaces} loading={locationsQ.isLoading} icon={<Building2 className="h-4 w-4" />} />
         </div>
 
         {/* Tabs */}
@@ -627,9 +624,9 @@ export function StockAllocationPage() {
             return (
               <Card>
                 <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-3">
-                  <StatTile label="Active reservations" value={active.length} icon={ShoppingBag} />
-                  <StatTile label="Reserved units" value={totalReserved} icon={Package} />
-                  <StatTile label="Out of stock" value={depleted.length} icon={ArrowDownToLine} />
+                  <StatTile label="Active reservations" value={active.length} icon={<ShoppingBag className="h-4 w-4" />} />
+                  <StatTile label="Reserved units" value={totalReserved} icon={<Package className="h-4 w-4" />} />
+                  <StatTile label="Used-up reservations" value={depleted.length} icon={<ArrowDownToLine className="h-4 w-4" />} />
                 </div>
                 {marketplaceAllocationsQ.isLoading ? (
                   <TableSkeleton rows={5} cols={7} />
@@ -1402,27 +1399,5 @@ function L({ label, children }: { label: string; children: React.ReactNode }) {
       </span>
       {children}
     </label>
-  );
-}
-
-function StatTile({
-  label,
-  value,
-  icon: Icon,
-}: {
-  label: string;
-  value: string | number;
-  icon?: LucideIcon;
-}) {
-  return (
-    <div className="rounded-lg border border-border/60 bg-muted/20 p-3">
-      <div className="flex items-center gap-2">
-        {Icon && <Icon className="h-4 w-4 text-muted-foreground" />}
-        <span className="text-xs text-muted-foreground">{label}</span>
-      </div>
-      <div className="mt-1 text-xl font-bold num">
-        {typeof value === "number" ? value.toLocaleString() : value}
-      </div>
-    </div>
   );
 }

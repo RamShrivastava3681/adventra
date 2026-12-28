@@ -173,7 +173,7 @@ function Multiline({ value }: { value?: string | null }) {
 
 const NOA_LABELS: Record<string, string> = {
   not_sent: "Not sent",
-  sent: "Awaiting reply",
+  sent: "Sent",
   accepted: "Accepted",
   rejected: "Rejected",
   commented: "Commented",
@@ -331,7 +331,7 @@ export function InvoiceDetailModal({
           )}
           {isSale && i.noa_status && (
             <D
-              label="NOA"
+              label="Email to customer"
               value={
                 <span>
                   {NOA_LABELS[i.noa_status] ?? i.noa_status}

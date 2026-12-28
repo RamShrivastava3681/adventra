@@ -1,3 +1,4 @@
+import { KpiCard as KpiTile } from "@/components/kpi-card";
 import { createFileRoute } from "@tanstack/react-router";
 import { useState, useMemo } from "react";
 import { usePagination, TablePagination } from "@/components/ui/table-pagination";
@@ -42,7 +43,7 @@ import {
   BarChart2,
   ExternalLink,
   Copy,
-  Check,
+  Check, Banknote
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -674,78 +675,10 @@ export function FlipkartDashboardPage() {
         <TabsContent value="overview" className="space-y-6">
           {/* Tier 1: 4 Core Executive KPI Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
-              <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-                <span>Total Flipkart Revenue</span>
-                <div className="p-2 bg-blue-50 dark:bg-blue-950/40 text-[#2874F0] rounded-lg">
-                  <DollarSign className="w-4 h-4" />
-                </div>
-              </div>
-              <div className="mt-2 flex items-baseline gap-2">
-                <span className="text-2xl font-bold text-slate-900 dark:text-slate-100">
-                  {formatInr(kpis.totalRevenue)}
-                </span>
-              </div>
-              <p className="mt-1 text-[11px] text-slate-500">
-                From {kpis.totalOrders} total orders in selected period
-              </p>
-            </div>
-
-            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
-              <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-                <span>Total Orders</span>
-                <div className="p-2 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 rounded-lg">
-                  <ShoppingBag className="w-4 h-4" />
-                </div>
-              </div>
-              <div className="mt-2 flex items-baseline gap-2">
-                <span className="text-2xl font-bold text-slate-900 dark:text-slate-100">
-                  {kpis.totalOrders}
-                </span>
-                <span className="text-xs text-slate-500">
-                  ({kpis.delivered} delivered)
-                </span>
-              </div>
-              <p className="mt-1 text-[11px] text-slate-500">
-                {kpis.dispatched + kpis.readyDispatch} currently in transit / dispatch
-              </p>
-            </div>
-
-            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
-              <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-                <span>Units Sold</span>
-                <div className="p-2 bg-amber-50 dark:bg-amber-950/40 text-amber-600 rounded-lg">
-                  <Package className="w-4 h-4" />
-                </div>
-              </div>
-              <div className="mt-2 flex items-baseline gap-2">
-                <span className="text-2xl font-bold text-slate-900 dark:text-slate-100">
-                  {kpis.unitsSold}
-                </span>
-                <span className="text-xs text-slate-500">units</span>
-              </div>
-              <p className="mt-1 text-[11px] text-slate-500">
-                Avg. ticket size {kpis.unitsSold > 0 ? formatInr(Math.round(kpis.totalRevenue / kpis.unitsSold)) : "₹0"}
-              </p>
-            </div>
-
-            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
-              <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-                <span>Active Listings</span>
-                <div className="p-2 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 rounded-lg">
-                  <Tag className="w-4 h-4" />
-                </div>
-              </div>
-              <div className="mt-2 flex items-baseline gap-2">
-                <span className="text-2xl font-bold text-slate-900 dark:text-slate-100">
-                  {kpis.activeListings}
-                </span>
-                <span className="text-xs text-slate-500">/ {listings.length} SKUs</span>
-              </div>
-              <p className="mt-1 text-[11px] text-slate-500">
-                {listings.filter((l) => l.flipkartAssured).length} fulfilled by Flipkart (FBF)
-              </p>
-            </div>
+            <KpiTile label="Total Flipkart revenue" loading={loadingOrders} tone="blue" icon={<Banknote />} value={formatInr(kpis.totalRevenue)} hint={`From ${kpis.totalOrders} orders in this period`} />
+            <KpiTile label="Total orders" loading={loadingOrders} tone="violet" icon={<ShoppingBag />} value={kpis.totalOrders} unit={`${kpis.delivered} delivered`} hint={`${kpis.dispatched + kpis.readyDispatch} ready or on the way`} />
+            <KpiTile label="Units sold" loading={loadingOrders} tone="amber" icon={<Package />} value={kpis.unitsSold} unit="units" hint={`Average price per unit ${kpis.unitsSold > 0 ? formatInr(Math.round(kpis.totalRevenue / kpis.unitsSold)) : "₹0"}`} />
+            <KpiTile label="Active listings" loading={loadingListings} tone="green" icon={<Tag />} value={kpis.activeListings} unit={`of ${listings.length} SKUs`} hint={`${listings.filter((l) => l.flipkartAssured).length} fulfilled by Flipkart (FBF)`} />
           </div>
 
           {/* Tier 2: 2 Operational Panels */}

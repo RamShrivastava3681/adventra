@@ -2638,6 +2638,40 @@ router.get("/purchase-invoices/:id/pdf", authMiddleware, async (req, res) => {
   }
 });
 
+/** POST /purchase-invoices/:id/send-email — email the purchase invoice PDF to the supplier (no approval link). */
+router.post("/purchase-invoices/:id/send-email", authMiddleware, async (req, res) => {
+  try {
+    const inv: any = await PurchaseInvoice.get(req.params.id);
+    if (!inv || (inv.clientId !== req.user!.userId && !isStaffAccount(req.user?.roles))) {
+      return res.status(404).json({ error: "Purchase invoice not found" });
+    }
+    if (["draft", "cancelled", "rejected"].includes(inv.status)) {
+      return res.status(400).json({ error: "Only an approved purchase invoice can be emailed to the supplier" });
+    }
+    const { name, email } = await supplierContact(inv.supplierId ?? inv.vendorId ?? null, inv.supplierName ?? null);
+    const { pdf, number } = await buildPurchaseInvoiceBuffer(inv);
+    const { isEmailConfigured, sendDocumentEmail } = await import("../email.js");
+    if (!isEmailConfigured()) throw new Error("SMTP is not configured — set SMTP_HOST / SMTP_USER / SMTP_PASS to email the invoice");
+    const sent = await sendDocumentEmail({
+      kind: "purchase_invoice",
+      number,
+      grandTotal: Number(inv.grandTotal ?? inv.amount) || 0,
+      date: inv.dueDate || null,
+      customerName: name,
+      customerEmail: email,
+      companyName: await emailCompanyName(inv.clientId),
+      pdfBuffer: pdf,
+      pdfFilename: `${number.replace(/[^A-Za-z0-9-_]/g, "_")}.pdf`,
+    });
+    if (!sent) throw new Error("Failed to send the email — check the SMTP configuration");
+    timelineStatus(req, { clientId: inv.clientId, docType: "purchase_invoice", docId: inv.id, docNumber: inv.invoiceNumber },
+      inv.status, inv.status, `Purchase invoice emailed to supplier (${email})`, "system");
+    res.json({ success: true, sentTo: email });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 /** GET /invoices/:id/tally-xml — download the invoice in Tally ERP 9 XML import format. */
 router.get("/invoices/:id/tally-xml", authMiddleware, async (req, res) => {
   try {
@@ -2889,20 +2923,20 @@ router.post("/invoices/:id/record-irn-ewb", authMiddleware, async (req, res) => 
 });
 
 /**
- * POST /invoices/:id/send-noa — email the Notice of Assignment to the buyer
- * (debtor) with the invoice PDF attached, then mark the NOA as sent.
+ * POST /invoices/:id/send-noa — email the sales invoice PDF to the customer. Only the invoice is
+ * sent: no approval or acknowledgement link. (The path and the noa* fields keep their old names.)
  */
 router.post("/invoices/:id/send-noa", authMiddleware, async (req, res) => {
   try {
     const inv = await Invoice.get(req.params.id);
     if (!inv) return res.status(404).json({ error: "Invoice not found" });
-    // Only the invoice owner or an admin may email the NOA.
+    // Only the invoice owner or an admin may email it.
     const userRoles = req.user!.roles || [];
     const isAdmin = userRoles.includes("factor_admin");
     if (!isAdmin && inv.clientId !== req.user!.userId) {
       return res
         .status(403)
-        .json({ error: "Only the invoice owner or an admin can send the NOA" });
+        .json({ error: "Only the invoice owner or an admin can email this invoice" });
     }
     const debtor = inv.debtorId ? await Debtor.get(inv.debtorId) : null;
     const email = debtor?.contactEmail?.trim() || null;
@@ -2916,35 +2950,23 @@ router.post("/invoices/:id/send-noa", authMiddleware, async (req, res) => {
     if (!isEmailConfigured()) {
       return res.status(400).json({
         error:
-          "SMTP is not configured — set SMTP_HOST / SMTP_USER / SMTP_PASS to send the NOA email",
+          "SMTP is not configured — set SMTP_HOST / SMTP_USER / SMTP_PASS to email the invoice",
       });
-    }
-
-    if (!inv.noaToken) {
-      return res
-        .status(400)
-        .json({
-          error:
-            "Invoice has no NOA token — cannot build the verification link",
-        });
     }
 
     // Build the invoice PDF (Tally-style tax invoice + e-Way Bill section).
     const { pdf, number, grandTotal } = await buildInvoiceTallyBuffer(inv, inv.clientId);
-    const companyName = "Adventra Platform";
 
     const filename = `${number.replace(/[^A-Za-z0-9-_]/g, "_")}.pdf`;
-    const noaUrl = `${config.appUrl}/noa/${inv.noaToken}`;
-    const { sendInvoiceNoaEmail } = await import("../email.js");
-    const sent = await sendInvoiceNoaEmail({
-      invoiceNumber: inv.invoiceNumber,
-      amount: grandTotal,
-      dueDate: inv.dueDate || null,
-      issueDate: inv.issueDate || null,
-      debtorName: debtor?.name || "Customer",
-      debtorEmail: email,
-      companyName,
-      noaUrl,
+    const { sendDocumentEmail } = await import("../email.js");
+    const sent = await sendDocumentEmail({
+      kind: "sales_invoice",
+      number: inv.invoiceNumber,
+      grandTotal,
+      date: inv.dueDate || null,
+      customerName: debtor?.name || "Customer",
+      customerEmail: email,
+      companyName: await emailCompanyName(inv.clientId),
       pdfBuffer: pdf,
       pdfFilename: filename,
     });
@@ -2977,7 +2999,7 @@ router.post("/invoices/:id/send-noa", authMiddleware, async (req, res) => {
       });
     } catch (err) {
       console.error(
-        `  ⚠ Failed to create NOA reminder log for ${inv.invoiceNumber}:`,
+        `  ⚠ Failed to log the invoice email for ${inv.invoiceNumber}:`,
         err,
       );
     }
@@ -5604,8 +5626,9 @@ router.post(
       const clientId = req.user!.userId;
       const so = await GoodsSO.get(String(req.body?.salesOrderId ?? ""));
       if (!so) return res.status(404).json({ error: "Sales order not found" });
-      if ((so as any).debtorApprovalStatus !== "approved")
-        return res.status(400).json({ error: "Client must accept the sales order first" });
+      // The customer no longer approves the order by email: our own approval is enough.
+      if (!["confirmed", "partially_dispatched"].includes(so.status))
+        return res.status(400).json({ error: "Approve the sales order first" });
       const advancePct = Number((so as any).advancePct ?? 0) || 0;
       if (!(advancePct > 0))
         return res.status(400).json({ error: "This order needs no advance — create the final invoice instead" });
@@ -6033,7 +6056,7 @@ router.post(
       try {
         const finalPo = await GoodsPO.get(po.id);
         if (finalPo && finalPo.status === "approved") {
-          const sent = await sendPurchaseOrderToSupplier(finalPo, req.user!.userId);
+          const sent = await sendPurchaseOrderToSupplier(finalPo);
           await GoodsPO.update(finalPo.id, {
             supplierApprovalStatus: "pending",
             supplierApprovalToken: sent.token,
@@ -7778,7 +7801,9 @@ router.post(
         action === "approve"
           ? `Warehouse ${stockStatus === "in_transit" ? "marked Stock In Transit" : "reserved stock"} at ${req.body?.dispatchLocation || so.dispatchLocation || "warehouse"}${editedLines ? " (line quantities reduced to available stock)" : ""}${req.body?.notes ? ` — ${req.body.notes}` : ""}`
           : `Warehouse put order on hold${req.body?.notes ? `: ${req.body.notes}` : ""}`);
-      // Warehouse approved → queue Sales Invoice creation (no client email, no auto-invoice).
+      // Warehouse approved → email the order to the customer for information (nothing waits on it), and
+      // queue Sales Invoice creation (no auto-invoice).
+      if (action === "approve") void emailSalesOrder(req, so.id);
       // Leads treasury to the invoice creation form linked to this sales order.
       if (action === "approve") {
         advanceWorkflow(req, {
@@ -7870,6 +7895,7 @@ router.post(
         }
       }
 
+      const needsProforma = (Number((so as any).advancePct) || 0) > 0;
       const updated = await GoodsSO.update(so.id, {
         status: transition.to as any,
         manualStatus: transition.to as any,
@@ -7878,9 +7904,9 @@ router.post(
         ...(action === "reject"
           ? { warehouseStatus: "pending", warehouseApprovedBy: null, warehouseApprovedAt: null }
           : {
-              workflowStatus: "sent_to_client",
-              currentOwnerRole: "client",
-              nextRequiredAction: "Accept, reject or request change",
+              workflowStatus: "invoice_pending",
+              currentOwnerRole: "treasury",
+              nextRequiredAction: needsProforma ? "Create Advance Proforma" : "Create Sales Invoice",
             }),
       });
       trackAction(req, `sales_order.checker_${action}`, so.id, {
@@ -7905,43 +7931,26 @@ router.post(
         }, { timelineKind: "rejection", timelineText: `Checker rejected: ${reason}`, emailKind: "rejection", docType: "sales_order", appPath: "/app/warehouse" });
         return res.json(updated);
       }
-      // Checker approved → system auto-sends the SO to the client (PDF-2 §3).
-      let sendNote: string | null = null;
-      try {
-        const sent = await sendDocumentToDebtor("sales_order", { ...so, ...(updated as any) }, so.clientId);
-        await GoodsSO.update(so.id, {
-          debtorApprovalStatus: "pending",
-          debtorApprovalToken: sent.token,
-          debtorApprovalSentAt: db.nowISO(),
-          debtorApprovalRespondedAt: null,
-          debtorApprovalComments: null,
-          debtorApprovalEmail: sent.email,
-        });
-        timelineStatus(req, { clientId: so.clientId, docType: "sales_order", docId: so.id, docNumber: so.soNumber },
-          "confirmed", "sent_to_client", `Checker approved — SO emailed to ${sent.email} for client acceptance`);
-      } catch (e: any) {
-        sendNote = e?.message ?? "automatic email failed";
-        timelineStatus(req, { clientId: so.clientId, docType: "sales_order", docId: so.id, docNumber: so.soNumber },
-          "confirmed", "confirmed", `Checker approved — auto-email failed (${sendNote}); resend from Sales Orders`);
-      }
+      // Checker approved → email the order to the customer for information, and hand over to Finance.
+      void emailSalesOrder(req, so.id);
       advanceWorkflow(req, {
         workflowType: "sales_order",
-        stage: "client_acceptance",
+        stage: needsProforma ? "create_proforma" : "create_invoice",
         docType: "sales_order",
         docId: so.id,
         docNumber: so.soNumber,
         counterparty: so.customerName,
         docStatus: "confirmed",
-        ownerRole: "client",
-        requiredAction: "Accept, reject or request change",
-        nextAction: "Create Finance task",
+        ownerRole: "treasury",
+        requiredAction: needsProforma ? "Create Advance Proforma" : "Create Final Sales Invoice",
+        nextAction: needsProforma ? "Send proforma and await payment" : "Send invoice for approval / IRN",
         amount: Number(so.grandTotal) || 0,
         inventoryStatus: (so as any).stockStatus ?? "reserved",
       }, {
         timelineKind: "system",
-        timelineText: sendNote ? `Awaiting client acceptance (auto-email failed: ${sendNote})` : "Awaiting client acceptance — approval link emailed",
+        timelineText: `Checker approved — Finance task: ${needsProforma ? "Create Advance Proforma" : "Create Final Sales Invoice"}`,
         docType: "sales_order",
-        appPath: "/app/sales-orders",
+        appPath: needsProforma ? "/app/proformas" : `/app/invoices?createFromSo=${encodeURIComponent(so.id)}`,
       });
       res.json(updated);
     } catch (err: any) {
@@ -7998,10 +8007,10 @@ router.post(
   },
 );
 
-// ===================== DEBTOR PDF APPROVALS =====================
-// Send a sales order PDF to the debtor by email with an
-// Approve/Reject link. The debtor's decision is recorded on the document and
-// reflected in the Sales Orders tab (accepted / confirmed).
+// ===================== DOCUMENT EMAILS AND SUPPLIER APPROVAL =====================
+// Sales orders, sales invoices and purchase invoices are emailed as a PDF only. A purchase order is
+// emailed with an Approve/Reject link, and the supplier's decision is recorded on it. Links in sales
+// order emails sent before this change still work.
 // The public /approvals/:token endpoints are token-authenticated (rate-limited,
 // no login) and one-time: the token is cleared once the debtor responds.
 
@@ -8560,7 +8569,7 @@ ${calc.totals.groupedRoundOffAdjustment !== 0 ? `
 
 /**
  * Build the Tally-style tax-invoice PDF (+ e-Way Bill section when data is
- * present) for an invoice record. Shared by download + NOA email.
+ * present) for an invoice record. Shared by download + invoice email.
  * QR encodes the signed QR payload when pasted, else the IRN.
  */
 async function buildInvoiceTallyBuffer(
@@ -8728,79 +8737,74 @@ async function assembleInvoiceEwb(inv: any, debtor: any, seller: any): Promise<a
     cewbNo: record?.consolidatedEwbNumber ?? "",
   };
 }
-async function sendDocumentToDebtor(
-  kind: "sales_order",
-  doc: any,
-  clientId: string,
-): Promise<{ token: string; email: string; filename: string }> {
-  const debtor = doc.customerId ? await Debtor.get(doc.customerId) : null;
-  const email = debtor?.contactEmail?.trim() || null;
+/** Company name shown in document emails: the invoice template's name, else the platform name. */
+async function emailCompanyName(clientId: string): Promise<string> {
+  const { seller } = await resolveTallySellerParts(clientId);
+  return seller.name || "Adventra Platform";
+}
+
+/** Supplier name and contact email from the Supplier master, or the older Vendor master. */
+async function supplierContact(supplierId: string | null, fallbackName: string | null): Promise<{ name: string; email: string }> {
+  const supplier = supplierId ? await Supplier.get(supplierId) : null;
+  const vendor = supplierId && !supplier ? await Vendor.get(supplierId) : null;
+  const name = supplier?.companyName || vendor?.name || fallbackName || "the supplier";
+  const email = (supplier ?? vendor)?.contactEmail?.trim();
+  if (!email) throw new Error(`No contact email on file for "${name}" — add one in the Suppliers tab first`);
+  return { name, email };
+}
+
+/** Email the sales order PDF to the customer, with no approval link, and return the address used. */
+async function sendSalesOrderToCustomer(so: any): Promise<string> {
+  const debtor = so.customerId ? await Debtor.get(so.customerId) : null;
+  const email = debtor?.contactEmail?.trim();
   if (!email) {
-    throw new Error(
-        `No contact email on file for "${debtor?.name || "the customer"}" — add one in the Customers tab first`,
-    );
+    throw new Error(`No contact email on file for "${debtor?.name || so.customerName || "the customer"}" — add one in the Customers tab first`);
   }
-  const { isEmailConfigured } = await import("../email.js");
+  const { isEmailConfigured, sendDocumentEmail } = await import("../email.js");
   if (!isEmailConfigured()) {
-    throw new Error(
-      "SMTP is not configured — set SMTP_HOST / SMTP_USER / SMTP_PASS to send approval emails",
-    );
+    throw new Error("SMTP is not configured — set SMTP_HOST / SMTP_USER / SMTP_PASS to email the order");
   }
-
-  const company = await resolveCompanyName(clientId);
-  const { pdf, number, grandTotal } = await buildSalesOrderTallyBuffer(doc, clientId);
-
-  const token = uuid();
-  const approvalUrl = `${config.appUrl}/approve/${token}`;
-  const { sendDocumentApprovalEmail } = await import("../email.js");
-  const sent = await sendDocumentApprovalEmail({
-    kind,
+  const { pdf, number, grandTotal } = await buildSalesOrderTallyBuffer(so, so.clientId);
+  const sent = await sendDocumentEmail({
+    kind: "sales_order",
     number,
     grandTotal,
-    validUntil: doc.expectedDeliveryDate ?? doc.expected_delivery_date ?? null,
-    customerName: doc.customerName ?? doc.customer_name ?? debtor?.name ?? "Customer",
+    date: so.expectedDeliveryDate ?? null,
+    customerName: so.customerName ?? debtor?.name ?? "Customer",
     customerEmail: email,
-    companyName: company.name,
+    companyName: await emailCompanyName(so.clientId),
     pdfBuffer: pdf,
     pdfFilename: `${number.replace(/[^A-Za-z0-9-_]/g, "_")}.pdf`,
-    approvalUrl,
   });
-  if (!sent)
-    throw new Error("Failed to send the email — check the SMTP configuration");
-  return {
-    token,
-    email,
-    filename: `${number.replace(/[^A-Za-z0-9-_]/g, "_")}.pdf`,
-  };
+  if (!sent) throw new Error("Failed to send the email — check the SMTP configuration");
+  // An old approval link still waiting for an answer is withdrawn: the order needs no approval now.
+  await GoodsSO.update(so.id, {
+    ...(so.debtorApprovalStatus === "pending" ? { debtorApprovalStatus: null } : {}),
+    debtorApprovalToken: null,
+    debtorApprovalSentAt: db.nowISO(),
+    debtorApprovalEmail: email,
+  });
+  return email;
+}
+
+/** Email a just-approved order in the background. A failure never blocks the approval; it shows in the order's timeline. */
+async function emailSalesOrder(req: Request, soId: string): Promise<void> {
+  const so = await GoodsSO.get(soId).catch(() => null);
+  if (!so || so.channel) return;
+  const doc = { clientId: so.clientId, docType: "sales_order", docId: so.id, docNumber: so.soNumber };
+  try {
+    const email = await sendSalesOrderToCustomer(so);
+    timelineStatus(req, doc, so.status, so.status, `Sales order emailed to ${email}`, "system");
+  } catch (e: any) {
+    timelineStatus(req, doc, so.status, so.status, `Sales order email not sent: ${e?.message ?? e}. Send it again from Sales Orders`, "system");
+  }
 }
 
 /** Shared send-to-supplier logic: build the PO PDF, email it, return the fresh token. */
 async function sendPurchaseOrderToSupplier(
   po: any,
-  clientId: string,
 ): Promise<{ token: string; email: string; filename: string }> {
-  // The PO supplier can be either a Supplier or a legacy Vendor record — try
-  // both masters so the email is always resolved.
-  let supplierName: string | null = po.supplierName || null;
-  let email: string | null = null;
-  if (po.supplierId) {
-    const supplier = await Supplier.get(po.supplierId);
-    if (supplier) {
-      supplierName = supplier.companyName || supplierName;
-      email = supplier.contactEmail?.trim() || null;
-    } else {
-      const vendor = await Vendor.get(po.supplierId);
-      if (vendor) {
-        supplierName = vendor.name || supplierName;
-        email = vendor.contactEmail?.trim() || null;
-      }
-    }
-  }
-  if (!email) {
-    throw new Error(
-      `No contact email on file for "${supplierName || "the supplier"}" — add one in the Suppliers tab first`,
-    );
-  }
+  const { name: supplierName, email } = await supplierContact(po.supplierId ?? null, po.supplierName ?? null);
   const { isEmailConfigured } = await import("../email.js");
   if (!isEmailConfigured()) {
     throw new Error(
@@ -8808,21 +8812,21 @@ async function sendPurchaseOrderToSupplier(
     );
   }
 
-  const company = await resolveCompanyName(clientId);
-  const { pdf, number, grandTotal } = await buildGoodsPOTallyBuffer(po, clientId);
+  const { pdf, number, grandTotal } = await buildGoodsPOTallyBuffer(po, po.clientId);
   const data = { number, grandTotal, validUntil: po.expectedDeliveryDate ?? po.expected_delivery_date ?? null };
 
   const token = uuid();
   const approvalUrl = `${config.appUrl}/approve/${token}`;
-  const { sendDocumentApprovalEmail } = await import("../email.js");
-  const sent = await sendDocumentApprovalEmail({
+  const { sendDocumentEmail } = await import("../email.js");
+  const sent = await sendDocumentEmail({
     kind: "purchase_order",
     number: data.number,
     grandTotal: data.grandTotal,
-    validUntil: data.validUntil,
-    customerName: supplierName || "Supplier",
+    date: data.validUntil,
+    customerName: supplierName,
     customerEmail: email,
-    companyName: company.name,
+    // The company that raised the order, not the checker who approved it.
+    companyName: await emailCompanyName(po.clientId),
     pdfBuffer: pdf,
     pdfFilename: `${data.number.replace(/[^A-Za-z0-9-_]/g, "_")}.pdf`,
     approvalUrl,
@@ -8851,7 +8855,7 @@ router.post(
             "Only checker-approved purchase orders can be sent to the supplier",
         });
       }
-      const sent = await sendPurchaseOrderToSupplier(po, req.user!.userId);
+      const sent = await sendPurchaseOrderToSupplier(po);
       const updated = await GoodsPO.update(po.id, {
         supplierApprovalStatus: "pending",
         supplierApprovalToken: sent.token,
@@ -8909,7 +8913,7 @@ router.post(
   },
 );
 
-/** POST /goods-sales-orders/:id/send-to-debtor — email the SO PDF for approval. */
+/** POST /goods-sales-orders/:id/send-to-debtor — email the SO PDF to the customer (no approval link). */
 router.post(
   "/goods-sales-orders/:id/send-to-debtor",
   authMiddleware,
@@ -8917,26 +8921,16 @@ router.post(
     try {
       const so = await GoodsSO.get(req.params.id);
       if (!so) return res.status(404).json({ error: "Sales order not found" });
-      if (so.status !== "confirmed") {
+      if (so.channel) return res.status(400).json({ error: "Marketplace orders are not emailed to the customer" });
+      if (!["confirmed", "partially_dispatched", "fully_dispatched"].includes(so.status)) {
         return res.status(400).json({
-          error:
-            "Only checker-confirmed sales orders can be sent to the customer",
+          error: "Approve the sales order before emailing it to the customer",
         });
       }
-      const sent = await sendDocumentToDebtor(
-        "sales_order",
-        so,
-        req.user!.userId,
-      );
-      const updated = await GoodsSO.update(so.id, {
-        debtorApprovalStatus: "pending",
-        debtorApprovalToken: sent.token,
-        debtorApprovalSentAt: db.nowISO(),
-        debtorApprovalRespondedAt: null,
-        debtorApprovalComments: null,
-        debtorApprovalEmail: sent.email,
-      });
-      res.json({ success: true, sentTo: sent.email, document: updated });
+      const email = await sendSalesOrderToCustomer(so);
+      timelineStatus(req, { clientId: so.clientId, docType: "sales_order", docId: so.id, docNumber: so.soNumber },
+        so.status, so.status, `Sales order emailed to ${email}`, "system");
+      res.json({ success: true, sentTo: email, document: await GoodsSO.get(so.id) });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
@@ -9046,6 +9040,7 @@ router.get("/approvals/:token", publicTokenLimiter, async (req, res) => {
       kind: found.kind,
       document: publicApprovalSummary(found.kind, found.doc),
       debtor: party,
+      companyName: await emailCompanyName(found.doc.clientId),
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
@@ -12605,6 +12600,14 @@ router.get("/stock-summary", authMiddleware, async (req, res) => {
         locationBreakdown.unshift({ locationId: "_legacy", locationName: "Unallocated (Legacy)", locationType: "other_warehouse", quantity: legacyStock, reservedQuantity: 0, availableQuantity: legacyStock });
         totalCompanyStock += legacyStock;
         totalAvailableStock += legacyStock;
+      }
+      // Stock booked at a location that has since been deleted. Count it, so the
+      // total matches the stock movements, but never offer it as available.
+      const netStock = pMovements.reduce((s: number, m: any) => s + (m.direction === "in" ? Number(m.quantity) : -Number(m.quantity)), 0);
+      const orphanStock = netStock - totalCompanyStock;
+      if (orphanStock !== 0) {
+        locationBreakdown.push({ locationId: "_removed", locationName: "Location no longer exists", locationType: "other_warehouse", quantity: orphanStock, reservedQuantity: 0, availableQuantity: 0 });
+        totalCompanyStock += orphanStock;
       }
 
       result.push({

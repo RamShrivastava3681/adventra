@@ -1,3 +1,4 @@
+import { KpiCard as KpiTile } from "@/components/kpi-card";
 import { recordViewSearch, useReportRecord } from "@/hooks/useReportRecord";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -32,7 +33,7 @@ import {
   Truck,
   Search,
   ChevronLeft,
-  ChevronRight,
+  ChevronRight, AlertTriangle, UserCheck, Wallet
 } from "lucide-react";
 import { CascadeDeleteDialog, summarizeDeleted } from "@/components/cascade-delete-dialog";
 import { TableSkeleton } from "@/components/skeletons";
@@ -557,6 +558,9 @@ export function SuppliersPage() {
           {[
             {
               label: "Total suppliers",
+              tone: "blue" as const,
+              icon: <Truck />,
+              hint: "All supplier accounts",
               value: suppliersQ.isLoading
                 ? "—"
                 : suppliersQ.isError
@@ -565,6 +569,9 @@ export function SuppliersPage() {
             },
             {
               label: "Active suppliers",
+              tone: "green" as const,
+              icon: <UserCheck />,
+              hint: "Marked active",
               value: suppliersQ.isLoading
                 ? "—"
                 : suppliersQ.isError
@@ -572,7 +579,10 @@ export function SuppliersPage() {
                   : activeCount.toLocaleString("en-IN"),
             },
             {
-              label: "Outstanding payables",
+              label: "Total to pay",
+              tone: "amber" as const,
+              icon: <Wallet />,
+              hint: "Unpaid supplier invoices",
               value: invoicesQ.isLoading
                 ? "—"
                 : invoicesQ.isError
@@ -582,7 +592,10 @@ export function SuppliersPage() {
                     ),
             },
             {
-              label: "Overdue payables",
+              label: "Overdue to pay",
+              tone: "red" as const,
+              icon: <AlertTriangle />,
+              hint: "Past the due date",
               value: invoicesQ.isLoading
                 ? "—"
                 : invoicesQ.isError
@@ -590,12 +603,7 @@ export function SuppliersPage() {
                   : fmtMoney(overdueExposure),
             },
           ].map((metric) => (
-            <Card key={metric.label} className="p-5">
-              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                {metric.label}
-              </p>
-              <p className="mt-2 text-2xl font-semibold tracking-tight">{metric.value}</p>
-            </Card>
+            <KpiTile key={metric.label} {...metric} loading={metric.value === "—"} />
           ))}
         </section>
 

@@ -1,3 +1,4 @@
+import { KpiCard as KpiTile } from "@/components/kpi-card";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, useEffect, useState } from "react";
@@ -23,7 +24,7 @@ import {
   Receipt,
   CreditCard,
   FileText,
-  Download,
+  Download, Truck, Upload, Users
 } from "lucide-react";
 import { TableSkeleton } from "@/components/skeletons";
 import { toast } from "sonner";
@@ -517,22 +518,10 @@ export function QueuePage({
 
       <div className="mx-auto w-full max-w-[1440px] space-y-6 px-4 py-6 md:px-8 md:py-8">
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-          <Card title="Supplier balance due">
-            <div className="num text-3xl text-sem-attention">{fmtMoney(balanceToPay)}</div>
-            <div className="mt-1 text-xs text-muted-foreground">Net of advances against PO</div>
-          </Card>
-          <Card title="Advances applied (AP)">
-            <div className="num text-3xl text-primary">{fmtMoney(advancesAppliedOut)}</div>
-            <div className="mt-1 text-xs text-muted-foreground">Already paid to suppliers</div>
-          </Card>
-          <Card title="Customer balance expected">
-            <div className="num text-3xl text-primary">{fmtMoney(balanceToReceive)}</div>
-            <div className="mt-1 text-xs text-muted-foreground">Includes {fmtMoney(openCredit)} unapplied credit and {fmtMoney(unallocatedCash)} unallocated receipts</div>
-          </Card>
-          <Card title="Advances applied (AR)">
-            <div className="num text-3xl text-sem-success">{fmtMoney(advancesAppliedIn)}</div>
-            <div className="mt-1 text-xs text-muted-foreground">Already received from customers</div>
-          </Card>
+          <KpiTile label="To pay suppliers" tone="amber" icon={<Upload />} value={fmtMoney(balanceToPay)} hint="Unpaid balance after advances" />
+          <KpiTile label="Advances paid to suppliers" tone="neutral" icon={<Truck />} value={fmtMoney(advancesAppliedOut)} hint="Already deducted from the balance" />
+          <KpiTile label="To receive from customers" tone="blue" icon={<Download />} value={fmtMoney(balanceToReceive)} hint={`After ${fmtMoney(openCredit)} unused credit and ${fmtMoney(unallocatedCash)} unallocated receipts`} />
+          <KpiTile label="Advances received from customers" tone="neutral" icon={<Users />} value={fmtMoney(advancesAppliedIn)} hint="Already deducted from the balance" />
         </div>
 
         <div className="flex flex-wrap gap-2 border-b border-border pb-2">

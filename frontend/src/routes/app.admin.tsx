@@ -1,3 +1,5 @@
+import { KpiCard as KpiTile } from "@/components/kpi-card";
+import { isOpenSalesOrder, isPastDue, salesInvoiceBalance } from "@/lib/kpi";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -19,7 +21,7 @@ import {
   Users as UsersIcon,
   LayoutDashboard,
   Mail,
-  PhoneCall,
+  PhoneCall, AlertTriangle, BadgeCheck, Clock, FileCheck
 } from "lucide-react";
 import {
   Dialog,
@@ -186,8 +188,8 @@ function AdminPage() {
 
   const exposureForDebtor = (id: string) =>
     (salesInvoicesQ.data ?? [])
-      .filter((i: any) => i.debtor_id === id && i.status !== "paid" && i.status !== "rejected")
-      .reduce((s: number, i: any) => s + Number(i.amount), 0);
+      .filter((i: any) => i.debtor_id === id)
+      .reduce((s: number, i: any) => s + salesInvoiceBalance(i), 0);
 
   // Team & roles
   const profilesQ = useQuery({
@@ -331,6 +333,8 @@ function AdminPage() {
   const tot = (st: string[]) =>
     invoices.filter((i) => st.includes(i.status)).reduce((s, i) => s + Number(i.amount), 0);
 
+  const overdueInvoices = invoices.filter((i) => isPastDue(i) && salesInvoiceBalance(i) > 0);
+
   const profiles = profilesQ.data ?? [];
   const roles = rolesQ.data ?? [];
   const rolesByUser = new Map<string, string[]>();
@@ -367,32 +371,10 @@ function AdminPage() {
         }
       />
       <div className="grid gap-4 p-6 md:grid-cols-4 md:p-10">
-        <Card title="Pending review">
-          <div className="num text-3xl">
-            {invoices.filter((i) => i.status === "pending").length}
-          </div>
-          <div className="mt-1 text-xs text-muted-foreground">{fmtMoney(tot(["pending"]))}</div>
-        </Card>
-        <Card title="Approved (to fund)">
-          <div className="num text-3xl text-primary">
-            {invoices.filter((i) => i.status === "approved").length}
-          </div>
-          <div className="mt-1 text-xs text-muted-foreground">{fmtMoney(tot(["approved"]))}</div>
-        </Card>
-        <Card title="Funded">
-          <div className="num text-3xl text-sem-success">
-            {invoices.filter((i) => i.status === "advanced").length}
-          </div>
-          <div className="mt-1 text-xs text-muted-foreground">{fmtMoney(tot(["advanced"]))}</div>
-        </Card>
-        <Card title="Overdue / rejected">
-          <div className="num text-3xl text-destructive">
-            {invoices.filter((i) => i.status === "overdue" || i.status === "rejected").length}
-          </div>
-          <div className="mt-1 text-xs text-muted-foreground">
-            {fmtMoney(tot(["overdue", "rejected"]))}
-          </div>
-        </Card>
+        <KpiTile label="Pending review" tone="amber" icon={<Clock />} value={invoices.filter((i) => i.status === "pending").length} hint={`${fmtMoney(tot(["pending"]))} in sales invoices`} />
+        <KpiTile label="Approved, not paid" tone="blue" icon={<FileCheck />} value={invoices.filter((i) => i.status === "approved").length} hint={`${fmtMoney(invoices.filter((i) => i.status === "approved").reduce((s, i) => s + salesInvoiceBalance(i), 0))} still to receive`} />
+        <KpiTile label="Paid" tone="green" icon={<BadgeCheck />} value={invoices.filter((i) => i.status === "paid").length} hint={`${fmtMoney(tot(["paid"]))} received`} />
+        <KpiTile label="Overdue" tone="red" icon={<AlertTriangle />} value={overdueInvoices.length} hint={`${fmtMoney(overdueInvoices.reduce((s, i) => s + salesInvoiceBalance(i), 0))} past the due date`} />
       </div>
 
       {/* ── Sales tab — admin & super admin ── */}
@@ -599,8 +581,8 @@ function AdminPage() {
               </div>
 
               <div className="grid grid-cols-2 gap-3 md:grid-cols-4 mb-6">
-                <StatTileSmall label="Open orders" value={((salesOrdersQ.data ?? []).filter((s: any) => ["draft", "pending_review", "confirmed"].includes(s.status)).length)} />
-                <StatTileSmall label="Order book value" value={fmtMoney((salesOrdersQ.data ?? []).filter((s: any) => ["draft", "pending_review", "confirmed"].includes(s.status)).reduce((sum: number, sO: any) => sum + Number(sO.grand_total || 0), 0))} />
+                <StatTileSmall label="Open orders" value={((salesOrdersQ.data ?? []).filter(isOpenSalesOrder).length)} />
+                <StatTileSmall label="Open order value" value={fmtMoney((salesOrdersQ.data ?? []).filter(isOpenSalesOrder).reduce((sum: number, sO: any) => sum + Number(sO.grand_total || 0), 0))} />
                 <StatTileSmall label="Dispatched value" value={fmtMoney((salesOrdersQ.data ?? []).filter((s: any) => s.status !== "cancelled").reduce((sum: number, sO: any) => sum + (sO.lines ?? []).reduce((lSum: number, l: any) => lSum + (Number(l.dispatched_qty) || 0) * Number(l.unit_price), 0), 0))} />
                 <StatTileSmall label="Fully dispatched" value={(salesOrdersQ.data ?? []).filter((s: any) => s.status === "fully_dispatched").length} />
               </div>
@@ -642,9 +624,9 @@ function AdminPage() {
 
               <div className="grid grid-cols-2 gap-3 md:grid-cols-4 mb-6">
                 <StatTileSmall label="Total customers" value={debtorsQ.data?.length ?? 0} />
-                <StatTileSmall label="Total exposure" value={fmtMoney((debtorsQ.data ?? []).reduce((s: number, d: any) => s + exposureForDebtor(d.id), 0))} tone="warning" />
-                <StatTileSmall label="Avg terms" value={debtorsQ.data?.length ? `Net ${Math.round((debtorsQ.data ?? []).reduce((s: number, d: any) => s + Number(d.payment_terms_days ?? 30), 0) / (debtorsQ.data ?? []).length)}` : "—"} />
-                <StatTileSmall label="Avg exposure/customer" value={fmtMoney((debtorsQ.data ?? []).length ? (debtorsQ.data ?? []).reduce((s: number, d: any) => s + exposureForDebtor(d.id), 0) / (debtorsQ.data ?? []).length : 0)} />
+                <StatTileSmall label="Total outstanding" value={fmtMoney((debtorsQ.data ?? []).reduce((s: number, d: any) => s + exposureForDebtor(d.id), 0))} tone="warning" />
+                <StatTileSmall label="Average payment terms" value={debtorsQ.data?.length ? `Net ${Math.round((debtorsQ.data ?? []).reduce((s: number, d: any) => s + Number(d.payment_terms_days ?? 30), 0) / (debtorsQ.data ?? []).length)}` : "—"} />
+                <StatTileSmall label="Average outstanding per customer" value={fmtMoney((debtorsQ.data ?? []).length ? (debtorsQ.data ?? []).reduce((s: number, d: any) => s + exposureForDebtor(d.id), 0) / (debtorsQ.data ?? []).length : 0)} />
               </div>
 
               {debtorsQ.isLoading ? (
@@ -1125,21 +1107,14 @@ interface StatTileSmallProps {
 }
 
 function StatTileSmall({ label, value, sub, tone = "neutral" }: StatTileSmallProps) {
-  const toneClasses: Record<string, string> = {
-    neutral: "",
-    success: "text-sem-success",
-    warning: "text-sem-attention",
-    destructive: "text-destructive",
-    primary: "text-primary",
-  };
+  const cardTone = { neutral: "neutral", success: "green", warning: "amber", destructive: "red", primary: "blue" } as const;
   return (
-    <div className="rounded-lg border border-border bg-card p-4">
-      <div className="text-[10px] font-semibold uppercase tracking-[0.09em] text-muted-foreground">{label}</div>
-      <div className={`num mt-1 text-lg font-semibold leading-none tracking-tight ${toneClasses[tone]}`}>
-        {typeof value === "number" ? value.toLocaleString() : value}
-      </div>
-      {sub && <div className="mt-1 text-[10px] text-muted-foreground">{sub}</div>}
-    </div>
+    <KpiTile
+      label={label}
+      value={typeof value === "number" ? value.toLocaleString("en-IN") : value}
+      hint={sub}
+      tone={cardTone[tone]}
+    />
   );
 }
 

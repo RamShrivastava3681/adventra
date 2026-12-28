@@ -1,3 +1,4 @@
+import { KpiCard as Kpi } from "@/components/kpi-card";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -133,26 +134,7 @@ function KpiTile({
   active?: boolean;
   onClick: () => void;
 }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={`rounded-2xl border bg-card p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md ${
-        active
-          ? "border-primary/40 ring-1 ring-primary/15"
-          : "border-border hover:border-primary/25"
-      }`}
-    >
-      <span className="flex items-center justify-between gap-3">
-        <span className="text-xs font-medium text-muted-foreground">{label}</span>
-        <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-background text-primary">
-          {icon}
-        </span>
-      </span>
-      <span className="num mt-3 block text-2xl font-semibold tracking-tight">{value}</span>
-      <span className="mt-1 block text-xs text-muted-foreground">{detail}</span>
-    </button>
-  );
+  return <Kpi label={label} value={value} hint={detail} icon={icon} tone={label === "Overdue" ? "red" : label === "Due today" ? "amber" : "blue"} active={active} onClick={onClick} />;
 }
 
 export function TasksPage({ embedded = false }: { embedded?: boolean } = {}) {

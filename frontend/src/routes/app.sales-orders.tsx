@@ -5,6 +5,8 @@ import api from "@/lib/api-client";
 import { inclusiveTotals, exGstPrice } from "@/lib/gst";
 import { useAuth } from "@/lib/auth-context";
 import { PageHeader, Card, fmtMoney, fmtDate } from "@/components/ledger-ui";
+import { StatTile } from "@/components/workbench";
+import { isOpenSalesOrder } from "@/lib/kpi";
 import { DocumentStatusStripCompact } from "@/components/document-status-strip";
 import { statusLabel, ownerLabel, inventoryImpact, cashImpact } from "@/lib/doc-impact";
 import {
@@ -22,7 +24,6 @@ import {
   Layers,
   CircleDollarSign,
   ShoppingBag,
-  type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { DocumentUploader, type DocMeta } from "@/components/document-uploader";
@@ -392,7 +393,7 @@ const SO_STATUS_TONES: Record<string, string> = {
   cancelled: "bg-destructive/10 text-destructive border-destructive/30",
 };
 
-// Debtor approval (PDF sent by email — Approve/Reject from the email link).
+// Customer approval, only on older orders: orders are now emailed without an approval link.
 const SO_DEBTOR_LABELS: Record<string, string> = {
   pending: "Awaiting customer",
   approved: "Approved by customer",
@@ -667,7 +668,7 @@ export function SalesOrdersPage(
 
   const stats = useMemo(() => {
     const sos = sourceOrders;
-    const open = sos.filter((s) => ["draft", "pending_review", "warehouse_pending", "checker_pending", "confirmed"].includes(s.status));
+    const open = sos.filter(isOpenSalesOrder);
     const orderBook = open.reduce((sum, s) => sum + Number(s.grand_total || 0), 0);
     let dispatchedValue = 0;
     for (const s of sos) {
@@ -714,18 +715,36 @@ export function SalesOrdersPage(
       <div className="mx-auto w-full max-w-[1440px] space-y-6 px-4 py-6 md:px-8 md:py-8">
         <OrderSourceFilter orders={sosQ.data ?? []} value={source} onChange={setSource} />
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <StatTile label="Open orders" value={stats.open} icon={ClipboardList} />
           <StatTile
-            label="Order book value"
+            label="Open sales orders"
+            value={stats.open.toLocaleString("en-IN")}
+            hint="Not fully dispatched yet"
+            tone="blue"
+            loading={sosQ.isLoading}
+            icon={<ClipboardList className="h-4 w-4" />}
+          />
+          <StatTile
+            label="Open order value"
             value={fmtMoney(stats.orderBook)}
-            icon={CircleDollarSign}
+            hint="Full value of the open orders"
+            loading={sosQ.isLoading}
+            icon={<CircleDollarSign className="h-4 w-4" />}
           />
           <StatTile
             label="Dispatched value"
             value={fmtMoney(stats.dispatchedValue)}
-            icon={PackageOpen}
+            hint="Goods already sent to customers"
+            loading={sosQ.isLoading}
+            icon={<PackageOpen className="h-4 w-4" />}
           />
-          <StatTile label="Fully dispatched" value={stats.fullyDispatched} icon={PackageCheck} />
+          <StatTile
+            label="Fully dispatched orders"
+            value={stats.fullyDispatched.toLocaleString("en-IN")}
+            hint="Every item has been sent"
+            tone="green"
+            loading={sosQ.isLoading}
+            icon={<PackageCheck className="h-4 w-4" />}
+          />
         </div>
 
         <TransactionFilters data={sourceOrders} config={soConfig}>
@@ -1641,6 +1660,15 @@ function SOModal({
     return payload;
   };
 
+  const emailOrder = useMutation({
+    mutationFn: async () => api.goodsSalesOrders.sendToDebtor(so!.id),
+    onSuccess: (res: any) => {
+      qc.invalidateQueries({ queryKey: ["goods-sos"] });
+      toast.success(`Sales order emailed to ${res?.sent_to ?? "the customer"}`);
+    },
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not send the email"),
+  });
+
   // Auto-save: browser mirror (crash safety) + one server draft when the
   // buffered state is already submittable. Cleared on manual save.
   const soDraft = useFormDraft({
@@ -1716,11 +1744,22 @@ function SOModal({
         {isEdit &&
           canWrite &&
           status === "confirmed" &&
-          so?.debtor_approval_status !== "rejected" && (
-            <span className="inline-flex items-center gap-1.5 text-[10px] font-medium text-primary">
-              <Mail className="h-3 w-3" /> The customer confirms via the emailed link
-              {so?.debtor_approval_email ? ` (sent to ${so.debtor_approval_email})` : ""}
-            </span>
+          !so?.channel && (
+            <>
+              <button
+                type="button"
+                onClick={() => emailOrder.mutate()}
+                disabled={emailOrder.isPending}
+                className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium hover:border-primary hover:text-primary disabled:opacity-50"
+              >
+                <Mail className="h-3.5 w-3.5" /> {emailOrder.isPending ? "Sending…" : "Email to customer"}
+              </button>
+              {so?.debtor_approval_sent_at && so.debtor_approval_email && (
+                <span className="self-center text-[10px] text-muted-foreground">
+                  Sent to {so.debtor_approval_email} on {fmtDate(so.debtor_approval_sent_at)}
+                </span>
+              )}
+            </>
           )}
         <p className="w-full text-[10px] text-muted-foreground md:w-auto md:self-center">
           Dispatched quantities and the partially/fully dispatched status are updated
@@ -2355,22 +2394,3 @@ function L({ label, children }: { label: string; children: React.ReactNode }) {
   );
 }
 
-function StatTile({
-  label,
-  value,
-  icon: Icon,
-}: {
-  label: string;
-  value: string | number;
-  icon: LucideIcon;
-}) {
-  return (
-    <div className="rounded-lg border border-border bg-card p-4">
-      <div className="flex items-center justify-between">
-        <div className="text-[10px] uppercase tracking-widest text-muted-foreground">{label}</div>
-        <Icon className="h-4 w-4 text-muted-foreground/60" />
-      </div>
-      <div className="mt-1 font-display text-2xl">{value}</div>
-    </div>
-  );
-}

@@ -1,3 +1,4 @@
+import { CircleX, Scale, Trophy } from "lucide-react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
@@ -5,6 +6,7 @@ import api from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
 import { useViewAsUserId } from "@/lib/view-as";
 import { PageHeader, Card, fmtMoney, fmtDate } from "@/components/ledger-ui";
+import { StatTile } from "@/components/workbench";
 import {
   Dialog,
   DialogWithStickyFooter,
@@ -167,10 +169,10 @@ function PipelineView() {
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <StatTile label="Open pipeline" value={fmtMoney(summary.totalOpen)} />
-        <StatTile label="Weighted forecast" value={fmtMoney(summary.weightedOpen)} tone="primary" />
-        <StatTile label="Won (all time)" value={fmtMoney(summary.won)} tone="success" />
-        <StatTile label="Lost (all time)" value={fmtMoney(summary.lost)} tone="destructive" />
+        <StatTile label="Open pipeline" icon={<Target />} tone="blue" value={fmtMoney(summary.totalOpen)} hint="Deals not won or lost yet" loading={oppsQ.isLoading} />
+        <StatTile label="Weighted forecast" icon={<Scale />} value={fmtMoney(summary.weightedOpen)} hint="Open deals × chance of winning" tone="violet" loading={oppsQ.isLoading} />
+        <StatTile label="Won (all time)" icon={<Trophy />} hint="Deals closed as won" value={fmtMoney(summary.won)} tone="green" loading={oppsQ.isLoading} />
+        <StatTile label="Lost (all time)" icon={<CircleX />} hint="Deals closed as lost" value={fmtMoney(summary.lost)} loading={oppsQ.isLoading} />
       </div>
 
       <Card title="Sales pipeline by stage">
@@ -929,32 +931,6 @@ function L({ label, children }: { label: string; children: React.ReactNode }) {
       </span>
       {children}
     </label>
-  );
-}
-function StatTile({
-  label,
-  value,
-  tone,
-}: {
-  label: string;
-  value: string | number;
-  tone?: "success" | "warning" | "destructive" | "primary";
-}) {
-  const t =
-    tone === "success"
-      ? "text-sem-success"
-      : tone === "warning"
-        ? "text-sem-attention"
-        : tone === "destructive"
-          ? "text-destructive"
-          : tone === "primary"
-            ? "text-primary"
-            : "text-foreground";
-  return (
-    <div className="rounded-lg border border-border bg-card p-4">
-      <div className="text-[10px] uppercase tracking-widest text-muted-foreground">{label}</div>
-      <div className={`mt-1 font-display text-2xl ${t}`}>{value}</div>
-    </div>
   );
 }
 function StagePill({ stage }: { stage: string }) {

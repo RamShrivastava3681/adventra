@@ -421,6 +421,13 @@ export function useExecutiveData() {
     refetchInterval: 60_000,
     retry: 1,
   });
+  const creditNotesQ = useQuery({
+    queryKey: ["executive-dashboard", "credit-notes"],
+    queryFn: async () => rows(await api.creditDebitNotes.list(), "credit notes"),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    retry: 1,
+  });
   const openTasksQ = useQuery({
     queryKey: ["executive-dashboard", "tasks-open"],
     queryFn: async () => rows(await api.workflowTasks.list({ status: "open" }), "open tasks"),
@@ -454,6 +461,7 @@ export function useExecutiveData() {
   const openTasks = useMemo(() => openTasksQ.data ?? [], [openTasksQ.data]);
   const doneTasks = useMemo(() => doneTasksQ.data ?? [], [doneTasksQ.data]);
   const amazonExceptions = useMemo(() => amazonExceptionsQ.data ?? [], [amazonExceptionsQ.data]);
+  const creditNotes = useMemo(() => creditNotesQ.data ?? [], [creditNotesQ.data]);
   const cashSummary = cashQ.data as ApiRow | undefined;
 
   const model = useMemo(() => {
@@ -695,10 +703,19 @@ export function useExecutiveData() {
     const candidateProducts = products.filter(
       (product) => str(pick(product, "skuLevel", "sku_level")) !== "parent",
     );
-    const inventoryProducts = candidateProducts.length > 0 ? candidateProducts : products;
+    // Count only what can be sold: a product that has its own variants is a family.
+    const familyIds = new Set(
+      products.map((product) => str(pick(product, "parentId", "parent_id"))).filter(Boolean),
+    );
+    const sellableProducts = candidateProducts.filter(
+      (product) => !familyIds.has(str(pick(product, "id"))),
+    );
+    const inventoryProducts = sellableProducts.length > 0 ? sellableProducts : products;
     let skuCount = 0;
-    let unitsOnHand = 0;
-    let inventoryValue = 0;
+    // Units and value cover all stock, including stock booked on a product family.
+    const unitsOnHand = sum(stockSummary, (stock) =>
+      Math.max(0, num(pick(stock, "totalCompanyStock", "total_company_stock"))),
+    );
     let healthy = 0;
     let low = 0;
     let out = 0;
@@ -716,8 +733,6 @@ export function useExecutiveData() {
         str(pick(product, "name")) || str(pick(stock, "name")) || str(pick(product, "sku"));
       const sku = str(pick(product, "sku")) || str(pick(stock, "sku"));
       skuCount += 1;
-      unitsOnHand += Math.max(0, stockQty);
-      inventoryValue += Math.max(0, stockQty) * costForProduct(id);
       if (stockQty <= 0) {
         out += 1;
         inventoryAlerts.push({
@@ -1209,20 +1224,14 @@ export function useExecutiveData() {
       distribution: [
         {
           key: "receivables",
-          name: "Receivables",
+          name: "Customer dues",
           value: Math.max(0, metrics.receivables),
           color: "#2563EB",
-        },
-        {
-          key: "payables",
-          name: "Payables",
-          value: Math.max(0, metrics.payables),
-          color: "#E5A000",
         },
         { key: "cash", name: "Cash", value: Math.max(0, availableCash), color: "#16A36A" },
         {
           key: "inventory",
-          name: "Inventory",
+          name: "Stock",
           value: Math.max(0, metrics.inventoryValue),
           color: "#60A5FA",
         },
@@ -1233,7 +1242,7 @@ export function useExecutiveData() {
         segments: inventoryHealth,
         skuCount,
         unitsOnHand,
-        value: inventoryValue,
+        value: currentInventoryValue,
         alerts: inventoryAlerts,
       },
       inventoryMovement: {
@@ -1257,6 +1266,9 @@ export function useExecutiveData() {
         payables: metrics.payables,
         overdueReceivables,
         overduePayables,
+        unusedCustomerCredit: sum(creditNotes, (note) =>
+          Math.max(0, num(pick(note, "remainingCredit", "remaining_credit"))),
+        ),
         collectionRate,
         workingCapital: metrics.receivables - metrics.payables,
       },
@@ -1328,6 +1340,7 @@ export function useExecutiveData() {
     doneTasks,
     amazonExceptions,
     cashSummary,
+    creditNotes,
     invoicesQ.isError,
     purchasesQ.isError,
     expensesQ.isError,

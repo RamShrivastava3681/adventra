@@ -66,6 +66,8 @@ type KpiCardDef = {
   spark: number[];
   color: string;
   change: number | null;
+  /** Shown instead of the change when a past value cannot be known. */
+  changeNote?: string;
   inverse?: boolean;
   to: string;
   unavailable?: boolean;
@@ -198,9 +200,9 @@ export function ExecutiveDashboard() {
   const kpiCards: KpiCardDef[] = [
     {
       key: "revenue",
-      title: "Total Revenue",
+      title: "Total revenue",
       value: data.errors.invoices ? "Unavailable" : fmtFull(data.metrics.revenue),
-      hint: "Net receivable on live sales invoices",
+      hint: "Sales invoices in this period, GST included",
       audiences: ["finance", "sales"],
       icon: <CircleDollarSign className="h-4 w-4" />,
       iconClassName: "bg-[#EFF6FF] text-[#2563EB]",
@@ -212,9 +214,9 @@ export function ExecutiveDashboard() {
     },
     {
       key: "purchases",
-      title: "Total Purchases",
+      title: "Total purchases",
       value: data.errors.purchases ? "Unavailable" : fmtFull(data.metrics.purchases),
-      hint: "Live supplier invoices in period",
+      hint: "Supplier invoices in this period",
       audiences: ["finance", "inventory"],
       icon: <ShoppingCart className="h-4 w-4" />,
       iconClassName: "bg-[#F5F3FF] text-[#7C3AED]",
@@ -227,12 +229,12 @@ export function ExecutiveDashboard() {
     },
     {
       key: "grossProfit",
-      title: "Gross Profit",
+      title: "Revenue less purchases",
       value:
         data.errors.invoices || data.errors.purchases
           ? "Unavailable"
           : fmtFull(data.metrics.grossProfit),
-      hint: "Revenue less purchases",
+      hint: "Not profit: cost of old stock sold is not included",
       audiences: ["finance", "sales"],
       icon: <ArrowUpRight className="h-4 w-4" />,
       iconClassName: "bg-[#ECFDF5] text-[#16A36A]",
@@ -246,7 +248,7 @@ export function ExecutiveDashboard() {
       key: "expenses",
       title: "Expenses",
       value: data.errors.expenses ? "Unavailable" : fmtFull(data.metrics.expenses),
-      hint: "Recorded expenses in period",
+      hint: "Expenses logged in this period",
       audiences: ["finance"],
       icon: <Receipt className="h-4 w-4" />,
       iconClassName: "bg-[#FFF7ED] text-[#EA580C]",
@@ -259,12 +261,15 @@ export function ExecutiveDashboard() {
     },
     {
       key: "receivables",
-      title: "Outstanding Receivables",
+      title: "To receive from customers",
       value: data.errors.invoices ? "Unavailable" : fmtFull(data.metrics.receivables),
       hint:
-        data.financialHealth.overdueReceivables > 0
+        (data.financialHealth.overdueReceivables > 0
           ? `${fmtFull(data.financialHealth.overdueReceivables)} overdue`
-          : "No overdue balances",
+          : "Nothing overdue") +
+        (data.financialHealth.unusedCustomerCredit > 0
+          ? `, before ${fmtFull(data.financialHealth.unusedCustomerCredit)} unused credit`
+          : ""),
       audiences: ["finance"],
       icon: <FileText className="h-4 w-4" />,
       iconClassName: "bg-[#FFFBEB] text-[#E5A000]",
@@ -276,12 +281,12 @@ export function ExecutiveDashboard() {
     },
     {
       key: "payables",
-      title: "Outstanding Payables",
+      title: "To pay suppliers",
       value: data.errors.purchases ? "Unavailable" : fmtFull(data.metrics.payables),
       hint:
         data.financialHealth.overduePayables > 0
           ? `${fmtFull(data.financialHealth.overduePayables)} overdue`
-          : "No overdue balances",
+          : "Nothing overdue",
       audiences: ["finance"],
       icon: <Wallet className="h-4 w-4" />,
       iconClassName: "bg-[#FEF2F2] text-[#DC4C4C]",
@@ -294,9 +299,9 @@ export function ExecutiveDashboard() {
     },
     {
       key: "inventoryValue",
-      title: "Inventory Valuation",
+      title: "Stock value (at cost)",
       value: data.errors.inventory ? "Unavailable" : fmtFull(data.metrics.inventoryValue),
-      hint: `${fmtQty(data.inventoryHealth.skuCount)} SKUs tracked`,
+      hint: `${fmtQty(data.inventoryHealth.unitsOnHand)} units, ${fmtQty(data.inventoryHealth.skuCount)} sellable SKUs`,
       audiences: ["inventory", "finance", "sales"],
       icon: <Boxes className="h-4 w-4" />,
       iconClassName: "bg-[#EEF2FF] text-[#4F46E5]",
@@ -308,16 +313,16 @@ export function ExecutiveDashboard() {
     },
     {
       key: "pendingOrders",
-      title: "Pending Sales Orders",
+      title: "Open sales orders",
       value: data.errors.orders ? "Unavailable" : fmtQty(data.metrics.pendingOrders),
-      hint: "Open orders as at range end",
+      hint: "Not fully dispatched yet",
       audiences: ["sales", "inventory"],
       icon: <ClipboardList className="h-4 w-4" />,
       iconClassName: "bg-[#F0F9FF] text-[#0284C7]",
-      spark: data.history.pendingOrders,
+      spark: [],
       color: "#0284C7",
-      change: data.changes.pendingOrders,
-      inverse: true,
+      change: null,
+      changeNote: "All open orders",
       to: "/app/sales-orders",
       unavailable: data.errors.orders,
     },
@@ -564,11 +569,11 @@ export function ExecutiveDashboard() {
 
             <div className="grid gap-4 xl:grid-cols-12">
               <Panel
-                title="Revenue & Profit"
+                title="Revenue and purchases trend"
                 subtitle={
                   showFinance
-                    ? "Live sales invoices against purchases for the selected period."
-                    : "Billed revenue and gross profit for the selected period."
+                    ? "Sales billed, and what is left after supplier invoices in the same period."
+                    : "Sales billed, and what is left after supplier invoices in the same period."
                 }
                 className={showFinance ? "xl:col-span-8" : "xl:col-span-12"}
                 action={
@@ -597,8 +602,8 @@ export function ExecutiveDashboard() {
 
               {showFinance ? (
                 <Panel
-                  title="Financial Distribution"
-                  subtitle="Where the balance sheet is concentrated."
+                  title="Where your money is"
+                  subtitle="Customer dues, cash and stock at cost."
                   className="xl:col-span-4"
                 >
                   {data.errors.invoices || data.errors.purchases ? (
@@ -1148,37 +1153,37 @@ function KpiCard({ card }: { card: KpiCardDef }) {
   return (
     <Link
       to={card.to}
-      className="group relative overflow-hidden rounded-2xl border border-[#E8EDF3] bg-white p-4 shadow-[0_1px_2px_rgba(16,24,40,0.04)] transition hover:-translate-y-0.5 hover:border-[#BFDBFE] hover:shadow-[0_10px_24px_-12px_rgba(37,99,235,0.24)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/30"
+      className="group flex h-full flex-col rounded-2xl border border-[#DCE5EE] bg-white p-5 shadow-[0_1px_3px_rgba(14,27,44,0.06)] transition hover:border-[#93C5FD] hover:shadow-[0_6px_20px_-8px_rgba(14,27,44,0.14)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/30"
     >
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <span
-            className={cn(
-              "flex h-9 w-9 shrink-0 items-center justify-center rounded-xl",
-              card.iconClassName,
-            )}
-          >
-            {card.icon}
-          </span>
-          <span className="truncate text-[10px] font-bold uppercase tracking-[0.12em] text-[#64748B]">
-            {card.title}
-          </span>
-        </div>
-        <ArrowUpRight className="h-4 w-4 shrink-0 text-[#CBD5E1] transition group-hover:text-[#2563EB]" />
+      <div className="flex items-start justify-between gap-2">
+        <span className="pt-1 text-[13px] font-medium leading-snug text-[#475569]">{card.title}</span>
+        <span
+          className={cn("flex h-9 w-9 shrink-0 items-center justify-center rounded-xl", card.iconClassName)}
+          aria-hidden
+        >
+          {card.icon}
+        </span>
       </div>
 
-      <p className="num mt-4 truncate text-[22px] font-semibold leading-none tracking-[-0.02em] text-[#142B4A]">
+      <p className="mt-2 font-sans text-[28px] font-semibold leading-tight tracking-[-0.02em] tabular-nums text-[#142B4A] [overflow-wrap:anywhere]">
         {card.value}
       </p>
 
-      <div className="mt-3 flex items-end justify-between gap-3">
+      <div className="mt-auto pt-3" />
+      <div className="flex items-end justify-between gap-3 border-t border-[#EEF2F7] pt-2.5">
         <div className="min-w-0">
-          <ChangePill value={card.change} inverse={card.inverse} unavailable={card.unavailable} />
-          <p className="mt-1 truncate text-[10px] text-[#94A3B8]">{card.hint}</p>
+          {card.changeNote && !card.unavailable ? (
+            <span className="text-[11px] font-medium text-[#64748B]">{card.changeNote}</span>
+          ) : (
+            <ChangePill value={card.change} inverse={card.inverse} unavailable={card.unavailable} />
+          )}
+          <p className="mt-1 text-xs leading-snug text-[#64748B]">{card.hint}</p>
         </div>
-        <div className="h-8 w-20 shrink-0">
-          <Sparkline data={card.spark} color={card.color} />
-        </div>
+        {card.spark.length > 0 ? (
+          <div className="h-8 w-20 shrink-0">
+            <Sparkline data={card.spark} color={card.color} />
+          </div>
+        ) : null}
       </div>
     </Link>
   );
@@ -1197,7 +1202,7 @@ function ChangePill({
     return <span className="text-[10px] font-medium text-[#94A3B8]">Data unavailable</span>;
   }
   if (value === null || !Number.isFinite(value)) {
-    return <span className="text-[10px] font-medium text-[#94A3B8]">No prior-period data</span>;
+    return <span className="text-[10px] font-medium text-[#94A3B8]">Nothing to compare with</span>;
   }
   const up = value >= 0;
   const good = inverse ? value <= 0 : value >= 0;
@@ -1210,8 +1215,8 @@ function ChangePill({
       )}
     >
       <Icon className="h-3 w-3" />
-      {Math.abs(value).toFixed(1)}
-      <span className="font-normal text-[#94A3B8]">vs prior</span>
+      {Math.abs(value).toFixed(1)}%
+      <span className="font-normal text-[#64748B]">vs previous period</span>
     </span>
   );
 }
@@ -1250,6 +1255,12 @@ function Panel({
   );
 }
 
+const CASH_STATUS_LABEL: Record<string, string> = {
+  GREEN: "Stays above your minimum",
+  AMBER: "Close to your minimum soon",
+  RED: "Will drop below your minimum",
+};
+
 function FinancialDistribution({
   data,
   availableCash,
@@ -1274,16 +1285,16 @@ function FinancialDistribution({
         <MiniStat
           label="Available cash"
           value={cashAvailable ? fmtFull(availableCash) : "Unavailable"}
-          hint={cashAvailable ? cashStatus.replace(/_/g, " ") : "Cash summary unavailable"}
+          hint={cashAvailable ? (CASH_STATUS_LABEL[cashStatus] ?? "") : "Cash summary unavailable"}
         />
-        <MiniStat label="Collection rate" value={fmtPct(collectionRate)} />
+        <MiniStat label="Collected in period" value={fmtPct(collectionRate)} hint="Of invoices billed" />
         <MiniStat
-          label="Overdue AR"
+          label="Overdue from customers"
           value={fmtFull(overdueReceivables)}
           tone={overdueReceivables > 0 ? "red" : "green"}
         />
         <MiniStat
-          label="Working capital"
+          label="To receive less to pay"
           value={fmtFull(workingCapital)}
           tone={workingCapital < 0 ? "red" : "navy"}
         />
@@ -1316,7 +1327,7 @@ function InventoryHealth({
       {alertCount > 0 ? (
         <div className="flex items-center justify-between gap-2 rounded-xl border border-[#FDE7C7] bg-[#FFFBEB] px-3 py-2 text-[11px] text-[#92400E]">
           <span>
-            <strong>{fmtQty(alertCount)}</strong> products below reorder level
+            <strong>{fmtQty(alertCount)}</strong> SKUs out of stock or below reorder level
           </span>
           <Link to="/app/inventory" className="font-semibold text-[#B45309] hover:underline">
             Review
@@ -1348,12 +1359,12 @@ function MiniStat({
           : "text-[#142B4A]";
   return (
     <div className="rounded-xl border border-[#EEF2F7] bg-[#F8FAFD] px-2.5 py-2">
-      <p className="truncate text-[9px] font-bold uppercase tracking-[0.1em] text-[#94A3B8]">
+      <p className="text-[11px] font-medium leading-snug text-[#64748B]">
         {label}
       </p>
-      <p className={cn("num mt-1 truncate text-xs font-semibold", toneClass)}>{value}</p>
+      <p className={cn("mt-1 font-sans text-[15px] font-semibold tabular-nums", toneClass)}>{value}</p>
       {hint ? (
-        <p className="mt-0.5 truncate text-[9px] uppercase tracking-wide text-[#94A3B8]">{hint}</p>
+        <p className="mt-0.5 text-[10px] text-[#64748B]">{hint}</p>
       ) : null}
     </div>
   );

@@ -1,3 +1,4 @@
+import { KpiCard as KpiTile } from "@/components/kpi-card";
 import { recordViewSearch, useReportRecord } from "@/hooks/useReportRecord";
 import { createFileRoute } from "@tanstack/react-router";
 import {
@@ -35,7 +36,7 @@ import {
   Trash2,
   Search,
   ChevronLeft,
-  ChevronRight,
+  ChevronRight, AlertTriangle, UserCheck, Users, Wallet
 } from "lucide-react";
 import { toast } from "sonner";
 import { DocumentUploader, DocumentList, type DocMeta } from "@/components/document-uploader";
@@ -348,6 +349,9 @@ export function DebtorsPage() {
           {[
             {
               label: "Total customers",
+              tone: "blue" as const,
+              icon: <Users />,
+              hint: "All customer accounts",
               value: debtorsQ.isLoading
                 ? "—"
                 : debtorsQ.isError
@@ -355,30 +359,38 @@ export function DebtorsPage() {
                   : customers.length.toLocaleString("en-IN"),
             },
             {
-              label: "Customers with exposure",
-              value: invoicesQ.isError
+              label: "Customers with dues",
+              tone: "neutral" as const,
+              icon: <UserCheck />,
+              hint: "Have at least one unpaid invoice",
+              value: invoicesQ.isLoading
+                ? "—"
+                : invoicesQ.isError
                 ? "Unavailable"
                 : exposureByCustomer.size.toLocaleString("en-IN"),
             },
             {
-              label: "Open exposure",
-              value: invoicesQ.isError
+              label: "Total outstanding",
+              tone: "amber" as const,
+              icon: <Wallet />,
+              hint: "Still to receive on open invoices",
+              value: invoicesQ.isLoading
+                ? "—"
+                : invoicesQ.isError
                 ? "Unavailable"
                 : fmtMoney(
                     [...exposureByCustomer.values()].reduce((sum, amount) => sum + amount, 0),
                   ),
             },
             {
-              label: "Overdue exposure",
-              value: invoicesQ.isError ? "Unavailable" : fmtMoney(overdueExposure),
+              label: "Overdue amount",
+              tone: "red" as const,
+              icon: <AlertTriangle />,
+              hint: "Past the due date",
+              value: invoicesQ.isLoading ? "—" : invoicesQ.isError ? "Unavailable" : fmtMoney(overdueExposure),
             },
           ].map((metric) => (
-            <Card key={metric.label} className="p-5">
-              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                {metric.label}
-              </p>
-              <p className="mt-2 text-2xl font-semibold tracking-tight">{metric.value}</p>
-            </Card>
+            <KpiTile key={metric.label} {...metric} loading={metric.value === "—"} />
           ))}
         </section>
 

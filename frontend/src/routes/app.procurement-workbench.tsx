@@ -1,3 +1,5 @@
+import { KpiCard as KpiTile } from "@/components/kpi-card";
+import { isOpenInvoice, isOpenPurchaseOrder, purchaseInvoiceBalance } from "@/lib/kpi";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
@@ -439,12 +441,9 @@ function ProcurementWorkbenchPage() {
   /* ── Summary cards — match the sales workbench using complete datasets ── */
   const summary = useMemo(() => {
     const activePurchaseOrders = pos.filter((po) =>
-      OPEN_PO_STATUSES.has(String(po.status ?? "").toLowerCase()),
+      isOpenPurchaseOrder(po),
     );
-    const openInvoices = pis.filter(
-      (invoice) =>
-        !["paid", "rejected", "cancelled"].includes(String(invoice.status ?? "").toLowerCase()),
-    );
+    const openInvoices = pis.filter(isOpenInvoice);
     return {
       activePurchaseOrders: activePurchaseOrders.length,
       purchaseOrderValue: activePurchaseOrders.reduce(
@@ -453,8 +452,8 @@ function ProcurementWorkbenchPage() {
       ),
       openInvoices: openInvoices.length,
       invoiceValue: openInvoices.reduce(
-        (total, invoice) =>
-          total + Number(invoice.amount ?? invoice.grand_total ?? invoice.grandTotal ?? 0),
+        // Outstanding = what is still owed after part payments and credit.
+        (total, invoice) => total + purchaseInvoiceBalance(invoice),
         0,
       ),
       proformas: proformas.length,
@@ -650,16 +649,16 @@ function ProcurementWorkbenchPage() {
           ) : (
             <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
               <PremiumKpiCard
-                label="Active purchase orders"
+                label="Open purchase orders"
                 value={summary.activePurchaseOrders}
                 sub={`${fmtMoney(summary.purchaseOrderValue)} open order value`}
                 icon={<ShoppingCart className="h-5 w-5" />}
                 onClick={() => setSection("purchase-orders")}
               />
               <PremiumKpiCard
-                label="Open supplier invoices"
+                label="Unpaid supplier invoices"
                 value={summary.openInvoices}
-                sub={`${fmtMoney(summary.invoiceValue)} outstanding`}
+                sub={`${fmtMoney(summary.invoiceValue)} still to pay`}
                 icon={<FileText className="h-5 w-5" />}
                 tone="amber"
                 onClick={() => setSection("purchase-invoices")}
@@ -667,7 +666,7 @@ function ProcurementWorkbenchPage() {
               <PremiumKpiCard
                 label="Purchase proformas"
                 value={summary.proformas}
-                sub="Purchase-side proformas"
+                sub="Received from suppliers"
                 icon={<FileCheck2 className="h-5 w-5" />}
                 tone="blue"
                 onClick={() => setSection("proformas")}
@@ -1102,56 +1101,6 @@ function NavTab({
 }
 
 /* ── KPI card — white, thin border, icon tile, big number ── */
-function KpiCard({
-  label,
-  value,
-  sub,
-  icon,
-  tone = "neutral",
-  onClick,
-}: {
-  label: string;
-  value: number;
-  sub: string;
-  icon: React.ReactNode;
-  tone?: "neutral" | "amber" | "blue" | "green";
-  onClick?: () => void;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      className={`rounded-xl border bg-card p-5 text-left shadow-card transition-all duration-200 hover:shadow-card-hover ${
-        onClick ? "cursor-pointer" : "cursor-default"
-      } ${tone === "amber" ? "border-sem-attention/30" : tone === "green" ? "border-sem-success/25" : "border-border"}`}
-    >
-      <div className="flex items-start justify-between gap-3">
-        <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-          {label}
-        </p>
-        <div
-          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${toneCls(tone)}`}
-        >
-          {icon}
-        </div>
-      </div>
-      <div className="num mt-2 text-3xl font-semibold tracking-tight text-foreground">{value}</div>
-      <p className="mt-1 text-xs text-muted-foreground">{sub}</p>
-    </button>
-  );
-}
-
-function toneCls(tone: "neutral" | "amber" | "blue" | "green"): string {
-  switch (tone) {
-    case "amber":
-      return "border-sem-attention/25 bg-sem-attention/10 text-sem-attention";
-    case "blue":
-      return "border-primary/20 bg-primary-soft text-primary";
-    case "green":
-      return "border-sem-success/25 bg-sem-success/10 text-sem-success";
-    default:
-      return "border-primary/20 bg-primary-soft text-primary";
-  }
-}
 
 /* ── Premium KPI Card ── */
 function PremiumKpiCard({
@@ -1169,26 +1118,7 @@ function PremiumKpiCard({
   tone?: "neutral" | "amber" | "blue" | "green";
   onClick: () => void;
 }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="rounded-2xl border border-border/80 bg-card p-5 text-left shadow-sm transition-all hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
-    >
-      <div className="flex items-start justify-between gap-3">
-        <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-          {label}
-        </p>
-        <div
-          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${toneCls(tone)}`}
-        >
-          {icon}
-        </div>
-      </div>
-      <div className="num mt-3 text-2xl font-semibold tracking-tight text-foreground">{value}</div>
-      <p className="mt-1 text-xs text-muted-foreground">{sub}</p>
-    </button>
-  );
+  return <KpiTile label={label} value={value} hint={sub} icon={icon} tone={tone} onClick={onClick} />;
 }
 
 /* ── Premium KPI Skeleton ── */

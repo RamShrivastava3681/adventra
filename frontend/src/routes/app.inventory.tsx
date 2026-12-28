@@ -704,19 +704,21 @@ export function InventoryPage({
   function renderKpiSection() {
     return (
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatTile label="Products" value={totalProducts} hint="Master products" icon={<Package className="h-4 w-4" />} />
-        <StatTile label="Variants" value={leafStats.variants} hint="Sellable colour / size SKUs" icon={<Boxes className="h-4 w-4" />} />
+        <StatTile label="Products" value={totalProducts} loading={productsQ.isLoading} hint="Product families" icon={<Package className="h-4 w-4" />} />
+        <StatTile label="Sellable SKUs" value={leafStats.variants} loading={productsQ.isLoading} hint="Each colour and size" icon={<Boxes className="h-4 w-4" />} />
         <StatTile
           label="Units in stock"
-          value={totalStockUnits.toLocaleString()}
-          hint="Confirmed, available"
+          value={totalStockUnits.toLocaleString("en-IN")}
+          loading={movementsQ.isLoading}
+          hint="Confirmed stock, damaged units left out"
           tone="blue"
           icon={<ArrowRightLeft className="h-4 w-4" />}
         />
         <StatTile
           label="Low / out of stock"
           value={leafStats.lowOut}
-          hint="Variants with 5 or fewer units"
+          loading={productsQ.isLoading || movementsQ.isLoading}
+          hint="SKUs with 5 units or fewer"
           tone={leafStats.lowOut > 0 ? "amber" : "neutral"}
           icon={<AlertTriangle className="h-4 w-4" />}
         />

@@ -505,83 +505,86 @@ export async function sendDebtorReminder(params: {
 }
 
 // ---------------------------------------------------------------------------
-// Sales Order PDF approval email (sent to the customer)
+// Business documents emailed to a customer or supplier, PDF attached
 // ---------------------------------------------------------------------------
 
-/**
- * Email a sales order PDF to the customer with Approve / Reject
- * buttons. The customer's decision is recorded via the public approval page
- * (linked by a one-time token) and reflected back in the app tabs.
- */
-// ---------------------------------------------------------------------------
-// NOA email (sent to the buyer/customer with the invoice PDF attached)
-// ---------------------------------------------------------------------------
+export type EmailedDocument = "sales_order" | "sales_invoice" | "purchase_invoice" | "purchase_order";
 
 /**
- * Email the Notice of Assignment to the customer (buyer). The invoice PDF is
- * attached so the buyer can verify the details directly, and the link opens
- * the public NOA page where they can accept / reject / comment.
+ * Email a document PDF to the customer or supplier. Only a purchase order asks for a decision: its
+ * supplier gets Approve / Reject buttons (one-time link). A sales order, sales invoice or purchase
+ * invoice is sent for information only, with no approval link.
  */
-export async function sendInvoiceNoaEmail(params: {
-  invoiceNumber: string;
-  amount: number;
-  dueDate: string | null;
-  issueDate: string | null;
-  debtorName: string;
-  debtorEmail: string;
+export async function sendDocumentEmail(params: {
+  kind: EmailedDocument;
+  number: string;
+  grandTotal: number;
+  /** Expected delivery for orders, due date for invoices. */
+  date: string | null;
+  customerName: string;
+  customerEmail: string;
   companyName: string;
-  noaUrl: string;
   pdfBuffer: Buffer;
   pdfFilename: string;
+  /** Purchase orders only: page where the supplier approves or rejects. */
+  approvalUrl?: string | null;
 }): Promise<boolean> {
   if (!isEmailConfigured()) {
-    console.log(`  ⚠ Email not configured — skipping NOA email for invoice ${params.invoiceNumber}`);
+    console.log(`  ⚠ Email not configured — skipping document email for ${params.number}`);
     return false;
   }
 
-  const total = inr(params.amount);
+  const kindLabel = PENDING_KIND_LABELS[params.kind];
+  const toSupplier = params.kind === "purchase_order" || params.kind === "purchase_invoice";
+  const isInvoice = params.kind === "sales_invoice" || params.kind === "purchase_invoice";
+  const approvalUrl = params.kind === "purchase_order" ? params.approvalUrl || null : null;
+  const subject = `${kindLabel} ${params.number} from ${params.companyName}${approvalUrl ? " — please review and approve" : ""}`;
+  const total = inr(params.grandTotal);
+  const dateLabel = isInvoice ? "Due date" : "Expected delivery";
+  const recipientLabel = toSupplier ? "Supplier" : "Customer";
   const safe = {
-    number: esc(params.invoiceNumber),
+    number: esc(params.number),
     companyName: esc(params.companyName),
-    debtorName: esc(params.debtorName),
+    customerName: esc(params.customerName),
   };
-  const subject = `Notice of Assignment — Invoice ${safe.number}`;
 
   const body = `
     <div style="margin-bottom:20px;">
-      <div style="font-size:13px;color:#64748b;margin-bottom:4px;">NOTICE OF ASSIGNMENT</div>
-      <div style="font-size:22px;font-weight:700;color:#1e293b;">Invoice ${safe.number}</div>
+      <div style="font-size:13px;color:#64748b;margin-bottom:4px;">${esc(kindLabel.toUpperCase())}${approvalUrl ? " FOR YOUR APPROVAL" : ""}</div>
+      <div style="font-size:22px;font-weight:700;color:#1e293b;">${safe.number}</div>
     </div>
 
     <p style="font-size:14px;color:#475569;margin:0 0 16px;line-height:1.6;">
-      Dear ${safe.debtorName},<br><br>
-      Please be advised that <strong>${safe.companyName}</strong> has assigned the receivables
-      under the invoice below to a factoring facility. Payment, when due, should be remitted
-      to the assignee. Kindly verify the invoice details and confirm your acknowledgement
-      using the link below — a PDF copy of the invoice is attached to this email.
+      Dear ${safe.customerName},<br><br>
+      Please find attached the ${esc(kindLabel.toLowerCase())} from <strong>${safe.companyName}</strong>.
+      ${approvalUrl ? "Please review the details and approve or reject the order using the buttons below." : "This is for your records. No approval is needed."}
     </p>
 
     <table cellpadding="0" cellspacing="0" style="width:100%;">
-      ${invoiceTableRow("Invoice #", safe.number)}
-      ${invoiceTableRow("Issue date", params.issueDate || "—")}
-      ${invoiceTableRow("Due date", params.dueDate || "—")}
-      ${invoiceTableRow("Amount", `<strong>${total}</strong>`)}
-      ${invoiceTableRow("Assigned by", safe.companyName)}
+      ${invoiceTableRow(kindLabel + " #", safe.number)}
+      ${invoiceTableRow("Amount (grand total)", `<strong>${total}</strong>`)}
+      ${params.date ? invoiceTableRow(dateLabel, esc(params.date)) : ""}
+      ${invoiceTableRow(recipientLabel, safe.customerName)}
+      ${invoiceTableRow("Issued by", safe.companyName)}
     </table>
 
-    <div style="margin-top:24px;padding:16px;background:#f0f9ff;border-radius:8px;border:1px solid #bae6fd;">
-      <p style="margin:0 0 8px;font-size:12px;font-weight:600;color:#0369a1;">
-        ✅ Please verify and confirm this assignment:
+    ${approvalUrl ? `
+    <div style="margin-top:24px;padding:16px;background:#f0fdf4;border-radius:8px;border:1px solid #bbf7d0;">
+      <p style="margin:0 0 8px;font-size:12px;font-weight:600;color:#15803d;">
+        ✅ Please review the attached PDF and confirm:
       </p>
       <div style="text-align:center;margin-top:12px;">
-        <a href="${params.noaUrl}" style="display:inline-block;background:#1e293b;color:#ffffff;text-decoration:none;padding:12px 28px;border-radius:8px;font-size:14px;font-weight:600;">
-          🔗 Verify Invoice
+        <a href="${approvalUrl}" style="display:inline-block;background:#059669;color:#ffffff;text-decoration:none;padding:12px 28px;border-radius:8px;font-size:14px;font-weight:600;">
+          ✅ Approve ${kindLabel}
+        </a>
+        <a href="${approvalUrl}" style="display:inline-block;background:#ffffff;color:#dc2626;text-decoration:none;padding:11px 26px;border-radius:8px;font-size:14px;font-weight:600;border:2px solid #fca5a5;margin-left:8px;">
+          ✕ Reject
         </a>
       </div>
       <p style="margin:12px 0 0;font-size:11px;color:#64748b;">
-        This link opens a secure page where you can accept, reject, or add comments.
+        Both buttons open a secure page where you can review the document and approve or reject it.
       </p>
-    </div>
+    </div>` : ""}
 
     <p style="margin-top:24px;font-size:12px;color:#94a3b8;">
       If you have any questions, please contact ${safe.companyName} directly.
@@ -592,110 +595,9 @@ export async function sendInvoiceNoaEmail(params: {
     const transporter = getTransporter();
     await transporter.sendMail({
       from: `"${senderName()}" <${config.smtp.user}>`,
-      to: params.debtorEmail,
-      subject,
-      html: wrapHTML(
-        body,
-        `🔖 Notice of Assignment · Invoice ${safe.number}`,
-        {
-          company: params.companyName,
-          footer: `This is a Notice of Assignment from ${params.companyName} via ${PLATFORM_NAME}. Please verify the attached invoice and confirm your acknowledgement.`,
-        },
-      ),
-      attachments: [
-        {
-          filename: params.pdfFilename,
-          content: params.pdfBuffer,
-          contentType: "application/pdf",
-        },
-      ],
-    });
-    console.log(`  ✅ NOA email sent: ${params.invoiceNumber} → ${params.debtorEmail}`);
-    return true;
-  } catch (err) {
-    console.error(`  ❌ Failed to send NOA email for ${params.invoiceNumber}:`, err);
-    return false;
-  }
-}
-
-export async function sendDocumentApprovalEmail(params: {
-  kind: "sales_order" | "purchase_order";
-  number: string;
-  grandTotal: number;
-  validUntil: string | null;
-  customerName: string;
-  customerEmail: string;
-  companyName: string;
-  pdfBuffer: Buffer;
-  pdfFilename: string;
-  approvalUrl: string;
-}): Promise<boolean> {
-  if (!isEmailConfigured()) {
-    console.log(`  ⚠ Email not configured — skipping approval email for ${params.number}`);
-    return false;
-  }
-
-  const kindLabel =
-    params.kind === "purchase_order" ? "Purchase Order" : "Sales Order";
-  const subject = `${kindLabel} ${params.number} from ${params.companyName} — please review and approve`;
-  const total = inr(params.grandTotal);
-  const validLabel = "Expected delivery";
-  const recipientLabel = params.kind === "purchase_order" ? "Supplier" : "Customer";
-  const safe = {
-    number: esc(params.number),
-    companyName: esc(params.companyName),
-    customerName: esc(params.customerName),
-  };
-
-  const body = `
-    <div style="margin-bottom:20px;">
-      <div style="font-size:13px;color:#64748b;margin-bottom:4px;">${esc(kindLabel.toUpperCase())} FOR YOUR APPROVAL</div>
-      <div style="font-size:22px;font-weight:700;color:#1e293b;">${safe.number}</div>
-    </div>
-
-    <p style="font-size:14px;color:#475569;margin:0 0 16px;line-height:1.6;">
-      Dear ${safe.customerName},<br><br>
-      Please find attached the ${esc(kindLabel.toLowerCase())} from <strong>${safe.companyName}</strong>.
-      Review the details and confirm your acceptance — a PDF copy is attached to this email.
-    </p>
-
-    <table cellpadding="0" cellspacing="0" style="width:100%;">
-      ${invoiceTableRow(kindLabel + " #", safe.number)}
-      ${invoiceTableRow("Amount (grand total)", `<strong>${total}</strong>`)}
-      ${params.validUntil ? invoiceTableRow(validLabel, params.validUntil) : ""}
-      ${invoiceTableRow(recipientLabel, safe.customerName)}
-      ${invoiceTableRow("Issued by", safe.companyName)}
-    </table>
-
-    <div style="margin-top:24px;padding:16px;background:#f0fdf4;border-radius:8px;border:1px solid #bbf7d0;">
-      <p style="margin:0 0 8px;font-size:12px;font-weight:600;color:#15803d;">
-        ✅ Please review the attached PDF and confirm:
-      </p>
-      <div style="text-align:center;margin-top:12px;">
-        <a href="${params.approvalUrl}" style="display:inline-block;background:#059669;color:#ffffff;text-decoration:none;padding:12px 28px;border-radius:8px;font-size:14px;font-weight:600;">
-          ✅ Approve ${kindLabel}
-        </a>
-        <a href="${params.approvalUrl}" style="display:inline-block;background:#ffffff;color:#dc2626;text-decoration:none;padding:11px 26px;border-radius:8px;font-size:14px;font-weight:600;border:2px solid #fca5a5;margin-left:8px;">
-          ✕ Reject
-        </a>
-      </div>
-      <p style="margin:12px 0 0;font-size:11px;color:#64748b;">
-        Both buttons open a secure page where you can review the document and approve or reject it.
-      </p>
-    </div>
-
-    <p style="margin-top:24px;font-size:12px;color:#94a3b8;">
-      If you have any questions, please contact ${params.companyName} directly.
-    </p>
-  `;
-
-  try {
-    const transporter = getTransporter();
-    await transporter.sendMail({
-      from: `"${senderName()}" <${config.smtp.user}>`,
       to: params.customerEmail,
       subject,
-      html: wrapHTML(body, `📄 ${kindLabel} for approval`, {
+      html: wrapHTML(body, `📄 ${kindLabel}${approvalUrl ? " for approval" : ""}`, {
         company: params.companyName,
         footer: `This ${kindLabel.toLowerCase()} was sent from ${params.companyName} via ${PLATFORM_NAME}. Please review the attached PDF.`,
       }),
@@ -707,10 +609,10 @@ export async function sendDocumentApprovalEmail(params: {
         },
       ],
     });
-    console.log(`  ✅ Approval email sent: ${params.number} → ${params.customerEmail}`);
+    console.log(`  ✅ ${kindLabel} email sent: ${params.number} → ${params.customerEmail}`);
     return true;
   } catch (err) {
-    console.error(`  ❌ Failed to send approval email for ${params.number}:`, err);
+    console.error(`  ❌ Failed to send ${kindLabel} email for ${params.number}:`, err);
     return false;
   }
 }

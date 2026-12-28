@@ -1,9 +1,10 @@
+import { KpiCard as KpiTile } from "@/components/kpi-card";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState, useMemo } from "react";
 import api from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
-import { PageHeader } from "@/components/ledger-ui";
+import { PageHeader, fmtDate } from "@/components/ledger-ui";
 import {
   AlertTriangle,
   Building2,
@@ -358,6 +359,9 @@ export function CashFlowPage() {
   const forecast = forecastQ.data;
   const summary = summaryQ.data;
   const loading = forecastQ.isLoading && summaryQ.isLoading && accountsQ.isLoading;
+  // Never show ₹0 on a card before its figures have arrived.
+  const kpi = (value: Parameters<typeof fmt>[0]) =>
+    summaryQ.isLoading || accountsQ.isLoading ? "…" : fmt(value);
 
   // Real-time computed Available Cash directly from live accounts
   const totalAvailableCash = useMemo(() => {
@@ -383,7 +387,12 @@ export function CashFlowPage() {
 
   const activeAccountsCount = useMemo(() => {
     if (!accountsQ.data) return 0;
-    return accountsQ.data.filter((a: any) => !a.status || a.status.toLowerCase() === "active").length;
+    // Same accounts that make up "Available cash".
+    return accountsQ.data.filter(
+      (a: any) =>
+        (!a.status || a.status.toLowerCase() === "active") &&
+        ["BANK", "CASH"].includes((a.accountType ?? a.account_type ?? a.type ?? "BANK").toUpperCase()),
+    ).length;
   }, [accountsQ.data]);
 
   const totalMarketplaceBalance = useMemo(() => {
@@ -695,100 +704,30 @@ export function CashFlowPage() {
             </div>
 
             {/* ── Summary Cards ──────────────────────────── */}
-            <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-7">
-              <SummaryCard
-                icon={<Landmark className="h-4 w-4" />}
-                iconClass="bg-sem-info/10 text-sem-info"
-                value={fmt(totalAvailableCash)}
-                label="Available Cash"
-                sublabel={`${activeAccountsCount} active accounts`}
-              />
-              <SummaryCard
-                icon={<TrendingUp className="h-4 w-4" />}
-                iconClass="bg-sem-success/10 text-sem-success"
-                value={fmt(summary?.expectedInflowsNext7Days ?? 0)}
-                label="Inflows (7d)"
-                sublabel="Direct + Marketplace"
-              />
-              <SummaryCard
-                icon={<TrendingDown className="h-4 w-4" />}
-                iconClass="bg-sem-critical/10 text-sem-critical"
-                value={fmt(summary?.expectedOutflowsNext7Days ?? 0)}
-                label="Outflows (7d)"
-                sublabel="Bills + POs + Recurring"
-              />
-              <SummaryCard
-                icon={<RefreshCw className="h-4 w-4" />}
-                iconClass="bg-violet-500/10 text-violet-600 dark:text-violet-400"
-                value={fmt(summary?.totalRecurringExpensesNext7Days ?? 0)}
-                label="Recurring (7d)"
-                sublabel="Fixed overheads"
-              />
-              <SummaryCard
-                icon={<Calendar className="h-4 w-4" />}
-                iconClass="bg-indigo-500/10 text-indigo-600 dark:text-indigo-400"
-                value={fmt(projected7d)}
-                label="Projected (7d)"
-                sublabel="Net closing next week"
-              />
-              <SummaryCard
-                icon={<Clock className="h-4 w-4" />}
-                iconClass="bg-sem-attention/10 text-sem-attention"
-                value={fmt(projected30d)}
-                label="Projected (30d)"
-                sublabel="Monthly closing runway"
-              />
-              <SummaryCard
-                icon={<AlertTriangle className="h-4 w-4" />}
-                iconClass={(summary?.lowestProjectedCash ?? totalAvailableCash) < (settingsQ.data?.minimumCashBuffer ?? 0) ? "bg-sem-critical/10 text-sem-critical" : "bg-sem-success/10 text-sem-success"}
-                value={fmt(summary?.lowestProjectedCash ?? totalAvailableCash)}
-                label={`Lowest (${summary?.lowestProjectedCashDate || "Horizon"})`}
-                sublabel={`Min buffer: ${fmt(settingsQ.data?.minimumCashBuffer ?? 0)}`}
-              />
-            </div>
+            <KpiGroup title="Cash now and ahead" columns={4}>
+              <SummaryCard icon={<Landmark />} iconClass="text-sem-info" value={kpi(totalAvailableCash)} label="Available cash" sublabel={`In ${activeAccountsCount} active bank/cash account${activeAccountsCount === 1 ? "" : "s"}`} />
+              <SummaryCard icon={<Calendar />} iconClass="text-indigo-600" value={kpi(projected7d)} label="Cash after 7 days" sublabel="Available + in − out" />
+              <SummaryCard icon={<Clock />} iconClass="text-indigo-600" value={kpi(projected30d)} label="Cash after 30 days" sublabel="Available + in − out" />
+              <SummaryCard icon={<AlertTriangle />} iconClass={(summary?.lowestProjectedCash ?? totalAvailableCash) < (settingsQ.data?.minimumCashBuffer ?? 0) ? "text-sem-critical" : "text-sem-success"} value={kpi(summary?.lowestProjectedCash ?? totalAvailableCash)} label="Lowest cash, next 13 weeks" sublabel={`Around ${summary?.lowestProjectedCashDate ? fmtDate(summary.lowestProjectedCashDate) : "—"}. Keep at least ${fmt(settingsQ.data?.minimumCashBuffer ?? 0)}`} />
+            </KpiGroup>
 
-            <div className="grid grid-cols-2 gap-3 md:grid-cols-4 lg:grid-cols-7">
-              <SummaryCard icon={<AlertTriangle className="h-4 w-4" />} iconClass="bg-sem-critical/10 text-sem-critical" value={fmt(summary?.overdueCustomerReceipts)} label="Overdue Receipts" sublabel="Unpaid sales invoices" />
-              <SummaryCard icon={<CreditCard className="h-4 w-4" />} iconClass="bg-sem-attention/10 text-sem-attention" value={fmt(summary?.supplierPayables)} label="Supplier Payables" sublabel="Unpaid purchase invoices" />
-              <SummaryCard icon={<ShoppingCart className="h-4 w-4" />} iconClass="bg-sem-caution/10 text-sem-caution" value={fmt(summary?.poCommitments)} label="PO Commitments" sublabel="Planned purchase orders" />
-              <SummaryCard icon={<ClipboardList className="h-4 w-4" />} iconClass="bg-slate-500/10 text-slate-600" value={fmt(summary?.plannedPurchaseOrders)} label="Planned POs" sublabel="Awaiting checker approval" />
-              <SummaryCard icon={<ShoppingCart className="h-4 w-4" />} iconClass="bg-violet-500/10 text-violet-600" value={fmt(summary?.marketplaceInflowsNext7Days)} label="Marketplace Inflows" sublabel="Expected in next 7 days" />
-              <SummaryCard icon={<TrendingUp className="h-4 w-4" />} iconClass="bg-sem-success/10 text-sem-success" value={fmt(summary?.salesInflowsNext7Days)} label="Sales Inflows" sublabel="Expected in next 7 days" />
-              <SummaryCard icon={<RefreshCw className="h-4 w-4" />} iconClass="bg-sem-info/10 text-sem-info" value={fmt(summary?.recurringOutflowsNext7Days)} label="Recurring Outflows" sublabel="Expected in next 7 days" />
-              <SummaryCard icon={<TrendingDown className="h-4 w-4" />} iconClass="bg-sem-critical/10 text-sem-critical" value={fmt(summary?.purchaseOutflowsNext7Days)} label="Purchase Outflows" sublabel="Expected in next 7 days" />
-            </div>
+            <KpiGroup title="Next 7 days" columns={3}>
+              <SummaryCard icon={<TrendingUp />} iconClass="text-sem-success" value={kpi(summary?.expectedInflowsNext7Days ?? 0)} label="Money in" sublabel="Customers + marketplace payouts" />
+              <SummaryCard icon={<CreditCard />} iconClass="text-sem-success" value={kpi(summary?.salesInflowsNext7Days)} label="Customer payments" sublabel="Invoices due. Part of money in" />
+              <SummaryCard icon={<ShoppingCart />} iconClass="text-sem-success" value={kpi(summary?.marketplaceInflowsNext7Days)} label="Marketplace payouts" sublabel="Settlements due. Part of money in" />
+              <SummaryCard icon={<TrendingDown />} iconClass="text-sem-attention" value={kpi(summary?.expectedOutflowsNext7Days ?? 0)} label="Money out" sublabel="Suppliers, POs, fixed expenses" />
+              <SummaryCard icon={<CreditCard />} iconClass="text-sem-attention" value={kpi(summary?.purchaseOutflowsNext7Days)} label="Supplier payments" sublabel="Invoices due. Part of money out" />
+              <SummaryCard icon={<RefreshCw />} iconClass="text-sem-attention" value={kpi(summary?.totalRecurringExpensesNext7Days ?? 0)} label="Fixed expenses" sublabel="Rent, salaries etc. Part of money out" />
+            </KpiGroup>
 
-            {/* ── Quick Stats Row ────────────────────────── */}
-            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-              <QuickStat
-                label="Overdue Collections"
-                value={fmt(summary?.totalOverdueCollections ?? 0)}
-                color={(summary?.totalOverdueCollections ?? 0) > 0 ? "text-sem-critical" : "text-sem-success"}
-                icon={<AlertTriangle className="h-4 w-4" />}
-                description="Receivables requiring follow-up"
-              />
-              <QuickStat
-                label="Supplier Payments (7d)"
-                value={fmt(summary?.totalSupplierPaymentsDue ?? 0)}
-                color={(summary?.totalSupplierPaymentsDue ?? 0) > 0 ? "text-sem-attention" : "text-sem-success"}
-                icon={<CreditCard className="h-4 w-4" />}
-                description="Immediate vendor liabilities"
-              />
-              <QuickStat
-                label="Marketplace Balances"
-                value={fmt(totalMarketplaceBalance)}
-                color="text-sem-info"
-                icon={<Landmark className="h-4 w-4" />}
-                description="In Amazon / Flipkart wallets"
-              />
-              <QuickStat
-                label="Marketplace Pending"
-                value={fmt(summary?.total_marketplace_settlements_pending ?? summary?.totalMarketplaceSettlementsPending ?? 0)}
-                color="text-violet-600 dark:text-violet-400"
-                icon={<ShoppingCart className="h-4 w-4" />}
-                description="Expected payout disbursements"
-              />
-            </div>
+            <KpiGroup title="To receive and to pay" columns={3}>
+              <SummaryCard icon={<AlertTriangle />} iconClass="text-sem-critical" value={kpi(summary?.overdueCustomerReceipts)} label="Overdue from customers" sublabel="Unpaid invoices past their due date" />
+              <SummaryCard icon={<ShoppingCart />} iconClass="text-sem-info" value={kpi(summary?.total_marketplace_settlements_pending ?? summary?.totalMarketplaceSettlementsPending ?? 0)} label="Marketplace payouts pending" sublabel="All settlements not received yet" />
+              <SummaryCard icon={<Landmark />} iconClass="text-sem-info" value={kpi(totalMarketplaceBalance)} label="Marketplace balance" sublabel="Money lying in marketplace accounts" />
+              <SummaryCard icon={<CreditCard />} iconClass="text-sem-attention" value={kpi(summary?.supplierPayables)} label="To pay suppliers" sublabel="All unpaid supplier invoices" />
+              <SummaryCard icon={<ShoppingCart />} iconClass="text-slate-600" value={kpi(summary?.poCommitments)} label="Ordered, not billed yet" sublabel="Approved POs without a supplier invoice" />
+              <SummaryCard icon={<ClipboardList />} iconClass="text-slate-600" value={kpi(summary?.plannedPurchaseOrders)} label="POs not approved yet" sublabel="Draft and in-review purchase orders" />
+            </KpiGroup>
 
             {/* ── Main Navigation Tabs ───────────────────── */}
             <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-5">
@@ -1988,7 +1927,7 @@ export function CashFlowPage() {
                     icon={<Calendar className="h-4 w-4" />}
                     iconClass="bg-violet-500/10 text-violet-600 dark:text-violet-400"
                     value={fmt(gstLedger.totals.gstDueNext7Days)}
-                    label="GST Due (7d)"
+                    label="GST due (7 days)"
                     sublabel="On invoices due next 7 days"
                   />
                 </div>
@@ -2318,46 +2257,28 @@ function SummaryCard({
   label: string;
   sublabel?: string;
 }) {
-  return (
-    <div className="rounded-2xl border border-border bg-card p-4 shadow-xs hover:border-primary/40 transition-all">
-      <div className="flex items-center justify-between">
-        <div className={`flex h-8 w-8 items-center justify-center rounded-xl ${iconClass}`}>
-          {icon}
-        </div>
-      </div>
-      <div className="mt-3 text-xl font-bold font-mono tracking-tight text-foreground">
-        {value}
-      </div>
-      <div className="mt-0.5 text-xs font-semibold text-foreground/80">{label}</div>
-      {sublabel && (
-        <div className="mt-0.5 text-[10px] text-muted-foreground truncate">{sublabel}</div>
-      )}
-    </div>
-  );
+  const tone = /critical/.test(iconClass)
+    ? "red"
+    : /attention|caution/.test(iconClass)
+      ? "amber"
+      : /success/.test(iconClass)
+        ? "green"
+        : /violet|indigo/.test(iconClass)
+          ? "violet"
+          : /slate/.test(iconClass)
+            ? "neutral"
+            : "blue";
+  return <KpiTile label={label} value={value} loading={value === "…"} hint={sublabel} icon={icon} tone={tone} />;
 }
 
-function QuickStat({
-  label,
-  value,
-  color,
-  icon,
-  description,
-}: {
-  label: string;
-  value: string;
-  color: string;
-  icon: React.ReactNode;
-  description?: string;
-}) {
+function KpiGroup({ title, columns, children }: { title: string; columns: 3 | 4; children: React.ReactNode }) {
   return (
-    <div className="flex items-center gap-3.5 rounded-2xl border border-border bg-card p-4 shadow-xs hover:border-primary/30 transition-all">
-      <div className={`p-2.5 rounded-xl bg-muted/60 ${color}`}>{icon}</div>
-      <div className="min-w-0 flex-1">
-        <div className={`text-base font-bold font-mono ${color}`}>{value}</div>
-        <div className="text-xs font-semibold text-foreground/90">{label}</div>
-        {description && <div className="text-[10px] text-muted-foreground truncate">{description}</div>}
+    <section className="space-y-3">
+      <h2 className="text-sm font-semibold text-foreground">{title}</h2>
+      <div className={`grid grid-cols-2 gap-3 md:gap-4 ${columns === 4 ? "lg:grid-cols-4" : "md:grid-cols-3"}`}>
+        {children}
       </div>
-    </div>
+    </section>
   );
 }
 

@@ -1488,7 +1488,8 @@ export function AmazonDashboardPage() {
               <InventorySection
                 items={filteredInventory}
                 agg={inventoryAgg}
-                loading={inventoryQuery.isLoading}
+                ownStock={ownStock}
+                loading={inventoryQuery.isLoading || listingsQuery.isLoading}
               />
             </TabsContent>
 
@@ -2245,13 +2246,17 @@ function OrdersSection({
 function InventorySection({
   items,
   agg,
+  ownStock,
   loading,
 }: {
   items: AmazonInventory[];
   agg: any;
+  /** Units per seller-fulfilled listing: Amazon has no inventory record for these. */
+  ownStock: number[];
   loading: boolean;
 }) {
   const [search, setSearch] = useState("");
+  const ownUnits = ownStock.reduce((sum, units) => sum + units, 0);
   const [stockFilter, setStockFilter] = useState("all");
   const [channelFilter, setChannelFilter] = useState("all");
 
@@ -2276,15 +2281,15 @@ function InventorySection({
         <KpiCard
           id="inv-total"
           title="Total Inventory Units"
-          value={agg?.totalUnits ?? items.reduce((s, i) => s + i.totalQuantity, 0)}
-          subtitle="Across all SKUs"
+          value={(agg?.totalUnits ?? items.reduce((s, i) => s + i.totalQuantity, 0)) + ownUnits}
+          subtitle="At Amazon + with you"
           icon={<Warehouse className="w-4 h-4" />}
           color="#0067c2"
         />
         <KpiCard
           id="inv-available"
           title="Available"
-          value={agg?.availableUnits ?? items.reduce((s, i) => s + i.availableQuantity, 0)}
+          value={(agg?.availableUnits ?? items.reduce((s, i) => s + i.availableQuantity, 0)) + ownUnits}
           subtitle="Sellable stock"
           icon={<ShieldCheck className="w-4 h-4" />}
           color="#10b981"
@@ -2292,22 +2297,28 @@ function InventorySection({
         <KpiCard
           id="inv-low"
           title="Low Stock"
-          value={agg?.lowStock ?? items.filter((i) => i.stockStatus === "LowStock").length}
-          subtitle="Needs replenishment"
+          value={
+            (agg?.lowStock ?? items.filter((i) => i.stockStatus === "LowStock").length) +
+            ownStock.filter((units) => units > 0 && units <= LOW_STOCK).length
+          }
+          subtitle={`SKUs with ${LOW_STOCK} units or fewer`}
           icon={<AlertTriangle className="w-4 h-4" />}
           color="#f59e0b"
         />
         <KpiCard
           id="inv-oos"
           title="Out of Stock"
-          value={agg?.outOfStock ?? items.filter((i) => i.stockStatus === "OutOfStock").length}
-          subtitle="Not buyable"
+          value={
+            (agg?.outOfStock ?? items.filter((i) => i.stockStatus === "OutOfStock").length) +
+            ownStock.filter((units) => units <= 0).length
+          }
+          subtitle="SKUs customers cannot buy"
           icon={<XCircle className="w-4 h-4" />}
           color="#dc2626"
         />
         <KpiCard
           id="inv-fba"
-          title="FBA Units"
+          title="Units at Amazon (FBA)"
           value={
             agg?.fba ??
             items
@@ -2320,14 +2331,14 @@ function InventorySection({
         />
         <KpiCard
           id="inv-fbm"
-          title="FBM Units"
+          title="Units with you (FBM)"
           value={
-            agg?.fbm ??
-            items
-              .filter((i) => i.fulfilmentChannel === "FBM")
-              .reduce((s, i) => s + i.totalQuantity, 0)
+            (agg?.fbm ??
+              items
+                .filter((i) => i.fulfilmentChannel === "FBM")
+                .reduce((s, i) => s + i.totalQuantity, 0)) + ownUnits
           }
-          subtitle="Fulfilled by Merchant"
+          subtitle="You ship these, from Listings"
           icon={<Truck className="w-4 h-4" />}
           color="#3b82f6"
         />

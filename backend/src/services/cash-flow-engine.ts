@@ -315,7 +315,7 @@ async function buildCashEvents(
     if (status === "cancelled") continue;
 
     const totalDue = Math.max(0, (Number(invoice.grandTotal ?? invoice.amount ?? 0) || 0)
-      - (Number(invoice.advanceDeducted ?? 0) || 0));
+      - (Number(invoice.advanceDeducted ?? 0) || 0) - (Number(invoice.creditAdjusted) || 0));
     let paidAmount = Math.min(totalDue, Math.max(0, Number(invoice.amountPaid) || 0));
     if (status === "paid" && paidAmount <= 0) paidAmount = totalDue;
 
@@ -563,10 +563,10 @@ function mergeOwnerForecasts(
   );
   const lows = combined.periods
     .map((p) => ({ val: p.closingCash, date: p.endDate }))
-    .concat({ val: combined.currentAvailableCash, date: combined.periods[0]?.startDate ?? "" });
+    .concat({ val: combined.currentAvailableCash, date: new Date().toISOString().slice(0, 10) });
   const lowest = lows.reduce((a, b) => (b.val < a.val ? b : a), {
     val: combined.currentAvailableCash,
-    date: combined.periods[0]?.startDate ?? "",
+    date: new Date().toISOString().slice(0, 10),
   });
   combined.lowestProjectedCash = round2(lowest.val);
   combined.lowestProjectedCashDate = lowest.date || new Date().toISOString().slice(0, 10);
@@ -631,9 +631,12 @@ async function computeOwnerForecast(
   // "base" = confirmed inflows/outflows only (exclude all PO commitments,
   //          both manual entries and approved purchase orders)
   // "with_commitments" = base + planned PO commitments
+  // The forecast opens with today's balance, so anything dated earlier in the
+  // current week or month has already moved (or is overdue) and is left out.
+  const upcoming = events.filter((e) => e.date >= today);
   const filteredEvents = viewMode === "base"
-    ? events.filter((e) => e.source !== "commitment" && e.source !== "purchase_order")
-    : events;
+    ? upcoming.filter((e) => e.source !== "commitment" && e.source !== "purchase_order")
+    : upcoming;
 
   // Build a date→events index for fast lookup
   const eventsByDate = new Map<string, CashEvent[]>();
@@ -1064,7 +1067,7 @@ async function getOwnerSummary(clientId: string): Promise<CashCommandCentreSumma
     .filter((invoice: any) => invoice && invoice.id && String(invoice.status || "").toLowerCase() !== "cancelled")
     .reduce((s, invoice: any) => {
       const status = String(invoice.status || "").toLowerCase();
-      const totalDue = Math.max(0, (Number(invoice.grandTotal ?? invoice.amount ?? 0) || 0) - (Number(invoice.advanceDeducted ?? 0) || 0));
+      const totalDue = Math.max(0, (Number(invoice.grandTotal ?? invoice.amount ?? 0) || 0) - (Number(invoice.advanceDeducted ?? 0) || 0) - (Number(invoice.creditAdjusted) || 0));
       let paidAmount = Math.min(totalDue, Math.max(0, Number(invoice.amountPaid) || 0));
       if (status === "paid" && paidAmount <= 0) paidAmount = totalDue;
       const paidDate = invoice.paidDate;
@@ -1109,7 +1112,7 @@ async function getOwnerSummary(clientId: string): Promise<CashCommandCentreSumma
 
   const overdueInvoiceReceipts = salesInvoices.reduce((s: number, invoice: any) => {
     const status = String(invoice?.status || "").toLowerCase();
-    if (!invoice?.id || status === "cancelled" || status === "paid") return s;
+    if (!invoice?.id || ["draft", "rejected", "cancelled", "paid"].includes(status)) return s;
     const totalDue = invoiceNetReceivable(invoice);
     const outstanding = Math.max(0, totalDue - (Number(invoice.amountReceived) || 0));
     return s + (invoice.dueDate < today ? outstanding : 0);
@@ -1119,7 +1122,8 @@ async function getOwnerSummary(clientId: string): Promise<CashCommandCentreSumma
     const status = String(invoice?.status || "").toLowerCase();
     if (!invoice?.id || status === "cancelled" || status === "paid") return s;
     const totalDue = Math.max(0, (Number(invoice.grandTotal ?? invoice.amount ?? 0) || 0) - (Number(invoice.advanceDeducted ?? 0) || 0));
-    return s + Math.max(0, totalDue - (Number(invoice.amountPaid) || 0));
+    // Supplier credit already set against the bill is not payable any more.
+    return s + Math.max(0, totalDue - (Number(invoice.amountPaid) || 0) - (Number(invoice.creditAdjusted) || 0));
   }, 0);
 
   // ── GST collected across ALL sales invoices (output GST) ──
@@ -1150,15 +1154,14 @@ async function getOwnerSummary(clientId: string): Promise<CashCommandCentreSumma
   }
   const gstOutstanding = round2(Math.max(0, gstTotalBilled - gstCollected));
 
-  // Run forecast for projected values
   const weekly = await computeForecast(clientId, "weekly");
-  const daily = await computeForecast(clientId, "daily");
 
-  // Projected closing in 7 days
-  const p7 = weekly.periods[0]?.closingCash ?? currentCash;
-  // Projected closing in 30 days
-  const lastDaily = daily.periods[daily.periods.length - 1];
-  const p30 = lastDaily?.closingCash ?? currentCash;
+  // Closing cash counts forward from today. The forecast periods start on the
+  // Monday / the 1st, so they would add money that has already moved.
+  const p7 = currentCash + totalInflows7d - totalOutflows7d;
+  const p30 = (await buildCashEvents(clientId, in30))
+    .filter((e) => e.date >= today)
+    .reduce((cash, e) => cash + (e.direction === "INFLOW" ? e.amount : -e.amount), currentCash);
 
   return {
     currentAvailableCash: round2(currentCash),
@@ -1301,7 +1304,7 @@ export async function getSummary(
     "currentAvailableCash", "marketplaceValue", "expectedInflowsNext7Days",
     "expectedOutflowsNext7Days", "totalRecurringExpensesNext7Days",
     "projectedClosingCashNext7Days", "projectedClosingCashNext30Days",
-    "lowestProjectedCash", "totalOverdueCollections", "totalSupplierPaymentsDue",
+    "totalOverdueCollections", "totalSupplierPaymentsDue",
     "totalPlannedPurchaseCommitments", "confirmedSupplierPayables",
     "totalMarketplaceSettlementsPending", "overdueCustomerReceipts",
     "supplierPayables", "poCommitments", "plannedPurchaseOrders",
@@ -1318,13 +1321,12 @@ export async function getSummary(
       summaries.reduce((s, x) => s + Number((x as any)[key] ?? 0), 0),
     );
   }
-  merged.lowestProjectedCashDate = summaries
-    .map((s) => s.lowestProjectedCashDate)
-    .filter(Boolean)
-    .sort()[0] ?? base.lowestProjectedCashDate;
-  merged.cashStatus = merged.lowestProjectedCash < merged.currentAvailableCash
-    ? "GREEN"
-    : base.cashStatus;
+  // Each account can bottom out in a different week, so the lowest point has to
+  // come from the pooled projection, not from adding up the separate lows.
+  const pooled = await computeForecast(undefined, "weekly");
+  merged.lowestProjectedCash = pooled.lowestProjectedCash;
+  merged.lowestProjectedCashDate = pooled.lowestProjectedCashDate;
+  merged.cashStatus = pooled.cashStatus;
   merged.alerts = summaries.flatMap((s, i) =>
     s.alerts.map((a) => ({ ...a, id: `${i}-${a.id}` })),
   );
