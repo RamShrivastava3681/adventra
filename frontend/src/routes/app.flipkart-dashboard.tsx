@@ -78,6 +78,7 @@ import { cn } from "@/lib/utils";
 import api from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
 import { EasyShipTab } from "@/components/amazon-easy-ship";
+import { FlipkartStockDialog } from "@/components/flipkart-stock-dialog";
 import { ReturnCreditNoteCell } from "@/components/return-credit-note";
 import { format, subDays, startOfDay, endOfDay, isWithinInterval, parseISO } from "date-fns";
 
@@ -141,6 +142,7 @@ interface FlipkartInventoryItem {
   status: "IN_STOCK" | "LOW_STOCK" | "OUT_OF_STOCK";
   mrp: number;
   sellingPrice: number;
+  locations?: { id: string; status: string; inventory: number }[];
   updatedAt?: string;
 }
 
@@ -494,7 +496,14 @@ export function FlipkartDashboardPage() {
 
   // Client-side pagination for the list tabs
   const ordersPg = usePagination(filteredOrders, 20, { dateRange, selectedStatus, selectedFulfilment, searchQuery });
-  const inventoryPg = usePagination(inventory, 20);
+  const [stockSearch, setStockSearch] = useState("");
+  const [stockItem, setStockItem] = useState<FlipkartInventoryItem | null>(null);
+  const stockUpdatesOn = Boolean(inventoryData?.stockUpdates);
+  const shownInventory = useMemo(() => {
+    const term = stockSearch.trim().toLowerCase();
+    return term ? inventory.filter((i) => `${i.sku} ${i.fsn} ${i.title}`.toLowerCase().includes(term)) : inventory;
+  }, [inventory, stockSearch]);
+  const inventoryPg = usePagination(shownInventory, 20);
   const listingsPg = usePagination(listings, 20);
   const returnsPg = usePagination(returns, 20);
 
@@ -938,12 +947,19 @@ export function FlipkartDashboardPage() {
         {/* ═════════════════════════════════════════════════════════════════════ */}
         <TabsContent value="inventory" className="space-y-4">
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-sm">
-            <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+            <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Flipkart Inventory Levels ({inventory.length} SKUs)
                 </h3>
                 <p className="text-xs text-slate-500">Stock your warehouse has listed on Flipkart (read from Flipkart at every sync)</p>
+                {canSyncChannels && !stockUpdatesOn && !loadingInventory && (
+                  <p className="text-xs text-amber-700 dark:text-amber-400 mt-1">Stock updates are switched off on the server, so stock can only be viewed here.</p>
+                )}
+              </div>
+              <div className="relative w-full sm:w-64">
+                <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <Input aria-label="Search stock" placeholder="Search SKU, FSN or product" value={stockSearch} onChange={(e) => setStockSearch(e.target.value)} className="pl-8 h-9 text-xs" />
               </div>
             </div>
 
@@ -969,10 +985,10 @@ export function FlipkartDashboardPage() {
                         <span className="text-xs text-slate-500">Loading inventory...</span>
                       </TableCell>
                     </TableRow>
-                  ) : inventory.length === 0 ? (
+                  ) : shownInventory.length === 0 ? (
                     <TableRow>
                       <TableCell colSpan={8} className="text-center py-8 text-slate-400 text-xs">
-                        No inventory records found.
+                        {stockSearch.trim() ? `No SKU matches "${stockSearch.trim()}". Try another SKU, FSN or product name.` : "No inventory records found. Stock appears here after the next Flipkart sync."}
                       </TableCell>
                     </TableRow>
                   ) : (
@@ -988,6 +1004,13 @@ export function FlipkartDashboardPage() {
                         <TableCell className="text-xs text-slate-600">{item.fulfilmentCenter}</TableCell>
                         <TableCell className="text-xs text-right font-bold text-slate-900 dark:text-slate-100">
                           {item.availableStock}
+                          {canSyncChannels && (
+                            <Button size="sm" variant="outline" className="mt-1 ml-auto flex h-8 text-xs font-medium whitespace-nowrap text-blue-600 dark:text-blue-400" disabled={!stockUpdatesOn || !item.locations?.length}
+                              title={!stockUpdatesOn ? "Stock updates are switched off on the server" : !item.locations?.length ? "Flipkart manages this stock" : undefined}
+                              onClick={() => setStockItem(item)}>
+                              Update stock
+                            </Button>
+                          )}
                         </TableCell>
                         <TableCell className="text-xs text-right text-slate-500">{item.reservedStock}</TableCell>
                         <TableCell className="text-xs text-right text-slate-400 line-through">
@@ -1013,6 +1036,7 @@ export function FlipkartDashboardPage() {
             </div>
             {!loadingInventory && <TablePagination pagination={inventoryPg} label="SKUs" className="px-4 border-t border-slate-200 dark:border-slate-800" />}
           </div>
+          {stockItem && <FlipkartStockDialog key={stockItem.id} item={stockItem} onClose={() => setStockItem(null)} />}
         </TabsContent>
 
         {/* ═════════════════════════════════════════════════════════════════════ */}

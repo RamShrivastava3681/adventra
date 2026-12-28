@@ -6,6 +6,9 @@ import * as FlipkartOrderModel from "../models/marketplace-flipkart-order.js";
 import * as FlipkartInventoryModel from "../models/marketplace-flipkart-inventory.js";
 import * as FlipkartListingModel from "../models/marketplace-flipkart-listing.js";
 import * as FlipkartReturnModel from "../models/marketplace-flipkart-return.js";
+import * as AuditLog from "../models/audit-log.js";
+import { FlipkartApiError } from "../services/flipkart-api.service.js";
+import { FlipkartStockError, updateFlipkartStock } from "../services/flipkart-stock.service.js";
 import { lastFlipkartRun, runFlipkartSync } from "../services/flipkart-sync.service.js";
 import { easyShipBoard } from "../services/amazon-easy-ship.service.js";
 
@@ -37,6 +40,8 @@ function inventoryFromListings(listings: FlipkartListingModel.MarketplaceFlipkar
       fulfilmentCenter: listing.fulfillmentProfile === "FBF" ? "Flipkart fulfilment centre" : "Seller warehouse (Flipkart location)",
       status: stock === 0 ? "OUT_OF_STOCK" : stock < 15 ? "LOW_STOCK" : "IN_STOCK",
       mrp: listing.mrp, sellingPrice: listing.sellingPrice, listingStatus: listing.listingStatus,
+      // Flipkart keeps the stock of its own fulfilment centres (FBF); only seller locations can be updated.
+      locations: listing.fulfillmentProfile === "FBF" ? [] : (listing.locations ?? []).filter((loc) => loc.status === "ENABLED"),
       updatedAt: listing.lastSyncedAt ?? listing.updatedAt, createdAt: listing.createdAt,
     };
   });
@@ -428,9 +433,29 @@ router.get("/flipkart/inventory", authMiddleware, async (req: Request, res: Resp
     const items = config.flipkart.isConfigured
       ? inventoryFromListings(await FlipkartListingModel.listFromApi(clientId))
       : await FlipkartInventoryModel.list(clientId);
-    res.json({ success: true, items });
+    res.json({ success: true, items, stockUpdates: config.flipkart.isConfigured && config.flipkart.enableWrites && config.flipkart.enableInventoryWrite });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * POST /flipkart/inventory/update
+ * Set the stock of one SKU on Flipkart: { sku, locationId, quantity }. Changes the live listing.
+ */
+router.post("/flipkart/inventory/update", authMiddleware, requireChannelSync, async (req: Request, res: Response) => {
+  const actor = (req as any).user;
+  const audit = (action: string, detail: Record<string, unknown>) => void AuditLog.writeWorkflowAction(
+    { userId: actor?.userId, email: actor?.email, roles: actor?.roles }, action, String(req.body?.sku ?? ""), detail,
+    { ip: req.ip, userAgent: req.headers["user-agent"] });
+  try {
+    const result = await updateFlipkartStock(flipkartClientId(req), { sku: req.body?.sku, locationId: req.body?.locationId ?? req.body?.location_id, quantity: req.body?.quantity });
+    audit("flipkart.stock_updated", { ...result });
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    if (!(err instanceof FlipkartStockError)) audit("flipkart.stock_update_failed", { quantity: req.body?.quantity, error: err.message });
+    // 5xx messages are hidden from the browser, so Flipkart's own reason goes out as a 422.
+    res.status(err instanceof FlipkartStockError ? err.status : err instanceof FlipkartApiError ? 422 : 500).json({ success: false, error: err.message });
   }
 });
 

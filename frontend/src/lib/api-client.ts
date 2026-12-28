@@ -1218,6 +1218,9 @@ const api = {
     get: (orderId: string) => api.get<any>(`/flipkart/orders/${orderId}`).then(camelizeResponse),
   },
   flipkartInventory: {
+    /** Set the stock of one SKU on Flipkart. Changes the live listing. */
+    updateStock: (data: { sku: string; locationId: string; quantity: number }) =>
+      api.post<any>("/flipkart/inventory/update", data).then(camelizeResponse),
     list: (clientId?: string, params?: { limit?: number; startKey?: string }) => {
       const qs = new URLSearchParams();
       if (clientId) qs.set("clientId", clientId);

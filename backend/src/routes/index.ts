@@ -2068,7 +2068,7 @@ router.post("/payment-receipts/:id/verify", authMiddleware, canPostReceivables, 
         await NotificationLog.log({
           clientId: item.clientId, kind: "approval", taskId: null, docType: "payment",
           docId: item.id, docNumber: item.utr, recipients: r.recipients,
-          subject: `Payment verified — ${item.utr || ""}`, sent: r.sent, error: r.sent ? null : "failed",
+          subject: `Payment verified — ${item.utr || ""}`, sent: r.sent, error: r.sent ? null : "suppressed or failed",
         });
       }
     } catch (e) { console.error("  ⚠ Verify email failed:", e); }

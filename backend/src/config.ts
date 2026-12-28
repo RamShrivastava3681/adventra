@@ -112,6 +112,13 @@ export const config = {
   },
 
 
+  /**
+   * Emails to our own staff: "Action Required", pending review, second checker, task reminders and escalations,
+   * the admin copy of invoice due reminders, and staff request notices.
+   * Off unless INTERNAL_EMAILS_ENABLED=true; tasks and alerts still appear in the app. Emails to customers and
+   * suppliers are not affected.
+   */
+  internalEmailsEnabled: process.env.INTERNAL_EMAILS_ENABLED === "true",
   admin: {
     email: process.env.ADMIN_EMAIL,
     password: process.env.ADMIN_PASSWORD,

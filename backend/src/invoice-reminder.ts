@@ -199,6 +199,8 @@ export async function autoSendReminderOnChange(
   invoiceId: string,
   type: "sales" | "purchase"
 ): Promise<void> {
+  // This reminder goes to our own admin only, so it is paused with the other internal emails.
+  if (!config.internalEmailsEnabled) return;
   try {
     if (!(await ReminderSettings.isEnabled())) return;
     await sendReminderForInvoice(invoiceId, type);
@@ -392,8 +394,8 @@ async function processInvoice(params: {
   // Resolve counterparty details
   const cp = await resolveCounterparty(params.counterpartyId, params.counterpartyType);
 
-  // Send the reminder with full details
-  const sent = await sendAdminCopy({
+  // Send our own admin the reminder with full details (paused with the other internal emails)
+  const sent = config.internalEmailsEnabled && await sendAdminCopy({
     type: params.type,
     invoiceId: params.id,
     invoiceNumber: params.invoiceNumber,

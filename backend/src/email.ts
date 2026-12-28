@@ -330,6 +330,7 @@ export async function sendSubmissionEmail(params: {
   data: Record<string, any>;
   submissionId: string;
 }): Promise<boolean> {
+  if (!config.internalEmailsEnabled) return false;
   if (!isEmailConfigured()) {
     console.log(`  ⚠ Email not configured — skipping submission notification`);
     return false;
@@ -648,6 +649,7 @@ export async function notifyPendingApprovers(params: {
   submittedBy?: string | null;
   reviewPath?: string;
 }): Promise<boolean> {
+  if (!config.internalEmailsEnabled) return false;
   try {
     if (!isEmailConfigured()) {
       console.log(`  ⚠ Email not configured — skipping pending-${params.stage} notice for ${params.number}`);
@@ -736,6 +738,7 @@ export async function notifySecondChecker(params: {
   firstCheckerEmail?: string | null;
   reviewPath?: string;
 }): Promise<boolean> {
+  if (!config.internalEmailsEnabled) return false;
   try {
     if (!isEmailConfigured()) {
       console.log(`  ⚠ Email not configured — skipping second-checker notice for ${params.number}`);
@@ -832,6 +835,7 @@ export async function notifyWorkflowTask(params: {
   submittedBy?: string | null;
   appPath?: string;
 }): Promise<{ sent: boolean; recipients: string[] }> {
+  if (!config.internalEmailsEnabled) return { sent: false, recipients: [] };
   try {
     if (!isEmailConfigured()) return { sent: false, recipients: [] };
     const users = await db.scanByType("User");
@@ -948,6 +952,7 @@ export async function sendWorkflowReminderEmail(params: {
   subject: string;
   html: string;
 }): Promise<{ sent: boolean }> {
+  if (!config.internalEmailsEnabled) return { sent: false };
   try {
     if (!isEmailConfigured() || params.to.length === 0) return { sent: false };
     const transporter = getTransporter();
