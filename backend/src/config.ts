@@ -328,4 +328,13 @@ export const config = {
     user: process.env.SMTP_USER || "",
     pass: process.env.SMTP_PASS || "",
   },
+
+  // ── GST Verification API ────────────────────────────────────────────────────
+  // Auto-fetch customer details (legal name, trade name, address, state, PIN,
+  // constitution, status) when a GSTIN is entered on the Add Customer form.
+  gst: {
+    apiKey: process.env.GST_API_KEY || "",
+    baseUrl: (process.env.GST_API_BASE_URL || "https://api.gstverification.in/v1").replace(/\/+$/, ""),
+    isConfigured: Boolean(process.env.GST_API_KEY),
+  },
 } as const;

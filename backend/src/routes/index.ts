@@ -58,6 +58,7 @@ import {
 import { isValidIfsc, validateInvoiceCompliance } from "../lib/invoice-compliance.js";
 import { stateCodeFromName, stateNameFromGstin, STATE_CODES } from "../services/tally/states.js";
 import * as User from "../models/user.js";
+import { fetchGstDetails, validateGstin } from "../services/gst.service.js";
 import * as Submission from "../models/submission.js";
 import * as ReminderLog from "../models/reminder-log.js";
 import * as ReminderSettings from "../models/reminder-settings.js";
@@ -1567,6 +1568,19 @@ router.get("/debtors/:id", authMiddleware, async (req, res) => {
     res.json(item);
   } catch (err: any) {
     res.status(500).json({ error: err.message });
+  }
+});
+router.get("/debtors/gst-fetch", authMiddleware, async (req, res) => {
+  try {
+    const gstin = String(req.query.gstin ?? "").trim();
+    if (!gstin) return res.status(400).json({ error: "GSTIN is required" });
+    if (!validateGstin(gstin)) {
+      return res.status(400).json({ error: "Invalid GSTIN format" });
+    }
+    const details = await fetchGstDetails(gstin);
+    res.json(details);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || "GST lookup failed" });
   }
 });
 router.post("/debtors", authMiddleware, async (req, res) => {

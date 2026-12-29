@@ -439,6 +439,8 @@ const api = {
     create: (data: any) => api.post<any>("/debtors", data),
     update: (id: string, data: any) => api.put<any>(`/debtors/${id}`, data),
     delete: (id: string) => api.delete(`/debtors/${id}`),
+    // GST lookup — auto-fetch customer details from GSTIN.
+    gstFetch: (gstin: string) => api.get<any>(`/debtors/gst-fetch?gstin=${encodeURIComponent(gstin)}`),
     // Approved payment terms per customer (PDF §1: multiple terms, one default).
     terms: {
       list: (debtorId: string) => api.get<any[]>(`/debtors/${debtorId}/payment-terms`),
