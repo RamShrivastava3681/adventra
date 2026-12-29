@@ -1027,69 +1027,64 @@ function DebtorModal({
   const [gstFetching, setGstFetching] = useState(false);
   const [gstLastFetched, setGstLastFetched] = useState<string>("");
 
-  // Auto-fetch customer details from GST API when a valid 15-digit GSTIN is entered.
-  useEffect(() => {
+  // Fetch customer details from GST API when the user clicks the search button.
+  const fetchGstDetails = async () => {
     const gstin = form.gstin.trim().toUpperCase();
-    if (
-      isEdit ||
-      !gstin ||
-      gstin === gstLastFetched ||
-      !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(gstin)
-    ) {
+    if (!gstin) {
+      toast.error("Please enter a GSTIN");
       return;
     }
-    let cancelled = false;
-    (async () => {
-      setGstFetching(true);
-      try {
-        const data = await api.debtors.gstFetch(gstin);
-        if (cancelled) return;
-        setGstLastFetched(gstin);
-        // PAN is embedded in GSTIN: characters 3-12 (0-indexed 2 to 11).
-        const panFromGstin = gstin.slice(2, 12);
-        // Derive city/state from the GST API response where available.
-        const stateFromGst = data.state || null;
-        const cityFromGst = data.city || null;
-        const pincodeFromGst = data.pincode || null;
-        const addressFromGst = data.address || null;
-        setForm((prev) => ({
-          ...prev,
-          name: data.legalName || data.tradeName || prev.name,
-          panCardNo: panFromGstin || prev.panCardNo,
-          gstin,
-          billing_addresses: prev.billing_addresses.map((a) => ({
-            ...a,
-            address: addressFromGst || a.address,
-            city: cityFromGst || a.city,
-            state: stateFromGst || a.state,
-            postalCode: pincodeFromGst || a.pin,
-          })),
-          shipping_addresses: sameAsBilling
-            ? prev.billing_addresses.map((a) => ({
-                ...a,
-                address: addressFromGst || a.address,
-                city: cityFromGst || a.city,
-                state: stateFromGst || a.state,
-                postalCode: pincodeFromGst || a.pin,
-              }))
-            : prev.shipping_addresses.map((a) => ({
-                ...a,
-                address: addressFromGst || a.address,
-                city: cityFromGst || a.city,
-                state: stateFromGst || a.state,
-                postalCode: pincodeFromGst || a.pin,
-              })),
-        }));
-      } catch {
-        // Silently ignore GST fetch failures — user can enter details manually.
-      } finally {
-        if (!cancelled) setGstFetching(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [form.gstin, gstLastFetched, isEdit, sameAsBilling]);
+    if (!/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(gstin)) {
+      toast.error("Invalid GSTIN format");
+      return;
+    }
+    if (gstin === gstLastFetched) return;
+    setGstFetching(true);
+    try {
+      const data = await api.debtors.gstFetch(gstin);
+      setGstLastFetched(gstin);
+      // PAN is embedded in GSTIN: characters 3-12 (0-indexed 2 to 11).
+      const panFromGstin = gstin.slice(2, 12);
+      // Derive city/state from the GST API response where available.
+      const stateFromGst = data.state || null;
+      const cityFromGst = data.city || null;
+      const pincodeFromGst = data.pincode || null;
+      const addressFromGst = data.address || null;
+      setForm((prev) => ({
+        ...prev,
+        name: data.legalName || data.tradeName || prev.name,
+        panCardNo: panFromGstin || prev.panCardNo,
+        gstin,
+        billing_addresses: prev.billing_addresses.map((a) => ({
+          ...a,
+          address: addressFromGst || a.address,
+          city: cityFromGst || a.city,
+          state: stateFromGst || a.state,
+          postalCode: pincodeFromGst || a.pin,
+        })),
+        shipping_addresses: sameAsBilling
+          ? prev.billing_addresses.map((a) => ({
+              ...a,
+              address: addressFromGst || a.address,
+              city: cityFromGst || a.city,
+              state: stateFromGst || a.state,
+              postalCode: pincodeFromGst || a.pin,
+            }))
+          : prev.shipping_addresses.map((a) => ({
+              ...a,
+              address: addressFromGst || a.address,
+              city: cityFromGst || a.city,
+              state: stateFromGst || a.state,
+              postalCode: pincodeFromGst || a.pin,
+            })),
+      }));
+      toast.success("Customer details fetched from GSTIN");
+    } catch (e: any) {
+      toast.error(e instanceof Error ? e.message : "GST lookup failed");
+    } finally {
+      setGstFetching(false);
+    }
+  };
   const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setForm({ ...form, [k]: e.target.value });
   // Approved terms for this debtor (edit mode only). When terms exist, they
@@ -1358,12 +1353,21 @@ function DebtorModal({
                     value={form.gstin}
                     onChange={set("gstin")}
                   />
-                  {gstFetching && (
-                    <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-                  )}
+                  <button
+                    type="button"
+                    onClick={fetchGstDetails}
+                    disabled={gstFetching}
+                    className="rounded-md border border-border px-3 py-2 text-sm hover:bg-muted disabled:opacity-50"
+                  >
+                    {gstFetching ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Search className="h-4 w-4" />
+                    )}
+                  </button>
                 </div>
                 <p className="text-[10px] text-muted-foreground mt-1">
-                  Enter a valid 15-digit GSTIN to auto-fill name, PAN, address, state and PIN.
+                  Enter a valid 15-digit GSTIN and click search to auto-fill name, PAN, address, state and PIN.
                 </p>
               </L>
               <L label="PAN Card No">
