@@ -1,3 +1,4 @@
+import { KpiCard as KpiTile } from "@/components/kpi-card";
 import { createFileRoute } from "@tanstack/react-router";
 import { useState, useMemo } from "react";
 import { usePagination, TablePagination } from "@/components/ui/table-pagination";
@@ -42,7 +43,7 @@ import {
   BarChart2,
   ExternalLink,
   Copy,
-  Check,
+  Check, Banknote
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -77,6 +78,7 @@ import { cn } from "@/lib/utils";
 import api from "@/lib/api-client";
 import { useAuth } from "@/lib/auth-context";
 import { EasyShipTab } from "@/components/amazon-easy-ship";
+import { FlipkartStockDialog } from "@/components/flipkart-stock-dialog";
 import { ReturnCreditNoteCell } from "@/components/return-credit-note";
 import { format, subDays, startOfDay, endOfDay, isWithinInterval, parseISO } from "date-fns";
 
@@ -140,6 +142,7 @@ interface FlipkartInventoryItem {
   status: "IN_STOCK" | "LOW_STOCK" | "OUT_OF_STOCK";
   mrp: number;
   sellingPrice: number;
+  locations?: { id: string; status: string; inventory: number }[];
   updatedAt?: string;
 }
 
@@ -493,7 +496,14 @@ export function FlipkartDashboardPage() {
 
   // Client-side pagination for the list tabs
   const ordersPg = usePagination(filteredOrders, 20, { dateRange, selectedStatus, selectedFulfilment, searchQuery });
-  const inventoryPg = usePagination(inventory, 20);
+  const [stockSearch, setStockSearch] = useState("");
+  const [stockItem, setStockItem] = useState<FlipkartInventoryItem | null>(null);
+  const stockUpdatesOn = Boolean(inventoryData?.stockUpdates);
+  const shownInventory = useMemo(() => {
+    const term = stockSearch.trim().toLowerCase();
+    return term ? inventory.filter((i) => `${i.sku} ${i.fsn} ${i.title}`.toLowerCase().includes(term)) : inventory;
+  }, [inventory, stockSearch]);
+  const inventoryPg = usePagination(shownInventory, 20);
   const listingsPg = usePagination(listings, 20);
   const returnsPg = usePagination(returns, 20);
 
@@ -674,78 +684,10 @@ export function FlipkartDashboardPage() {
         <TabsContent value="overview" className="space-y-6">
           {/* Tier 1: 4 Core Executive KPI Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
-              <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-                <span>Total Flipkart Revenue</span>
-                <div className="p-2 bg-blue-50 dark:bg-blue-950/40 text-[#2874F0] rounded-lg">
-                  <DollarSign className="w-4 h-4" />
-                </div>
-              </div>
-              <div className="mt-2 flex items-baseline gap-2">
-                <span className="text-2xl font-bold text-slate-900 dark:text-slate-100">
-                  {formatInr(kpis.totalRevenue)}
-                </span>
-              </div>
-              <p className="mt-1 text-[11px] text-slate-500">
-                From {kpis.totalOrders} total orders in selected period
-              </p>
-            </div>
-
-            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
-              <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-                <span>Total Orders</span>
-                <div className="p-2 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 rounded-lg">
-                  <ShoppingBag className="w-4 h-4" />
-                </div>
-              </div>
-              <div className="mt-2 flex items-baseline gap-2">
-                <span className="text-2xl font-bold text-slate-900 dark:text-slate-100">
-                  {kpis.totalOrders}
-                </span>
-                <span className="text-xs text-slate-500">
-                  ({kpis.delivered} delivered)
-                </span>
-              </div>
-              <p className="mt-1 text-[11px] text-slate-500">
-                {kpis.dispatched + kpis.readyDispatch} currently in transit / dispatch
-              </p>
-            </div>
-
-            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
-              <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-                <span>Units Sold</span>
-                <div className="p-2 bg-amber-50 dark:bg-amber-950/40 text-amber-600 rounded-lg">
-                  <Package className="w-4 h-4" />
-                </div>
-              </div>
-              <div className="mt-2 flex items-baseline gap-2">
-                <span className="text-2xl font-bold text-slate-900 dark:text-slate-100">
-                  {kpis.unitsSold}
-                </span>
-                <span className="text-xs text-slate-500">units</span>
-              </div>
-              <p className="mt-1 text-[11px] text-slate-500">
-                Avg. ticket size {kpis.unitsSold > 0 ? formatInr(Math.round(kpis.totalRevenue / kpis.unitsSold)) : "₹0"}
-              </p>
-            </div>
-
-            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
-              <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-                <span>Active Listings</span>
-                <div className="p-2 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 rounded-lg">
-                  <Tag className="w-4 h-4" />
-                </div>
-              </div>
-              <div className="mt-2 flex items-baseline gap-2">
-                <span className="text-2xl font-bold text-slate-900 dark:text-slate-100">
-                  {kpis.activeListings}
-                </span>
-                <span className="text-xs text-slate-500">/ {listings.length} SKUs</span>
-              </div>
-              <p className="mt-1 text-[11px] text-slate-500">
-                {listings.filter((l) => l.flipkartAssured).length} fulfilled by Flipkart (FBF)
-              </p>
-            </div>
+            <KpiTile label="Total Flipkart revenue" loading={loadingOrders} tone="blue" icon={<Banknote />} value={formatInr(kpis.totalRevenue)} hint={`From ${kpis.totalOrders} orders in this period`} />
+            <KpiTile label="Total orders" loading={loadingOrders} tone="violet" icon={<ShoppingBag />} value={kpis.totalOrders} unit={`${kpis.delivered} delivered`} hint={`${kpis.dispatched + kpis.readyDispatch} ready or on the way`} />
+            <KpiTile label="Units sold" loading={loadingOrders} tone="amber" icon={<Package />} value={kpis.unitsSold} unit="units" hint={`Average price per unit ${kpis.unitsSold > 0 ? formatInr(Math.round(kpis.totalRevenue / kpis.unitsSold)) : "₹0"}`} />
+            <KpiTile label="Active listings" loading={loadingListings} tone="green" icon={<Tag />} value={kpis.activeListings} unit={`of ${listings.length} SKUs`} hint={`${listings.filter((l) => l.flipkartAssured).length} fulfilled by Flipkart (FBF)`} />
           </div>
 
           {/* Tier 2: 2 Operational Panels */}
@@ -1005,12 +947,19 @@ export function FlipkartDashboardPage() {
         {/* ═════════════════════════════════════════════════════════════════════ */}
         <TabsContent value="inventory" className="space-y-4">
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-sm">
-            <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+            <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Flipkart Inventory Levels ({inventory.length} SKUs)
                 </h3>
                 <p className="text-xs text-slate-500">Stock your warehouse has listed on Flipkart (read from Flipkart at every sync)</p>
+                {canSyncChannels && !stockUpdatesOn && !loadingInventory && (
+                  <p className="text-xs text-amber-700 dark:text-amber-400 mt-1">Stock updates are switched off on the server, so stock can only be viewed here.</p>
+                )}
+              </div>
+              <div className="relative w-full sm:w-64">
+                <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <Input aria-label="Search stock" placeholder="Search SKU, FSN or product" value={stockSearch} onChange={(e) => setStockSearch(e.target.value)} className="pl-8 h-9 text-xs" />
               </div>
             </div>
 
@@ -1036,10 +985,10 @@ export function FlipkartDashboardPage() {
                         <span className="text-xs text-slate-500">Loading inventory...</span>
                       </TableCell>
                     </TableRow>
-                  ) : inventory.length === 0 ? (
+                  ) : shownInventory.length === 0 ? (
                     <TableRow>
                       <TableCell colSpan={8} className="text-center py-8 text-slate-400 text-xs">
-                        No inventory records found.
+                        {stockSearch.trim() ? `No SKU matches "${stockSearch.trim()}". Try another SKU, FSN or product name.` : "No inventory records found. Stock appears here after the next Flipkart sync."}
                       </TableCell>
                     </TableRow>
                   ) : (
@@ -1055,6 +1004,13 @@ export function FlipkartDashboardPage() {
                         <TableCell className="text-xs text-slate-600">{item.fulfilmentCenter}</TableCell>
                         <TableCell className="text-xs text-right font-bold text-slate-900 dark:text-slate-100">
                           {item.availableStock}
+                          {canSyncChannels && (
+                            <Button size="sm" variant="outline" className="mt-1 ml-auto flex h-8 text-xs font-medium whitespace-nowrap text-blue-600 dark:text-blue-400" disabled={!stockUpdatesOn || !item.locations?.length}
+                              title={!stockUpdatesOn ? "Stock updates are switched off on the server" : !item.locations?.length ? "Flipkart manages this stock" : undefined}
+                              onClick={() => setStockItem(item)}>
+                              Update stock
+                            </Button>
+                          )}
                         </TableCell>
                         <TableCell className="text-xs text-right text-slate-500">{item.reservedStock}</TableCell>
                         <TableCell className="text-xs text-right text-slate-400 line-through">
@@ -1080,6 +1036,7 @@ export function FlipkartDashboardPage() {
             </div>
             {!loadingInventory && <TablePagination pagination={inventoryPg} label="SKUs" className="px-4 border-t border-slate-200 dark:border-slate-800" />}
           </div>
+          {stockItem && <FlipkartStockDialog key={stockItem.id} item={stockItem} onClose={() => setStockItem(null)} />}
         </TabsContent>
 
         {/* ═════════════════════════════════════════════════════════════════════ */}

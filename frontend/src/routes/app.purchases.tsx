@@ -24,6 +24,7 @@ import {
   ShoppingCart,
   RotateCcw,
   Download,
+  Mail,
 } from "lucide-react";
 import { TableSkeleton } from "@/components/skeletons";
 import { toast } from "sonner";
@@ -1795,6 +1796,11 @@ function PurchaseDetailModal({
   onClose: () => void;
 }) {
   const [downloading, setDownloading] = useState(false);
+  const sendEmail = useMutation({
+    mutationFn: async () => api.purchaseInvoices.sendEmail(invoice.id),
+    onSuccess: (res: any) => toast.success(`Purchase invoice emailed to ${res?.sent_to ?? "the supplier"}`),
+    onError: (e) => toast.error(e instanceof Error ? e.message : "Could not send the email"),
+  });
   const lines = invoice?.lines ?? [];
   const subtotal = Number(invoice?.subtotal) || 0;
   const gstTotal = Number(invoice?.gst_total) || 0;
@@ -2049,6 +2055,16 @@ function PurchaseDetailModal({
           )}
 
           <div className="flex justify-end border-t border-border pt-3 gap-2">
+            {!["draft", "cancelled", "rejected"].includes(invoice.status) && (
+              <button
+                onClick={() => sendEmail.mutate()}
+                disabled={sendEmail.isPending}
+                className="inline-flex items-center gap-2 rounded-md border border-border px-4 py-2 text-sm disabled:opacity-50"
+              >
+                {sendEmail.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Mail className="h-3 w-3" />}
+                Email to supplier
+              </button>
+            )}
             <button
               onClick={async () => {
                 setDownloading(true);

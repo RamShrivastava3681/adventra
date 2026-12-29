@@ -7,6 +7,7 @@ import { useAuth } from "@/lib/auth-context";
 import { DocumentStatusStripCompact } from "@/components/document-status-strip";
 import { statusLabel, ownerLabel, inventoryImpact, cashImpact } from "@/lib/doc-impact";
 import { PageHeader, Card, fmtMoney, fmtDate } from "@/components/ledger-ui";
+import { StatTile } from "@/components/workbench";
 import {
   Dialog,
   DialogWithStickyFooter,
@@ -31,7 +32,6 @@ import {
   CheckCircle2,
   ScanLine,
   FileText,
-  type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { DocumentUploader, DocumentList, type DocMeta } from "@/components/document-uploader";
@@ -362,17 +362,35 @@ function GrnPageContent({
 
       <div className="mx-auto w-full max-w-[1440px] space-y-6 px-4 py-6 md:px-8 md:py-8">
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <StatTile label="Draft GRNs" value={stats.drafts} icon={FileText} />
-          <StatTile label="Confirmed" value={stats.confirmed} icon={PackageCheck} />
           <StatTile
-            label="Units received"
-            value={stats.receivedQty.toLocaleString()}
-            icon={Truck}
+            label="Draft GRNs"
+            value={stats.drafts}
+            hint="Not added to stock yet"
+            tone="amber"
+            loading={grnsQ.isLoading}
+            icon={<FileText className="h-4 w-4" />}
           />
           <StatTile
-            label="Stock value received"
+            label="Confirmed GRNs"
+            value={stats.confirmed}
+            hint="Added to stock"
+            tone="green"
+            loading={grnsQ.isLoading}
+            icon={<PackageCheck className="h-4 w-4" />}
+          />
+          <StatTile
+            label="Units accepted"
+            value={stats.receivedQty.toLocaleString("en-IN")}
+            hint="On confirmed GRNs, rejected units left out"
+            loading={grnsQ.isLoading}
+            icon={<Truck className="h-4 w-4" />}
+          />
+          <StatTile
+            label="Value of goods received"
             value={fmtMoney(stats.stockValue)}
-            icon={ClipboardCheck}
+            hint="On confirmed GRNs"
+            loading={grnsQ.isLoading}
+            icon={<ClipboardCheck className="h-4 w-4" />}
           />
         </div>
 
@@ -1521,22 +1539,3 @@ function L({ label, children }: { label: string; children: React.ReactNode }) {
   );
 }
 
-function StatTile({
-  label,
-  value,
-  icon: Icon,
-}: {
-  label: string;
-  value: string | number;
-  icon: LucideIcon;
-}) {
-  return (
-    <div className="rounded-lg border border-border bg-card p-4">
-      <div className="flex items-center justify-between">
-        <div className="text-[10px] uppercase tracking-widest text-muted-foreground">{label}</div>
-        <Icon className="h-4 w-4 text-muted-foreground/60" />
-      </div>
-      <div className="mt-1 font-display text-2xl">{value}</div>
-    </div>
-  );
-}

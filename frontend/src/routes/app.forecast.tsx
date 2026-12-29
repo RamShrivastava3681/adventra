@@ -1,3 +1,4 @@
+import { KpiCard as KpiTile } from "@/components/kpi-card";
 import { useAuth } from "@/lib/auth-context";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -604,16 +605,17 @@ export function ForecastPage() {
             >
               <ArrowLeft className="h-4 w-4" /> Back to Products
             </button>
-            <SummaryCards
-              totalSkus={analyses.length}
-              needReorder={summary.toReorder}
-              stockoutRisk={summary.critical}
-            />
           </div>
         }
       />
 
       <div className="mx-auto w-full max-w-[1440px] space-y-5 px-4 py-6 md:px-8 md:py-8">
+        <SummaryCards
+          totalSkus={analyses.length}
+          loading={productsQ.isLoading || movementsQ.isLoading}
+          needReorder={summary.toReorder}
+          stockoutRisk={summary.critical}
+        />
         {/* ── Filter toolbar ─────────────────────────────────────── */}
         <FiltersToolbar
           q={q}
@@ -670,30 +672,35 @@ function SummaryCards({
   totalSkus,
   needReorder,
   stockoutRisk,
+  loading,
 }: {
+  loading: boolean;
   totalSkus: number;
   needReorder: number;
   stockoutRisk: number;
 }) {
   return (
-    <div className="grid grid-cols-3 gap-3">
+    <div className="grid gap-4 sm:grid-cols-3">
       <HeaderStat
         icon={<Package className="h-4 w-4" />}
         iconClass="bg-primary/10 text-primary"
-        value={totalSkus}
-        label="Total SKUs"
+        value={loading ? null : totalSkus}
+        label="Products checked"
+        hint="Families and their SKUs"
       />
       <HeaderStat
         icon={<AlertTriangle className="h-4 w-4" />}
         iconClass="bg-sem-attention/10 text-sem-attention"
-        value={needReorder}
-        label="Need Reorder"
+        value={loading ? null : needReorder}
+        label="Need reorder"
+        hint="Forecast demand is more than stock"
       />
       <HeaderStat
         icon={<Zap className="h-4 w-4" />}
         iconClass="bg-destructive/10 text-destructive"
-        value={stockoutRisk}
-        label="Stockout Risk"
+        value={loading ? null : stockoutRisk}
+        label="Out of stock or at risk"
+        hint="Empty, or will be before a refill arrives"
       />
     </div>
   );
@@ -704,25 +711,18 @@ function HeaderStat({
   iconClass,
   value,
   label,
+  hint,
 }: {
   icon: React.ReactNode;
   iconClass: string;
-  value: number;
+  /** null while the data is loading. */
+  value: number | null;
   label: string;
+  hint: string;
 }) {
+  const tone = iconClass.includes("destructive") ? "red" : iconClass.includes("attention") ? "amber" : "blue";
   return (
-    <div
-      className="min-w-0 rounded-xl border border-border bg-card px-3.5 py-3 shadow-sm"
-      title={label}
-    >
-      <div className={`flex h-7 w-7 items-center justify-center rounded-lg ${iconClass}`}>
-        {icon}
-      </div>
-      <div className="mt-2 text-xl font-bold tabular-nums leading-none text-foreground">
-        {value.toLocaleString()}
-      </div>
-      <div className="mt-1 text-[11px] font-medium text-muted-foreground">{label}</div>
-    </div>
+    <KpiTile label={label} value={(value ?? 0).toLocaleString("en-IN")} loading={value === null} hint={hint} icon={icon} tone={tone} />
   );
 }
 

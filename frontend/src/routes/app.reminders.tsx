@@ -1,3 +1,4 @@
+import { KpiCard as KpiTile } from "@/components/kpi-card";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
@@ -88,22 +89,8 @@ function StatCard({
   sub?: string;
   color: string;
 }) {
-  return (
-    <div className="rounded-xl border border-border bg-card p-4 transition-all duration-200 hover:shadow-md hover:border-foreground/20">
-      <div className="flex items-start justify-between">
-        <div>
-          <div className="text-[10px] uppercase tracking-[0.12em] text-muted-foreground/60 font-medium">
-            {label}
-          </div>
-          <div className="mt-1 text-2xl font-semibold tracking-tight">{value}</div>
-          {sub && <div className="mt-0.5 text-xs text-muted-foreground">{sub}</div>}
-        </div>
-        <div className={`rounded-lg p-2.5 ${color}`}>
-          <Icon className="h-4 w-4" />
-        </div>
-      </div>
-    </div>
-  );
+  const tone = /critical|destructive|rose|red/.test(color) ? "red" : /attention|amber|caution/.test(color) ? "amber" : /success|emerald/.test(color) ? "green" : "blue";
+  return <KpiTile label={label} value={value} hint={sub} icon={<Icon />} tone={tone} />;
 }
 
 // ─── Badge ───────────────────────────────────────────────

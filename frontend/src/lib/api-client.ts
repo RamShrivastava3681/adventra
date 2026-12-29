@@ -559,8 +559,8 @@ const api = {
     ) => api.post<any>(`/invoices/${id}/record-irn-ewb`, data),
     recordPayment: (id: string, data: { amountReceived: number; receiptDate?: string }) =>
       api.post<any>(`/invoices/${id}/payment`, data),
-    // Email the Notice of Assignment to the buyer with the invoice PDF attached.
-    sendNoa: (id: string) => api.post<any>(`/invoices/${id}/send-noa`, {}),
+    // Email the invoice PDF to the customer.
+    sendEmail: (id: string) => api.post<any>(`/invoices/${id}/send-noa`, {}),
   },
 
   // Purchase Invoices
@@ -573,6 +573,8 @@ const api = {
     // Apply an existing supplier debit note to an open invoice.
     applyCredit: (id: string, data: { noteId: string; amount?: number | null }) =>
       api.post<any>(`/purchase-invoices/${id}/apply-credit`, data),
+    // Email the purchase invoice PDF to the supplier.
+    sendEmail: (id: string) => api.post<any>(`/purchase-invoices/${id}/send-email`, {}),
     // Purchase-invoice PDF download.
     downloadPdf: async (id: string, filename: string) => {
       const res = await fetch(`${API_URL}/purchase-invoices/${id}/pdf`, { credentials: "include" });
@@ -1216,6 +1218,9 @@ const api = {
     get: (orderId: string) => api.get<any>(`/flipkart/orders/${orderId}`).then(camelizeResponse),
   },
   flipkartInventory: {
+    /** Set the stock of one SKU on Flipkart. Changes the live listing. */
+    updateStock: (data: { sku: string; locationId: string; quantity: number }) =>
+      api.post<any>("/flipkart/inventory/update", data).then(camelizeResponse),
     list: (clientId?: string, params?: { limit?: number; startKey?: string }) => {
       const qs = new URLSearchParams();
       if (clientId) qs.set("clientId", clientId);

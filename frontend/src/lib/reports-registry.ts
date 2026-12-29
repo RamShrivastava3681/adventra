@@ -233,7 +233,7 @@ export const REPORTS: ReportDef[] = [
       { key: "pay_days", label: "Pay days", kind: "days" },
       {
         key: "noa_status",
-        label: "NOA status",
+        label: "Invoice email",
         kind: "pill",
         labelFor: (v) => NOA_STATUS_LABELS[v] ?? v,
         get: (r) => r.noa_status,

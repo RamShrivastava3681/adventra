@@ -1,3 +1,4 @@
+import { KpiCard as KpiTile } from "@/components/kpi-card";
 import { useAuth } from "@/lib/auth-context";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -311,24 +312,8 @@ function Kpi({
   hint?: string;
   tone?: "default" | "success" | "critical" | "warning";
 }) {
-  const toneClasses =
-    tone === "success"
-      ? "text-emerald-700 dark:text-emerald-400"
-      : tone === "critical"
-      ? "text-rose-700 dark:text-rose-400"
-      : tone === "warning"
-      ? "text-amber-700 dark:text-amber-400"
-      : "text-foreground";
-
-  return (
-    <div className="rounded-2xl border border-border bg-card p-4 shadow-card">
-      <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-        {label}
-      </div>
-      <div className={`mt-1 text-2xl font-semibold ${toneClasses}`}>{value}</div>
-      {hint && <div className="mt-1 text-xs text-muted-foreground">{hint}</div>}
-    </div>
-  );
+  const cardTone = tone === "success" ? "green" : tone === "critical" ? "red" : tone === "warning" ? "amber" : "neutral";
+  return <KpiTile label={label} value={value} hint={hint} tone={cardTone} />;
 }
 
 function OverviewTab({

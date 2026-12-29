@@ -1,3 +1,4 @@
+import { KpiCard as KpiTile } from "@/components/kpi-card";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -135,24 +136,7 @@ function StatTile({
   icon: ReactNode;
   onClick: () => void;
 }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="rounded-2xl border border-border bg-card p-5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md"
-    >
-      <span className="flex items-center justify-between gap-3">
-        <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-          {label}
-        </span>
-        <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-primary/15 bg-primary/5 text-primary">
-          {icon}
-        </span>
-      </span>
-      <span className="num mt-3 block text-2xl font-semibold tracking-tight">{value}</span>
-      <span className="mt-1 block text-xs text-muted-foreground">{detail}</span>
-    </button>
-  );
+  return <KpiTile label={label} value={value} hint={detail} icon={icon} tone="blue" onClick={onClick} />;
 }
 
 function ClientAgeingPanel({
@@ -260,32 +244,32 @@ function ClientAgeingPanel({
     <main className="mx-auto w-full max-w-[1440px] space-y-6 px-4 py-6 md:px-8 md:py-8">
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatTile
-          label="Open receivables"
+          label="Total outstanding"
           value={fmtMoney(totals.balance)}
           detail={`${totals.customers} customers with a balance`}
           icon={<FileText className="h-4 w-4" />}
           onClick={onViewInvoices}
         />
         <StatTile
-          label="Overdue"
+          label="Overdue amount"
           value={fmtMoney(totals.overdue)}
-          detail="Past-due open invoices"
+          detail="Unpaid invoices past their due date"
           icon={<FileCheck2 className="h-4 w-4" />}
           onClick={onViewInvoices}
         />
         <StatTile
-          label="Over 60 days"
+          label="Overdue over 60 days"
           value={fmtMoney(bucketTotals["61-90"] + bucketTotals["90-plus"])}
-          detail="Amount aged beyond 60 days"
+          detail="Part of the overdue amount"
           icon={<Building2 className="h-4 w-4" />}
           onClick={onViewInvoices}
         />
         <StatTile
-          label="Open invoices"
+          label="Unpaid invoices"
           value={
             invoices.filter(
               (invoice) =>
-                !["paid", "rejected", "cancelled"].includes(
+                !["paid", "rejected", "cancelled", "draft"].includes(
                   String(invoice.status ?? "").toLowerCase(),
                 ),
             ).length
@@ -732,23 +716,23 @@ function SalesWorkbenchPage() {
             <>
               <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 <StatTile
-                  label="Active sales orders"
+                  label="Open sales orders"
                   value={summary.activeOrders}
                   detail={`${fmtMoney(summary.orderValue)} open order value`}
                   icon={<ShoppingBag className="h-4 w-4" />}
                   onClick={() => setSection("orders")}
                 />
                 <StatTile
-                  label="Open sales invoices"
+                  label="Unpaid sales invoices"
                   value={summary.openInvoices}
-                  detail={`${fmtMoney(summary.invoiceValue)} outstanding`}
+                  detail={`${fmtMoney(summary.invoiceValue)} still to receive`}
                   icon={<FileText className="h-4 w-4" />}
                   onClick={() => setSection("invoices")}
                 />
                 <StatTile
                   label="Sales proformas"
                   value={summary.proformas}
-                  detail="Sales-side proformas"
+                  detail="Sent to customers"
                   icon={<FileCheck2 className="h-4 w-4" />}
                   onClick={() => setSection("proformas")}
                 />

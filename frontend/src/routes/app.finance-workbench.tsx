@@ -1,3 +1,4 @@
+import { isPastDue, purchaseInvoiceBalance, salesInvoiceBalance } from "@/lib/kpi";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
@@ -295,12 +296,12 @@ function FinanceWorkbenchPage() {
       PENDING_PI_STATUSES.has(String(i.status ?? "").toLowerCase()),
     ).length;
     const paymentsOpen = tasks.filter((t) => t.workflow_type === "payment").length;
-    const overdue = [...sales, ...purchaseInvoices].filter(
-      (i) =>
-        String(i.status ?? "").toLowerCase() === "overdue" ||
-        (i.due_date && daysOverdue(String(i.due_date)) > 0),
+    // Only invoices that still have money owed: paid and draft ones are not overdue.
+    const overdueSales = sales.filter((i) => isPastDue(i) && salesInvoiceBalance(i) > 0).length;
+    const overduePurchases = purchaseInvoices.filter(
+      (i) => isPastDue(i) && purchaseInvoiceBalance(i) > 0,
     ).length;
-    return { salesAwaiting, purchasePending, paymentsOpen, overdue };
+    return { salesAwaiting, purchasePending, paymentsOpen, overdueSales, overduePurchases };
   }, [sales, purchaseInvoices, tasks]);
 
   /* ── Work-items: filter tabs + compact search/selects (all client-side) ── */
@@ -351,23 +352,23 @@ function FinanceWorkbenchPage() {
 
   /* ── Needs attention — live overdue invoices only ── */
   const attention = useMemo(() => {
-    const rows = [...sales, ...purchaseInvoices]
-      .filter(
-        (i) =>
-          String(i.status ?? "").toLowerCase() === "overdue" ||
-          (i.due_date && daysOverdue(String(i.due_date)) > 0),
-      )
+    const rows = [
+      ...sales.map((i) => ({ ...i, balance: salesInvoiceBalance(i) })),
+      ...purchaseInvoices.map((i) => ({ ...i, balance: purchaseInvoiceBalance(i) })),
+    ]
+      .filter((i) => isPastDue(i) && i.balance > 0)
       .map((i: any) => ({
         number: i.invoice_number ?? "—",
         party: i.debtor?.name ?? i.vendor?.name ?? i.counterparty ?? "—",
         days: i.due_date ? daysOverdue(String(i.due_date)) : 0,
-        amount: i.amount ?? i.grand_total ?? null,
+        amount: i.balance,
       }))
       .sort((a, b) => b.days - a.days)
       .slice(0, 5);
     return rows;
   }, [sales, purchaseInvoices]);
 
+  const overdueTotal = kpis.overdueSales + kpis.overduePurchases;
   const loading = tasksQ.isLoading || salesQ.isLoading || purchasesQ.isLoading;
 
   return (
@@ -419,35 +420,35 @@ function FinanceWorkbenchPage() {
           ) : (
             <>
               <StatTile
-                label="Sales invoices to approve"
+                label="Sales invoices to review"
                 value={kpis.salesAwaiting}
-                hint="Needs checker review"
+                hint="Sent for review, not approved yet"
                 icon={<ClipboardList className="h-4 w-4" />}
                 tone="amber"
                 onClick={() => setFilter("sales_invoices")}
               />
               <StatTile
-                label="Purchase invoices pending"
+                label="Supplier invoices to process"
                 value={kpis.purchasePending}
-                hint="Awaiting processing"
+                hint="Draft, pending or verified"
                 icon={<FileText className="h-4 w-4" />}
                 tone="amber"
                 onClick={() => setFilter("purchase_invoices")}
               />
               <StatTile
-                label="Open payments"
+                label="Payments to process"
                 value={kpis.paymentsOpen}
-                hint="Treasury handoffs"
+                hint="Waiting with treasury"
                 icon={<Banknote className="h-4 w-4" />}
                 tone="blue"
                 onClick={() => setFilter("payments")}
               />
               <StatTile
                 label="Overdue invoices"
-                value={kpis.overdue}
-                hint="Past due date"
+                value={overdueTotal}
+                hint={`${kpis.overdueSales} from customers, ${kpis.overduePurchases} to suppliers`}
                 icon={<TriangleAlert className="h-4 w-4" />}
-                tone="amber"
+                tone="red"
                 onClick={() => setFilter("all")}
               />
             </>
@@ -739,7 +740,7 @@ function FinanceWorkbenchPage() {
                       <div className="text-[13px] font-semibold text-foreground">
                         Sales awaiting approval
                       </div>
-                      <div className="text-xs text-muted-foreground">Need checker action</div>
+                      <div className="text-xs text-muted-foreground">Waiting for review</div>
                     </div>
                     <span
                       className={`num shrink-0 text-lg font-semibold ${kpis.salesAwaiting > 0 ? "text-sem-attention" : "text-muted-foreground"}`}
@@ -747,11 +748,11 @@ function FinanceWorkbenchPage() {
                       {kpis.salesAwaiting}
                     </span>
                   </div>
-                  {kpis.overdue > 0 && (
+                  {overdueTotal > 0 && (
                     <div className="flex items-start gap-2 rounded-lg border border-destructive/20 bg-destructive/5 p-3">
                       <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-destructive" />
                       <p className="text-[11px] leading-relaxed text-muted-foreground">
-                        {kpis.overdue} invoice{kpis.overdue === 1 ? " is" : "s are"} past due. Follow
+                        {overdueTotal} invoice{overdueTotal === 1 ? " is" : "s are"} past due. Follow
                         up for collection or payment.
                       </p>
                     </div>

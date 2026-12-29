@@ -358,12 +358,12 @@ function InvoicesPageContent({
     onError: (e) => toast.error(e instanceof Error ? e.message : "Failed"),
   });
 
-  const sendNoa = useMutation({
-    mutationFn: async (id: string) => api.invoices.sendNoa(id),
+  const sendEmail = useMutation({
+    mutationFn: async (id: string) => api.invoices.sendEmail(id),
     onSuccess: (res: any) => {
       qc.invalidateQueries({ queryKey: ["invoices"] });
       qc.invalidateQueries({ queryKey: ["reminder-logs"] });
-      toast.success(`NOA emailed${res?.sentTo ? ` to ${res.sentTo}` : ""}`);
+      toast.success(`Invoice emailed${res?.sent_to ? ` to ${res.sent_to}` : ""}`);
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Failed"),
   });
@@ -507,7 +507,7 @@ function InvoicesPageContent({
                             <th className="px-4 py-2 text-left font-normal">Customer</th>
                             <th className="px-4 py-2 text-right font-normal">Amounts</th>
                             <th className="px-4 py-2 text-left font-normal">Dates</th>
-                            <th className="px-4 py-2 text-left font-normal">Status / NOA</th>
+                            <th className="px-4 py-2 text-left font-normal">Status / Email</th>
                             <th className="px-4 py-2 text-right font-normal">Actions</th>
                           </tr>
                         </thead>
@@ -631,13 +631,8 @@ function InvoicesPageContent({
                             <td className="px-4 py-3">
                               <div className="flex flex-col items-start gap-1">
                                 <StatusPill status={i.status} label={DOC_LABELS[i.status]} />
-                                {i.status === "pending" && i.noa_status === "not_sent" && (
-                                  <span className="text-[9px] uppercase tracking-widest text-muted-foreground">
-                                    NOA before review
-                                  </span>
-                                )}
                                 <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-                                  NOA <NoaBadge status={i.noa_status} />
+                                  Email <EmailBadge status={i.noa_status} />
                                 </div>
                               {i.noa_comments && (
                                 <div
@@ -705,12 +700,12 @@ function InvoicesPageContent({
                                 {canCreate &&
                                   !["draft", "cancelled", "rejected"].includes(i.status) && (
                                     <button
-                                      onClick={() => sendNoa.mutate(i.id)}
-                                      disabled={sendNoa.isPending}
+                                      onClick={() => sendEmail.mutate(i.id)}
+                                      disabled={sendEmail.isPending}
                                       className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[10px] hover:border-primary hover:text-primary disabled:opacity-50"
-                                      title="Email the Notice of Assignment to the buyer with the invoice PDF attached"
+                                      title="Email the invoice PDF to the customer"
                                     >
-                                      <Mail className="h-3 w-3" /> NOA
+                                      <Mail className="h-3 w-3" /> Email
                                     </button>
                                   )}
                                 {canRecordIrn &&
@@ -851,10 +846,10 @@ function InvoicesPageContent({
   );
 }
 
-function NoaBadge({ status }: { status: string }) {
+function EmailBadge({ status }: { status: string }) {
   const map: Record<string, { label: string; cls: string }> = {
     not_sent: { label: "Not sent", cls: "border-border text-muted-foreground" },
-    sent: { label: "Awaiting reply", cls: "border-sem-attention/50 text-sem-attention" },
+    sent: { label: "Sent", cls: "border-sem-success/50 text-sem-success" },
     accepted: { label: "Accepted", cls: "border-sem-success/50 text-sem-success" },
     rejected: { label: "Rejected", cls: "border-destructive/50 text-destructive" },
     commented: { label: "Commented", cls: "border-primary/50 text-primary" },
@@ -1866,12 +1861,12 @@ function InvoiceDetailModal({
   setIrnFor: (invoice: Inv) => void;
 }) {
   const qc = useQueryClient();
-  const sendNoa = useMutation({
-    mutationFn: async () => api.invoices.sendNoa(invoice.id),
+  const sendEmail = useMutation({
+    mutationFn: async () => api.invoices.sendEmail(invoice.id),
     onSuccess: (res: any) => {
       qc.invalidateQueries({ queryKey: ["invoices"] });
       qc.invalidateQueries({ queryKey: ["reminder-logs"] });
-      toast.success(`NOA emailed${res?.sentTo ? ` to ${res.sentTo}` : ""}`);
+      toast.success(`Invoice emailed${res?.sent_to ? ` to ${res.sent_to}` : ""}`);
     },
     onError: (e) => toast.error(e instanceof Error ? e.message : "Failed"),
   });
@@ -1885,20 +1880,20 @@ function InvoiceDetailModal({
     .join(", ");
   const lines = invoice.lines ?? [];
 
-  // NOA send history — pulled from the ReminderLog audit trail.
+  // Invoice email history — pulled from the ReminderLog audit trail.
   const reminderLogsQ = useQuery({
     queryKey: ["reminder-logs"],
     queryFn: () => api.reminderLogs.list(),
     refetchInterval: 30_000,
   });
-  const noaLogs = (reminderLogsQ.data ?? [])
+  const emailLogs = (reminderLogsQ.data ?? [])
     .filter(
       (l: any) =>
         l.invoiceId === invoice.id &&
         (l.kind === "noa" || (l.recipient === "debtor" && l.type === "sales")),
     )
     .sort((a: any, b: any) => String(b.sentAt ?? "").localeCompare(String(a.sentAt ?? "")));
-  const noaLogTime = (iso: string) =>
+  const emailLogTime = (iso: string) =>
     new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
   return (
     <div
@@ -2090,7 +2085,7 @@ function InvoiceDetailModal({
                 }
               />
             )}
-            <D label="NOA" value={<NoaBadge status={invoice.noa_status} />} />
+            <D label="Email to customer" value={<EmailBadge status={invoice.noa_status} />} />
             {invoice.billing_address && (
               <D label="Billing address" value={invoice.billing_address} />
             )}
@@ -2179,11 +2174,11 @@ function InvoiceDetailModal({
             </div>
           )}
 
-          {/* NOA send history */}
+          {/* Invoice email history */}
           <div className="rounded-md border border-border/60 p-4">
             <div className="mb-2 flex items-center justify-between">
               <div className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">
-                NOA send history
+                Email history
               </div>
               <div className="flex items-center gap-2">
                 {reminderLogsQ.isLoading && (
@@ -2193,23 +2188,23 @@ function InvoiceDetailModal({
                 )}
                 {!["draft", "cancelled", "rejected"].includes(invoice.status) && (
                   <button
-                    onClick={() => sendNoa.mutate()}
-                    disabled={sendNoa.isPending}
+                    onClick={() => sendEmail.mutate()}
+                    disabled={sendEmail.isPending}
                     className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[10px] hover:border-primary hover:text-primary disabled:opacity-50"
-                    title="Email the Notice of Assignment to the buyer with the invoice PDF attached"
+                    title="Email the invoice PDF to the customer"
                   >
-                    <Mail className="h-3 w-3" /> Send NOA
+                    <Mail className="h-3 w-3" /> Email invoice
                   </button>
                 )}
               </div>
             </div>
-            {noaLogs.length === 0 ? (
+            {emailLogs.length === 0 ? (
               <div className="rounded-md border border-dashed border-border p-3 text-xs text-muted-foreground">
-                No NOA emails have been sent for this invoice yet.
+                This invoice has not been emailed yet.
               </div>
             ) : (
               <ul className="space-y-2">
-                {noaLogs.map((l: any) => (
+                {emailLogs.map((l: any) => (
                   <li
                     key={l.id}
                     className="flex items-start justify-between gap-3 rounded-md border border-border/60 bg-background/40 p-3 text-xs"
@@ -2222,13 +2217,8 @@ function InvoiceDetailModal({
                           }`}
                         />
                         <span className="font-medium text-foreground">
-                          {l.status === "sent" ? "NOA emailed" : "Send failed"}
+                          {l.status === "sent" ? "Invoice emailed" : "Send failed"}
                         </span>
-                        {l.kind === "noa" && (
-                          <span className="rounded-full bg-primary/10 px-1.5 py-0.5 text-[9px] uppercase tracking-widest text-primary">
-                            NOA
-                          </span>
-                        )}
                       </div>
                       <div className="mt-0.5 text-muted-foreground">
                         {l.counterpartyName || "Customer"}
@@ -2237,7 +2227,7 @@ function InvoiceDetailModal({
                     </div>
                     <div className="text-right text-muted-foreground">
                       <div className="font-medium">{fmtDate(l.sentAt)}</div>
-                      <div className="text-[10px]">{noaLogTime(l.sentAt)}</div>
+                      <div className="text-[10px]">{emailLogTime(l.sentAt)}</div>
                     </div>
                   </li>
                 ))}

@@ -1,3 +1,5 @@
+import { KpiCard as KpiTile } from "@/components/kpi-card";
+import { isActiveDispatch, isOpenSalesOrder } from "@/lib/kpi";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
 import { Component, lazy, Suspense, useEffect, useMemo, useState, type ErrorInfo, type ReactNode } from "react";
@@ -261,18 +263,6 @@ const SO_NEEDS_WAREHOUSE = new Set(["warehouse_pending", "checker_pending", "con
 const PENDING_GRN_STATUSES = new Set(["draft", "pending"]);
 
 /* Dispatch doc statuses still in the logistics pipeline (not terminal). */
-const ACTIVE_DISPATCH_STATUSES = new Set([
-  "draft",
-  "pending",
-  "awaiting_pick",
-  "picking",
-  "packed",
-  "submitted",
-  "approved",
-  "dispatched",
-  "in_transit",
-  "partially_dispatched",
-]);
 
 function WarehouseWorkbenchPage() {
   const { isAdmin, isOperations } = useAuth();
@@ -339,21 +329,20 @@ function WarehouseWorkbenchPage() {
 
   /* ── KPIs — computed from live document data ── */
   const kpis = useMemo(() => {
+    // Same rule as the "Pending SOs" list: waiting for warehouse sign-off or on hold.
     const sosAwaiting = sos.filter((s) => {
-      const st = String(s.status ?? s.warehouse_status ?? "").toLowerCase();
-      const wst = String(s.warehouse_status ?? "").toLowerCase();
+      const status = String(s.status ?? "").toLowerCase();
       return (
-        SO_NEEDS_WAREHOUSE.has(st) ||
-        ["pending", "on_hold"].includes(st) ||
-        ["pending", "on_hold"].includes(wst)
+        status === "warehouse_pending" ||
+        (isOpenSalesOrder(s) &&
+          status !== "draft" &&
+          ["pending", "on_hold"].includes(String(s.warehouse_status ?? "").toLowerCase()))
       );
     }).length;
     const grnsPending = grns.filter((g) =>
       PENDING_GRN_STATUSES.has(String(g.status ?? "").toLowerCase()),
     ).length;
-    const dispatchesActive = dispatches.filter((d) =>
-      ACTIVE_DISPATCH_STATUSES.has(String(d.status ?? "").toLowerCase()),
-    ).length;
+    const dispatchesActive = dispatches.filter(isActiveDispatch).length;
     return { sosAwaiting, grnsPending, dispatchesActive, openTasks: tasks.length };
   }, [sos, grns, dispatches, tasks]);
 
@@ -492,33 +481,33 @@ function WarehouseWorkbenchPage() {
             ) : (
               <>
                 <KpiCard
-                  label="SOs Awaiting Warehouse"
+                  label="Orders to sign off"
                   value={kpis.sosAwaiting}
-                  sub="Needs sign-off or hold review"
+                  sub="Waiting for warehouse approval or on hold"
                   icon={<ClipboardList className="h-[18px] w-[18px]" />}
                   tone="amber"
                   onClick={() => setSection("warehouse")}
                 />
                 <KpiCard
-                  label="GRNs Pending"
+                  label="Draft GRNs"
                   value={kpis.grnsPending}
-                  sub="Awaiting goods receipt"
+                  sub="Goods receipts still to confirm"
                   icon={<PackageCheck className="h-[18px] w-[18px]" />}
                   tone="amber"
                   onClick={() => setFilter("grns")}
                 />
                 <KpiCard
-                  label="Dispatches In Pipeline"
+                  label="Dispatches in progress"
                   value={kpis.dispatchesActive}
-                  sub="Picking through in-transit"
+                  sub="From draft until delivered"
                   icon={<Truck className="h-[18px] w-[18px]" />}
                   tone="blue"
                   onClick={() => setFilter("dispatches")}
                 />
                 <KpiCard
-                  label="Open Work Items"
+                  label="Open tasks"
                   value={kpis.openTasks}
-                  sub="GRN + dispatch tasks"
+                  sub="GRN and dispatch tasks in the list below"
                   icon={<FileText className="h-[18px] w-[18px]" />}
                   tone="neutral"
                   onClick={() => setFilter("all")}
@@ -1408,38 +1397,6 @@ function KpiCard({
   tone?: "neutral" | "amber" | "blue" | "green";
   onClick?: () => void;
 }) {
-  return (
-    <button
-      onClick={onClick}
-      className={`rounded-xl border bg-card p-5 text-left shadow-card transition-all duration-200 hover:shadow-card-hover ${
-        onClick ? "cursor-pointer" : "cursor-default"
-      } ${tone === "amber" ? "border-sem-attention/30" : tone === "green" ? "border-sem-success/25" : "border-border"}`}
-    >
-      <div className="flex items-start justify-between gap-3">
-        <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-          {label}
-        </p>
-        <div
-          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${toneCls(tone)}`}
-        >
-          {icon}
-        </div>
-      </div>
-      <div className="num mt-2 text-3xl font-semibold tracking-tight text-foreground">{value}</div>
-      <p className="mt-1 text-xs text-muted-foreground">{sub}</p>
-    </button>
-  );
+  return <KpiTile label={label} value={value} hint={sub} icon={icon} tone={tone} onClick={onClick} />;
 }
 
-function toneCls(tone: "neutral" | "amber" | "blue" | "green"): string {
-  switch (tone) {
-    case "amber":
-      return "border-sem-attention/25 bg-sem-attention/10 text-sem-attention";
-    case "blue":
-      return "border-primary/20 bg-primary-soft text-primary";
-    case "green":
-      return "border-sem-success/25 bg-sem-success/10 text-sem-success";
-    default:
-      return "border-primary/20 bg-primary-soft text-primary";
-  }
-}

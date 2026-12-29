@@ -54,6 +54,7 @@ function ApprovePage() {
         kind: "sales_order" | "purchase_order";
         document: any;
         debtor: { name?: string; contact_email?: string | null } | null;
+        company_name?: string;
       };
     },
   });
@@ -179,7 +180,7 @@ function ApprovePage() {
         ) : (
           <div id="approval-sheet" className="rounded-xl border border-border bg-card p-6 shadow-card print:border-0 print:p-0 print:shadow-none">
             <p className="text-sm text-muted-foreground">
-              {data.debtor?.name || "Your company"} has sent you this {docLabel}. Please review the
+              {data.company_name || "Adventra Platform"} has sent you this {docLabel}. Please review the
               details below and confirm your acceptance. A PDF copy was attached to the email you
               received.
             </p>

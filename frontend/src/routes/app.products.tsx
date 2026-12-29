@@ -662,14 +662,14 @@ function ProductsPage() {
           />
           <StatTile
             label="In stock"
-            value={productsQ.isLoading ? "—" : catalogueStats.ok}
+            value={productsQ.isLoading || movementsQ.isLoading ? "—" : catalogueStats.ok}
             hint="Above reorder level"
             tone="green"
             icon={<PackageCheck className="h-4 w-4" />}
           />
           <StatTile
             label="Low stock"
-            value={productsQ.isLoading ? "—" : catalogueStats.low}
+            value={productsQ.isLoading || movementsQ.isLoading ? "—" : catalogueStats.low}
             hint="At or below reorder level"
             tone="amber"
             icon={<AlertTriangle className="h-4 w-4" />}
@@ -678,7 +678,7 @@ function ProductsPage() {
           />
           <StatTile
             label="Out of stock"
-            value={productsQ.isLoading ? "—" : catalogueStats.out}
+            value={productsQ.isLoading || movementsQ.isLoading ? "—" : catalogueStats.out}
             hint={sort === "stock" ? "Sorted: neediest first" : "Click to sort by stock"}
             tone="red"
             icon={<PackageX className="h-4 w-4" />}

@@ -26,6 +26,7 @@ vi.mock("../../middleware/auth.js", async (load) => ({
   },
 }));
 
+import { config } from "../../config.js";
 import * as fake from "./helpers/fake-dynamo.js";
 import * as db from "../../dynamodb.js";
 import * as Alert from "../../models/alert.js";
@@ -53,6 +54,7 @@ afterAll(() => server?.close());
 beforeEach(() => {
   fake.table.clear();
   vi.clearAllMocks();
+  Object.assign(config, { internalEmailsEnabled: true });
   actor.userId = "admin";
   actor.email = "admin@example.test";
   actor.roles = ["factor_admin"];
@@ -114,6 +116,18 @@ describe("Reminder delivery", () => {
       counterpartyEmail: "buyer@example.test", amount: 70, notes: null,
     }));
     expect(await Log.list()).toContainEqual(expect.objectContaining({ retryOf: customer.id, status: "sent" }));
+  });
+
+  it("with internal emails paused, still reminds the customer and logs nothing for the admin", async () => {
+    await seedInvoice();
+    await Settings.update({ sendToCustomer: true });
+    Object.assign(config, { internalEmailsEnabled: false });
+    await Reminders.runDueDateReminders();
+    await Reminders.runDueDateReminders();
+    await Reminders.autoSendReminderOnChange("inv", "sales");
+    expect(mail.sendInvoiceReminder).not.toHaveBeenCalled();
+    expect(mail.sendDebtorReminder).toHaveBeenCalledOnce();
+    expect(await Log.list()).toEqual([expect.objectContaining({ recipient: "debtor", status: "sent" })]);
   });
 
   it("honours the customer opt-out on the schedule, old forward links and retries, retaining admin copies", async () => {

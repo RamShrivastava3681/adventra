@@ -1,3 +1,4 @@
+import { KpiCard as KpiTile } from "@/components/kpi-card";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -60,7 +61,7 @@ export const Route = createFileRoute("/app/checker")({
  * names where the document stores them; otherwise "—". No backend changes.
  *
  * Approval ageing buckets are computed client-side from created_at:
- *   Due Today = age 0 · This Week = age 1–7 · Overdue = age > 7
+ *   Submitted today = age 0 · 1–7 days · more than 7 days
  * ──────────────────────────────────────────────────────────────────────── */
 
 /* ── Workbench nav tabs (in-page filter state — no new routes) ── */
@@ -615,20 +616,20 @@ function CheckerPage() {
           ) : (
             <>
               <KpiCard
-                label="Total Awaiting Approval"
+                label="Total awaiting approval"
                 value={countTotal}
                 sub="Across all document types"
                 icon={<ListChecks className="h-[18px] w-[18px]" />}
               />
               <KpiCard
-                label="Purchase Orders"
+                label="Purchase orders"
                 value={countPO}
                 sub="Awaiting your review"
                 icon={<Package className="h-[18px] w-[18px]" />}
                 tone={countPO > 0 ? "amber" : "neutral"}
               />
               <KpiCard
-                label="Credit / Debit notes"
+                label="Credit and debit notes"
                 value={countNotes}
                 sub="Awaiting your review"
                 icon={<FileText className="h-[18px] w-[18px]" />}
@@ -861,7 +862,7 @@ function CheckerPage() {
           {/* RIGHT — Approval ageing + guidance */}
           <div className="space-y-6">
             {!isHistoryTab && (
-              <Card title="Approval ageing">
+              <Card title="Waiting time">
                 {queueLoading ? (
                   <div className="space-y-3">
                     <StatSkeleton />
@@ -871,21 +872,21 @@ function CheckerPage() {
                 ) : (
                   <div className="space-y-2.5">
                     <AgeRow
-                      label="Overdue"
+                      label="Over 7 days"
                       count={buckets.overdue}
-                      sub="Past due date"
+                      sub="Waiting the longest"
                       tone="red"
                     />
                     <AgeRow
-                      label="Due Today"
+                      label="Submitted today"
                       count={buckets.today}
-                      sub="Needs attention"
+                      sub="New in the queue"
                       tone="amber"
                     />
                     <AgeRow
-                      label="This Week"
+                      label="1 to 7 days"
                       count={buckets.week}
-                      sub="Due in 2–7 days"
+                      sub="Waiting for approval"
                       tone="blue"
                     />
                   </div>
@@ -949,24 +950,7 @@ function KpiCard({
   icon: ReactNode;
   tone?: "neutral" | "amber";
 }) {
-  return (
-    <div
-      className={`rounded-xl border bg-card p-5 shadow-sm ${
-        tone === "amber" ? "border-sem-attention/30" : "border-border"
-      }`}
-    >
-      <div className="flex items-start justify-between gap-3">
-        <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-          {label}
-        </p>
-        <span className="flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-muted/40 text-primary">
-          {icon}
-        </span>
-      </div>
-      <div className="num mt-2 text-3xl font-semibold tracking-tight text-foreground">{value}</div>
-      <p className="mt-1 text-xs text-muted-foreground">{sub}</p>
-    </div>
-  );
+  return <KpiTile label={label} value={value} hint={sub} icon={icon} tone={tone} />;
 }
 
 function AgeRow({

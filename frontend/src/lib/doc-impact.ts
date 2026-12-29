@@ -26,7 +26,7 @@ const PRETTY: Record<string, string> = {
   checker_pending: "Sent for approval",
   pending_approval: "Sent for approval",
   approved: "Approved",
-  confirmed: "Customer Accepted",
+  confirmed: "Confirmed",
   customer_accepted: "Customer Accepted",
   client_acceptance: "Customer acceptance pending",
   create_proforma: "Proforma required",

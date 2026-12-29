@@ -379,6 +379,21 @@ function assertCancelWriteEnabled() {
   if (!config.flipkart.enableCancelWrite) throw new FlipkartCancelWriteDisabled();
 }
 
+/**
+ * Set the stock of one listing at one seller location (POST /listings/v3/update/inventory). The quantity replaces
+ * Flipkart's current one, so a retry of the same call is safe. Flipkart answers 200 even when the SKU failed.
+ */
+export async function updateListingStock(req: { sku: string; fsn: string; locationId: string; quantity: number }): Promise<{ ok: boolean; message: string | null }> {
+  assertInventoryWriteEnabled();
+  const res = await call<Record<string, any>>("/listings/v3/update/inventory", { method: "POST",
+    body: { [req.sku]: { product_id: req.fsn, locations: [{ id: req.locationId, inventory: req.quantity }] } } });
+  const row = res?.[req.sku];
+  const status = String(row?.status ?? "").toLowerCase();
+  const notes = [...(row?.errors ?? []), ...(row?.attribute_errors ?? [])].map((e: any) => e?.description ?? e?.code).filter(Boolean).join("; ");
+  const ok = status === "success" || status === "warning";
+  return { ok, message: notes || (ok ? null : "Flipkart returned no result for this SKU") };
+}
+
 export interface FlipkartShipmentResult { shipmentId: string; ok: boolean; errorCode: string | null; errorMessage: string | null }
 
 function shipmentResults(res: any, shipmentIds: string[]): FlipkartShipmentResult[] {

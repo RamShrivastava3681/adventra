@@ -416,7 +416,10 @@ export function AmazonReturnsSettlementPage() {
           </div>
 
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-4">
-            80% of returns are accepted and resalable. Damaged goods are quarantined
+            {totalReturned > 0
+              ? `${Math.round((acceptedAndResalable / totalReturned) * 100)}% of returned units are accepted and resalable. `
+              : "No units returned yet. "}
+            Damaged goods are quarantined
             and never automatically enter available inventory.
           </p>
         </div>
