@@ -334,7 +334,7 @@ export const config = {
   // constitution, status) when a GSTIN is entered on the Add Customer form.
   gst: {
     apiKey: process.env.GST_API_KEY || "",
-    baseUrl: (process.env.GST_API_BASE_URL || "https://api.gstverification.in/v1").replace(/\/+$/, ""),
+    baseUrl: (process.env.GST_API_BASE_URL || "https://www.gstinapi.in").replace(/\/+$/, ""),
     isConfigured: Boolean(process.env.GST_API_KEY),
   },
 } as const;

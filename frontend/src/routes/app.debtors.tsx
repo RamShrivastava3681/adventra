@@ -1045,39 +1045,33 @@ function DebtorModal({
       setGstLastFetched(gstin);
       // PAN is embedded in GSTIN: characters 3-12 (0-indexed 2 to 11).
       const panFromGstin = gstin.slice(2, 12);
-      // Derive city/state from the GST API response where available.
+      // Response keys are snake_cased by the backend response middleware.
+      const legalName = data.legal_name ?? data.legalName ?? null;
+      const tradeName = data.trade_name ?? data.tradeName ?? null;
       const stateFromGst = data.state || null;
       const cityFromGst = data.city || null;
       const pincodeFromGst = data.pincode || null;
       const addressFromGst = data.address || null;
-      setForm((prev) => ({
-        ...prev,
-        name: data.legalName || data.tradeName || prev.name,
-        panCardNo: panFromGstin || prev.panCardNo,
-        gstin,
-        billing_addresses: prev.billing_addresses.map((a) => ({
-          ...a,
-          address: addressFromGst || a.address,
-          city: cityFromGst || a.city,
-          state: stateFromGst || a.state,
-          postalCode: pincodeFromGst || a.pin,
-        })),
-        shipping_addresses: sameAsBilling
-          ? prev.billing_addresses.map((a) => ({
-              ...a,
-              address: addressFromGst || a.address,
-              city: cityFromGst || a.city,
-              state: stateFromGst || a.state,
-              postalCode: pincodeFromGst || a.pin,
-            }))
-          : prev.shipping_addresses.map((a) => ({
-              ...a,
-              address: addressFromGst || a.address,
-              city: cityFromGst || a.city,
-              state: stateFromGst || a.state,
-              postalCode: pincodeFromGst || a.pin,
-            })),
-      }));
+      const fillAddr = (a: CustomerAddr): CustomerAddr => ({
+        ...a,
+        address: addressFromGst || a.address,
+        city: cityFromGst || a.city,
+        state: stateFromGst || a.state,
+        pin: pincodeFromGst || a.pin,
+      });
+      setForm((prev) => {
+        const billing = prev.billing_addresses.map(fillAddr);
+        return {
+          ...prev,
+          name: legalName || tradeName || prev.name,
+          panCardNo: panFromGstin || prev.panCardNo,
+          gstin,
+          billing_addresses: billing,
+          shipping_addresses: sameAsBilling
+            ? billing
+            : prev.shipping_addresses.map(fillAddr),
+        };
+      });
       toast.success("Customer details fetched from GSTIN");
     } catch (e: any) {
       toast.error(e instanceof Error ? e.message : "GST lookup failed");

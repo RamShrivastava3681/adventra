@@ -30,13 +30,12 @@ export async function fetchGstDetails(gstin: string): Promise<GstCustomerDetails
     throw new Error("GST API is not configured");
   }
 
-  const url = `${config.gst.baseUrl}/gstin/${clean}`;
+  const url = `${config.gst.baseUrl}/v1/gstin/${clean}`;
 
   const res = await fetch(url, {
     method: "GET",
     headers: {
-      Authorization: `Bearer ${config.gst.apiKey}`,
-      "Content-Type": "application/json",
+      "x-api-key": config.gst.apiKey,
       Accept: "application/json",
     },
     signal: AbortSignal.timeout(15000),
@@ -47,19 +46,26 @@ export async function fetchGstDetails(gstin: string): Promise<GstCustomerDetails
     throw new Error(`GST API error (${res.status}): ${body || res.statusText}`);
   }
 
-  const data = (await res.json()) as any;
+  const payload = (await res.json()) as any;
+  if (payload.success === false) {
+    const msg = payload.message || payload.error || "GST lookup failed";
+    throw new Error(String(msg));
+  }
+
+  const data = payload.data ?? payload;
+  const addressDetails = data.address_details ?? data.addressDetails ?? {};
 
   return {
-    gstin: clean,
-    legalName: data.legal_name ?? data.legalName ?? data.name ?? null,
+    gstin: data.gstin ?? clean,
+    legalName: data.legal_name ?? data.legalName ?? null,
     tradeName: data.trade_name ?? data.tradeName ?? null,
     address: data.address ?? null,
-    city: data.city ?? null,
-    state: data.state ?? data.stateName ?? null,
+    city: data.city ?? addressDetails.city ?? addressDetails.district ?? null,
+    state: data.state ?? addressDetails.state ?? null,
     stateCode: data.state_code ?? data.stateCode ?? clean.slice(0, 2),
-    pincode: data.pincode ?? data.pin ?? data.zip ?? null,
-    constitution: data.constitution ?? data.constitutionType ?? null,
-    status: data.status ?? data.gstinStatus ?? null,
-    registrationType: data.registration_type ?? data.registrationType ?? null,
+    pincode: data.pincode ?? addressDetails.pincode ?? null,
+    constitution: data.business_constitution ?? data.constitution ?? null,
+    status: data.status ?? null,
+    registrationType: data.taxpayer_type ?? data.registration_type ?? null,
   };
 }

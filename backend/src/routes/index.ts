@@ -1561,15 +1561,6 @@ router.get("/debtors", authMiddleware, async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
-router.get("/debtors/:id", authMiddleware, async (req, res) => {
-  try {
-    const item = await Debtor.get(req.params.id);
-    if (!item) return res.status(404).json({ error: "Not found" });
-    res.json(item);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
-  }
-});
 router.get("/debtors/gst-fetch", authMiddleware, async (req, res) => {
   try {
     const gstin = String(req.query.gstin ?? "").trim();
@@ -1581,6 +1572,15 @@ router.get("/debtors/gst-fetch", authMiddleware, async (req, res) => {
     res.json(details);
   } catch (err: any) {
     res.status(500).json({ error: err.message || "GST lookup failed" });
+  }
+});
+router.get("/debtors/:id", authMiddleware, async (req, res) => {
+  try {
+    const item = await Debtor.get(req.params.id);
+    if (!item) return res.status(404).json({ error: "Not found" });
+    res.json(item);
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
   }
 });
 router.post("/debtors", authMiddleware, async (req, res) => {
